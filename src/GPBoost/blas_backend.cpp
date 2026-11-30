@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -40,6 +41,12 @@ namespace GPBoost {
 		// Values of openblas_get_parallel()
 		const int OPENBLAS_PTHREADS = 1;
 		const int OPENBLAS_OPENMP = 2;
+
+		// Calls of OpenBLAS with its own threads that are running (from several threads of the process), and the number of
+		//	threads of OpenBLAS before the first of them, which the last of them restores
+		std::mutex openblas_threads_mutex;
+		int num_running_calls = 0;
+		int num_threads_outside_calls = 0;
 
 		// Calls with fewer floating point operations use a single thread of OpenBLAS, since starting more threads
 		// costs more than they gain. For the Cholesky factorization, the break-even point is at about n = 800 on
@@ -73,15 +80,23 @@ namespace GPBoost {
 		void CallWithThreads(double flops, const Call& call) {
 			const int num_threads = flops < MIN_FLOPS_MULTIPLE_THREADS ? 1 : omp_get_max_threads();
 			if (openblas_parallel == OPENBLAS_PTHREADS) {
-				// OpenBLAS's own threads: their number is restored afterwards, so that other users of the library in the
-				// process (e.g., scipy) are not affected
-				const int num_threads_previous = openblas.get_num_threads();
-				if (num_threads != num_threads_previous) {
-					openblas.set_num_threads(num_threads);
+				// OpenBLAS's own threads: their number is a setting of the whole process. It is restored afterwards, so that
+				// other users of the library in the process (e.g., scipy) are not affected, also by concurrent calls
+				{
+					std::lock_guard<std::mutex> lock(openblas_threads_mutex);
+					if (num_running_calls == 0) {
+						num_threads_outside_calls = openblas.get_num_threads();
+					}
+					++num_running_calls;
+					if (openblas.get_num_threads() != num_threads) {
+						openblas.set_num_threads(num_threads);
+					}
 				}
 				call();
-				if (num_threads != num_threads_previous) {
-					openblas.set_num_threads(num_threads_previous);
+				std::lock_guard<std::mutex> lock(openblas_threads_mutex);
+				--num_running_calls;
+				if (num_running_calls == 0 && openblas.get_num_threads() != num_threads_outside_calls) {
+					openblas.set_num_threads(num_threads_outside_calls);
 				}
 			}
 			else if (openblas_parallel == OPENBLAS_OPENMP && num_threads < omp_get_max_threads()) {

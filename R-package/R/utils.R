@@ -530,16 +530,24 @@ gpb.set.blas <- function(blas) {
 # Uses OpenBLAS if R uses it, unless the package links OpenBLAS itself. On Debian and Ubuntu, the BLAS library
 # of OpenBLAS that R reports contains only the BLAS routines, and the complete OpenBLAS library is R's LAPACK library.
 # With FlexiBLAS (e.g., on Fedora and RHEL), R reports the name of the BLAS backend instead of a file, and the
-# OpenBLAS library of the backend is found among the files that are mapped into the process on Linux
+# OpenBLAS library of the backend is found among the files that are mapped into the process on Linux. Files of
+# FlexiBLAS itself and the OpenBLAS libraries of numpy and scipy (e.g., loaded with reticulate) are not candidates,
+# and if several candidates remain, GPBoost's own code is used, since it is unclear which one R uses
 .onLoad <- function(libname, pkgname) {
   if (gpb.get.blas() == "builtin") {
     if (.Platform$OS.type == "windows") {
       blas_libraries <- file.path(R.home("bin"), "Rblas.dll")
     } else {
       blas_libraries <- c(La_library(), extSoftVersion()[["BLAS"]])
-      if (file.exists("/proc/self/maps")) {
+      uses_flexiblas_openblas <- any(grepl("^FlexiBLAS OPENBLAS", blas_libraries, ignore.case = TRUE))
+      if (uses_flexiblas_openblas && file.exists("/proc/self/maps")) {
         mapped_files <- unique(sub("^[^/]*", "", readLines("/proc/self/maps", warn = FALSE)))
-        blas_libraries <- c(blas_libraries, mapped_files[grepl("openblas", basename(mapped_files))])
+        mapped_names <- basename(mapped_files)
+        is_candidate <- grepl("openblas", mapped_names) & !grepl("flexiblas|scipy_openblas", mapped_names)
+        openblas_files <- mapped_files[is_candidate]
+        if (length(openblas_files) == 1L) {
+          blas_libraries <- c(blas_libraries, openblas_files)
+        }
       }
     }
     for (blas_library in blas_libraries[nzchar(blas_libraries)]) {

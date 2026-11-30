@@ -1,8 +1,11 @@
 # coding: utf-8
 """Tests of the BLAS library that is used for dense matrix calculations."""
+import threading
+
 import numpy as np
 import pytest
 from scipy.spatial.distance import cdist
+from threadpoolctl import threadpool_info, threadpool_limits
 
 import gpboost as gpb
 from gpboost.basic import GPBoostError
@@ -70,3 +73,34 @@ def test_openblas_and_builtin_code_agree_for_an_exact_gaussian_process():
         restore_blas(blas_before)
     # The estimates differ at most by the accuracy of the optimization
     assert np.max(np.abs(results["auto"] - results["builtin"])) < 1e-5
+
+
+def test_concurrent_calls_restore_the_number_of_threads_of_openblas():
+    # OpenBLAS with its own threads (e.g., the one of scipy) has one number of threads for the whole process, which
+    # GPBoost sets for its calls. Overlapping calls from several threads have to restore the number set before them
+    if gpb.get_blas() == "builtin":
+        pytest.skip("GPBoost does not use OpenBLAS")
+    rng = np.random.default_rng(1)
+    # OpenBLAS uses one thread for n = 300 and the threads of the model for n = 900
+    data = [(rng.uniform(size=(n, 2)), rng.normal(size=n)) for n in (300, 900)]
+    errors = []
+
+    def evaluate_likelihoods(num_parallel_threads):
+        try:
+            for coords, y in 6 * data:
+                gp_model = gpb.GPModel(gp_coords=coords, cov_function="exponential",
+                                       num_parallel_threads=num_parallel_threads)
+                gp_model.neg_log_likelihood(cov_pars=np.array([0.5, 1., 0.2]), y=y)
+        except Exception as e:  # an exception in a thread does not fail the test by itself
+            errors.append(e)
+
+    with threadpool_limits(limits=5, user_api="blas"):
+        num_threads_before = [lib["num_threads"] for lib in threadpool_info() if lib["user_api"] == "blas"]
+        threads = [threading.Thread(target=evaluate_likelihoods, args=(k,)) for k in (1, 2, 3, 4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        num_threads_after = [lib["num_threads"] for lib in threadpool_info() if lib["user_api"] == "blas"]
+    assert errors == []
+    assert num_threads_after == num_threads_before

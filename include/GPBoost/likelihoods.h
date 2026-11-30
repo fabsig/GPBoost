@@ -2348,10 +2348,11 @@ namespace GPBoost {
 			double& approx_marginal_ll);
 
 		/*!
-		* \brief Calculate Sigma^-1 + Z^T W Z with W = 'information_ll_'. Its sparsity pattern and, for every entry, the
-		*		contributions Z^T(k, i) W_i Z(i, l) of the observations i are determined once, so that no sparse matrix
-		*		product has to be calculated in every iteration of the mode finding. The contributions are summed in the
-		*		order of the observations, as in the sparse matrix product, which gives the same result
+		* \brief Calculate Sigma^-1 + Z^T W Z with W = 'information_ll_'. If Z has few nonzero entries per observation
+		*		(e.g., grouped random effects), its sparsity pattern and, for every entry, the contributions
+		*		Z^T(k, i) W_i Z(i, l) of the observations i are determined once, so that no sparse matrix product has to be
+		*		calculated in every iteration of the mode finding. The contributions are summed in the order of the
+		*		observations, as in the sparse matrix product, which gives the same result
 		* \param SigmaI Inverse covariance matrix of the random effects
 		* \param[out] SigmaI_plus_ZtWZ Sigma^-1 + Z^T W Z
 		*/
@@ -9350,6 +9351,8 @@ namespace GPBoost {
 		sp_mat_rm_t L_SigmaI_plus_ZtWZ_rm_;
 		/*! \brief For diagonal preconditioner - diag(Sigma^-1 + Z^T W Z)^(-1)*/
 		vec_t SigmaI_plus_ZtWZ_inv_diag_;
+		/*! \brief If true, 'CalcSigmaIPlusZtWZ()' sums the stored contributions instead of calculating a sparse matrix product */
+		bool use_ZtWZ_contrib_ = false;
 		/*! \brief Sparsity pattern of Sigma^-1 + Z^T W Z, see 'CalcSigmaIPlusZtWZ()' */
 		sp_mat_t SigmaI_plus_ZtWZ_pattern_;
 		/*! \brief Entry p of 'SigmaI_plus_ZtWZ_pattern_' is the sum of the contributions ZtWZ_contrib_start_[p], ..., ZtWZ_contrib_start_[p + 1] - 1 */

@@ -210,48 +210,73 @@ namespace GPBoost {
 			SigmaI_pattern_inner_ = SigmaI_inner;
 			Zt_of_SigmaI_plus_ZtWZ_pattern_ = Zt_;
 			num_entries_Zt_of_pattern_ = (int)Zt.nonZeros();
-			SigmaI_plus_ZtWZ_pattern_ = SigmaI + sp_mat_t(Zt * Zt.transpose());
-			SigmaI_plus_ZtWZ_pattern_.makeCompressed();
-			const int* outer = SigmaI_plus_ZtWZ_pattern_.outerIndexPtr();
-			const int* inner = SigmaI_plus_ZtWZ_pattern_.innerIndexPtr();
-			auto position = [outer, inner](int row, int col) {
-				return (int)(std::lower_bound(inner + outer[col], inner + outer[col + 1], row) - inner);
-			};
-			SigmaI_pos_in_pattern_.resize(SigmaI_inner.size());
-			for (int l = 0; l < (int)SigmaI.outerSize(); ++l) {
-				for (int q = SigmaI_outer[l]; q < SigmaI_outer[l + 1]; ++q) {
-					SigmaI_pos_in_pattern_[q] = position(SigmaI_inner[q], l);
-				}
-			}
-			// Contributions Z^T(k, i) W_i Z(i, l) of observation i to the entry (k, l), sorted by the entries and, within an
-			//	entry, by the observations (counting sort in two passes over the observations)
-			const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
-			ZtWZ_contrib_start_.assign(num_entries + 1, 0);
+			// An observation with k nonzero entries in Z contributes to k^2 entries. The contributions are stored only if there
+			//	are at most 8 per nonzero entry of Z. For a dense Z with d columns (e.g., a linear kernel), they need 12 n d^2
+			//	bytes, and the sparse matrix product is about as fast for d = 16 and faster for larger d
+			const int64_t max_contrib_per_nonzero = 8;
+			int64_t num_contrib = 0;
 			for (int i = 0; i < (int)Zt.outerSize(); ++i) {
-				for (sp_mat_t::InnerIterator a(Zt, i); a; ++a) {
-					for (sp_mat_t::InnerIterator b(Zt, i); b; ++b) {
-						ZtWZ_contrib_start_[position((int)a.row(), (int)b.row()) + 1]++;
+				const int64_t num_nonzeros = Zt.innerVector(i).nonZeros();
+				num_contrib += num_nonzeros * num_nonzeros;
+			}
+			use_ZtWZ_contrib_ = num_contrib <= max_contrib_per_nonzero * Zt.nonZeros() &&
+				num_contrib <= std::numeric_limits<int>::max();
+			if (use_ZtWZ_contrib_) {
+				SigmaI_plus_ZtWZ_pattern_ = SigmaI + sp_mat_t(Zt * Zt.transpose());
+				SigmaI_plus_ZtWZ_pattern_.makeCompressed();
+				const int* outer = SigmaI_plus_ZtWZ_pattern_.outerIndexPtr();
+				const int* inner = SigmaI_plus_ZtWZ_pattern_.innerIndexPtr();
+				auto position = [outer, inner](int row, int col) {
+					return (int)(std::lower_bound(inner + outer[col], inner + outer[col + 1], row) - inner);
+				};
+				SigmaI_pos_in_pattern_.resize(SigmaI_inner.size());
+				for (int l = 0; l < (int)SigmaI.outerSize(); ++l) {
+					for (int q = SigmaI_outer[l]; q < SigmaI_outer[l + 1]; ++q) {
+						SigmaI_pos_in_pattern_[q] = position(SigmaI_inner[q], l);
+					}
+				}
+				// Contributions Z^T(k, i) W_i Z(i, l) of observation i to the entry (k, l), sorted by the entries and, within an
+				//	entry, by the observations (counting sort in two passes over the observations)
+				const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
+				ZtWZ_contrib_start_.assign(num_entries + 1, 0);
+				for (int i = 0; i < (int)Zt.outerSize(); ++i) {
+					for (sp_mat_t::InnerIterator a(Zt, i); a; ++a) {
+						for (sp_mat_t::InnerIterator b(Zt, i); b; ++b) {
+							ZtWZ_contrib_start_[position((int)a.row(), (int)b.row()) + 1]++;
+						}
+					}
+				}
+				for (int p = 0; p < num_entries; ++p) {
+					ZtWZ_contrib_start_[p + 1] += ZtWZ_contrib_start_[p];
+				}
+				ZtWZ_contrib_obs_.resize(num_contrib);
+				ZtWZ_contrib_pos_row_.resize(num_contrib);
+				ZtWZ_contrib_pos_col_.resize(num_contrib);
+				std::vector<int> next(ZtWZ_contrib_start_.begin(), ZtWZ_contrib_start_.end() - 1);
+				for (int i = 0; i < (int)Zt.outerSize(); ++i) {
+					for (sp_mat_t::InnerIterator a(Zt, i); a; ++a) {
+						for (sp_mat_t::InnerIterator b(Zt, i); b; ++b) {
+							const int k = next[position((int)a.row(), (int)b.row())]++;
+							ZtWZ_contrib_obs_[k] = i;
+							ZtWZ_contrib_pos_row_[k] = (int)(&a.value() - Zt.valuePtr());
+							ZtWZ_contrib_pos_col_[k] = (int)(&b.value() - Zt.valuePtr());
+						}
 					}
 				}
 			}
-			for (int p = 0; p < num_entries; ++p) {
-				ZtWZ_contrib_start_[p + 1] += ZtWZ_contrib_start_[p];
+			else {
+				SigmaI_plus_ZtWZ_pattern_ = sp_mat_t();
+				std::vector<int>().swap(ZtWZ_contrib_start_);
+				std::vector<int>().swap(ZtWZ_contrib_obs_);
+				std::vector<int>().swap(ZtWZ_contrib_pos_row_);
+				std::vector<int>().swap(ZtWZ_contrib_pos_col_);
+				std::vector<int>().swap(SigmaI_pos_in_pattern_);
 			}
-			const int num_contrib = ZtWZ_contrib_start_[num_entries];
-			ZtWZ_contrib_obs_.resize(num_contrib);
-			ZtWZ_contrib_pos_row_.resize(num_contrib);
-			ZtWZ_contrib_pos_col_.resize(num_contrib);
-			std::vector<int> next(ZtWZ_contrib_start_.begin(), ZtWZ_contrib_start_.end() - 1);
-			for (int i = 0; i < (int)Zt.outerSize(); ++i) {
-				for (sp_mat_t::InnerIterator a(Zt, i); a; ++a) {
-					for (sp_mat_t::InnerIterator b(Zt, i); b; ++b) {
-						const int k = next[position((int)a.row(), (int)b.row())]++;
-						ZtWZ_contrib_obs_[k] = i;
-						ZtWZ_contrib_pos_row_[k] = (int)(&a.value() - Zt.valuePtr());
-						ZtWZ_contrib_pos_col_[k] = (int)(&b.value() - Zt.valuePtr());
-					}
-				}
-			}
+		}
+		if (!use_ZtWZ_contrib_) {
+			SigmaI_plus_ZtWZ = SigmaI + (sp_mat_t)(Zt * information_ll_.asDiagonal() * Zt.transpose());
+			SigmaI_plus_ZtWZ.makeCompressed();
+			return;
 		}
 		SigmaI_plus_ZtWZ = SigmaI_plus_ZtWZ_pattern_;
 		double* values = SigmaI_plus_ZtWZ.valuePtr();
