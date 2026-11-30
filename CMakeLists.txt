@@ -354,8 +354,9 @@ if(USE_CUDA_GP)
 
     add_definitions(-DUSE_CUDA_GP)
 
+    # the CUDA sources include the GPBoost headers, which need C++17 like the host code
     if(NOT DEFINED CMAKE_CUDA_STANDARD)
-      set(CMAKE_CUDA_STANDARD 11)
+      set(CMAKE_CUDA_STANDARD 17)
       set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     endif()
 endif(USE_CUDA_GP)
