@@ -252,7 +252,11 @@ class GPBoostModel(_GPBoostModelBase):
             If RandomState object (numpy), a random integer is picked based on its state to seed the C++ code.
             If None, default seeds in C++ code are used.
         n_jobs : int, optional (default=-1)
-            Number of parallel threads.
+            Number of parallel threads. If n_jobs is not positive, the default number of threads of the
+            session is used, see get_default_num_threads(), which a GPModel without
+            'num_parallel_threads' uses as well. In the GPBoost algorithm, a number of threads that is
+            specified only for the tree-boosting or only for the GPModel ('num_parallel_threads') is used
+            for both of them.
         silent : bool, optional (default=True)
             Whether to print messages while running boosting.
         importance_type : string, optional (default='split')

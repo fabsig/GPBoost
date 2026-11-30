@@ -317,10 +317,9 @@ gpb.check.num.samples <- function(num_samples, name) {
 #'              \code{omp_get_max_threads()}. Note that a team of threads can be smaller than this if
 #'              the OpenMP runtime limits it, in particular through the limit of the contention group
 #'              (\code{OMP_THREAD_LIMIT}).
-#'              Note that models for which the number of threads has been specified via the
-#'              \code{num_parallel_threads} argument of \code{\link{GPModel}} are not affected by
-#'              this number: such models set (and reset) the number of threads themselves whenever
-#'              they do calculations.
+#'              Note that this is not necessarily the number of threads that a \code{\link{GPModel}}
+#'              or the tree-boosting uses: they set the number of threads themselves, see
+#'              \code{\link{gpb.set.num.threads}}.
 #' @return An \code{integer} of length one: the current maximum number of threads of OpenMP, as
 #'         returned by \code{omp_get_max_threads()}
 #' @author Fabio Sigrist
@@ -339,10 +338,14 @@ gpb.get.num.threads <- function() {
 
 #' @title Set the number of threads used for parallelization
 #' @description Sets the number of threads used by OMP and Eigen in the entire R process.
-#'              Note that models for which the number of threads has been specified via the
-#'              \code{num_parallel_threads} argument of \code{\link{GPModel}} are not affected by
-#'              this: such models set (and reset) the number of threads themselves whenever they do
-#'              calculations.
+#'              Note that this does not change the number of threads that GPBoost uses for its own
+#'              calculations: a \code{\link{GPModel}} sets (and resets) the number of threads whenever
+#'              it does calculations, and the tree-boosting sets the number of threads whenever a data
+#'              set or a booster is created or a prediction is made. Both use the default number of
+#'              threads of the session, see \code{\link{gpb.get.default.num.threads}}, unless a number
+#'              of threads is specified for them (the \code{num_parallel_threads} argument of a
+#'              \code{\link{GPModel}} and the \code{num_threads} parameter of the tree-boosting). Use
+#'              \code{\link{gpb.set.default.num.threads}} to change this default.
 #' @param num_threads An \code{integer} specifying the number of threads. If \code{num_threads} is
 #'                    not positive, the default number of threads of the session is used, see
 #'                    \code{\link{gpb.get.default.num.threads}}. Initially, this is the automatically
@@ -370,8 +373,9 @@ gpb.set.num.threads <- function(num_threads) {
 
 #' @title Get the number of threads used by models for which no number of threads is specified
 #' @description Returns the number of threads that a \code{\link{GPModel}} uses when no number of
-#'              threads has been specified for it via the \code{num_parallel_threads} argument. This
-#'              is the number of threads that has been set for the session, either by
+#'              threads has been specified for it via the \code{num_parallel_threads} argument, and
+#'              that the tree-boosting uses when its parameter \code{num_threads} is 0 (the default).
+#'              This is the number of threads that has been set for the session, either by
 #'              \code{\link{gpb.tune.num.threads}} or by \code{\link{gpb.set.default.num.threads}},
 #'              and the automatically selected number of threads (normally based on the number of
 #'              physical performance cores, subject to the settings of OpenMP and of the system) if no
@@ -379,8 +383,8 @@ gpb.set.num.threads <- function(num_threads) {
 #'
 #'              This is not the number of threads that OMP currently uses, see
 #'              \code{\link{gpb.get.num.threads}}: a model for which no number of threads has been
-#'              specified sets the number of threads returned here (and resets it again) whenever it
-#'              does calculations, irrespective of the number of threads of the process.
+#'              specified sets the number of threads returned here whenever it does calculations,
+#'              irrespective of the number of threads of the process.
 #' @return An \code{integer} of length one: the number of threads used by models for which no number
 #'         of threads is specified
 #' @author Fabio Sigrist
@@ -399,8 +403,9 @@ gpb.get.default.num.threads <- function() {
 
 #' @title Set the number of threads used by models for which no number of threads is specified
 #' @description Sets the number of threads that a \code{\link{GPModel}} uses when no number of
-#'              threads has been specified for it via the \code{num_parallel_threads} argument. Use
-#'              this to apply a number of threads that has been determined by
+#'              threads has been specified for it via the \code{num_parallel_threads} argument, and
+#'              that the tree-boosting uses when its parameter \code{num_threads} is 0 (the default).
+#'              Use this to apply a number of threads that has been determined by
 #'              \code{\link{gpb.tune.num.threads}} in an earlier session, without running the
 #'              benchmark again.
 #'

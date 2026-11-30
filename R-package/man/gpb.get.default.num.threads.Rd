@@ -12,8 +12,9 @@ An \code{integer} of length one: the number of threads used by models for which 
 }
 \description{
 Returns the number of threads that a \code{\link{GPModel}} uses when no number of
-             threads has been specified for it via the \code{num_parallel_threads} argument. This
-             is the number of threads that has been set for the session, either by
+             threads has been specified for it via the \code{num_parallel_threads} argument, and
+             that the tree-boosting uses when its parameter \code{num_threads} is 0 (the default).
+             This is the number of threads that has been set for the session, either by
              \code{\link{gpb.tune.num.threads}} or by \code{\link{gpb.set.default.num.threads}},
              and the automatically selected number of threads (normally based on the number of
              physical performance cores, subject to the settings of OpenMP and of the system) if no
@@ -21,8 +22,8 @@ Returns the number of threads that a \code{\link{GPModel}} uses when no number o
 
              This is not the number of threads that OMP currently uses, see
              \code{\link{gpb.get.num.threads}}: a model for which no number of threads has been
-             specified sets the number of threads returned here (and resets it again) whenever it
-             does calculations, irrespective of the number of threads of the process.
+             specified sets the number of threads returned here whenever it does calculations,
+             irrespective of the number of threads of the process.
 }
 \examples{
 num_threads <- gpb.get.default.num.threads()

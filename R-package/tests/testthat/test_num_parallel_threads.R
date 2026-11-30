@@ -252,6 +252,55 @@ test_that("a boosting call with one thread does not make one thread the default 
 
 })
 
+test_that("the tree-boosting uses the default number of threads of the session", {
+
+  if (!.gpb_has_openmp() || gpboost:::gpb.get.max.num.threads() < 2L) {
+    skip("two numbers of threads are needed to tell them apart")
+  }
+  num_threads_omp <- gpb.get.num.threads()
+  on.exit({
+    gpb.set.default.num.threads(-1L)
+    gpb.set.num.threads(num_threads_omp)
+  }, add = TRUE)
+
+  # The boosting uses the same number of threads as a GPModel without 'num_parallel_threads', since
+  # alternating numbers of threads are very slow with some OpenMP runtimes
+  gpb.set.default.num.threads(2L)
+  set.seed(1)
+  n <- 100
+  X <- matrix(runif(2 * n), ncol = 2)
+  group <- rep(1:10, each = n / 10)
+  y <- X[, 1] + rnorm(10)[group] + rnorm(n, sd = 0.1)
+  gpb.set.num.threads(1L)
+  dataset <- gpb.Dataset(X, label = y, params = list(verbose = -1L))
+  capture.output(dataset$construct(), file = "NUL")
+  expect_equal(gpb.get.num.threads(), 2L)
+  gpb.set.num.threads(1L)
+  gp_model <- GPModel(group_data = group, likelihood = "gaussian")
+  capture.output(bst <- gpb.train(data = dataset, gp_model = gp_model, nrounds = 2, verbose = 0,
+                                  params = list(learning_rate = 0.1, verbose = -1L)), file = "NUL")
+  expect_equal(gpb.get.num.threads(), 2L)
+  # In the GPBoost algorithm, a number of threads that is specified only for the GPModel is used for the
+  # boosting as well ...
+  gpb.set.default.num.threads(1L)
+  gp_model <- GPModel(group_data = group, likelihood = "gaussian", num_parallel_threads = 2L)
+  capture.output(bst <- gpb.train(data = dataset, gp_model = gp_model, nrounds = 2, verbose = 0,
+                                  params = list(learning_rate = 0.1, verbose = -1L)), file = "NUL")
+  expect_equal(gpb.get.num.threads(), 2L)
+  # ... while two different numbers of threads are both kept
+  gpb.set.default.num.threads(2L)
+  gp_model <- GPModel(group_data = group, likelihood = "gaussian", num_parallel_threads = 2L)
+  capture.output(bst <- gpb.train(data = dataset, gp_model = gp_model, nrounds = 2, verbose = 0,
+                                  params = list(learning_rate = 0.1, num_threads = 1L, verbose = -1L)),
+                 file = "NUL")
+  expect_equal(gpb.get.num.threads(), 1L)
+  # An explicit number of threads takes precedence
+  dataset <- gpb.Dataset(X, label = y, params = list(num_threads = 1L, verbose = -1L))
+  capture.output(dataset$construct(), file = "NUL")
+  expect_equal(gpb.get.num.threads(), 1L)
+
+})
+
 test_that("OpenMP thread binding does not reduce the default number of threads", {
 
   # OpenMP binds the calling thread, whose processor affinity is then no longer the set of CPUs that the

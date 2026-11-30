@@ -198,7 +198,8 @@ gpb.thread.time.section <- function(gp_model, workload) {
 #' @description Measures how long representative GPBoost calculations take with different numbers of
 #'              OpenMP threads and selects a number of threads that is used by all models for which no
 #'              number of threads is specified via the \code{num_parallel_threads} argument of
-#'              \code{\link{GPModel}}, for the rest of the session.
+#'              \code{\link{GPModel}}, and by the tree-boosting if its parameter \code{num_threads} is
+#'              0 (the default), for the rest of the session.
 #'
 #'              The benchmark is never run automatically: the number of threads that GPBoost uses
 #'              without it is the automatically selected one, which is normally based on the number of

@@ -22,8 +22,9 @@ This function does not return anything
 }
 \description{
 Sets the number of threads that a \code{\link{GPModel}} uses when no number of
-             threads has been specified for it via the \code{num_parallel_threads} argument. Use
-             this to apply a number of threads that has been determined by
+             threads has been specified for it via the \code{num_parallel_threads} argument, and
+             that the tree-boosting uses when its parameter \code{num_threads} is 0 (the default).
+             Use this to apply a number of threads that has been determined by
              \code{\link{gpb.tune.num.threads}} in an earlier session, without running the
              benchmark again.
 

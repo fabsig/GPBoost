@@ -21,10 +21,14 @@ This function does not return anything
 }
 \description{
 Sets the number of threads used by OMP and Eigen in the entire R process.
-             Note that models for which the number of threads has been specified via the
-             \code{num_parallel_threads} argument of \code{\link{GPModel}} are not affected by
-             this: such models set (and reset) the number of threads themselves whenever they do
-             calculations.
+             Note that this does not change the number of threads that GPBoost uses for its own
+             calculations: a \code{\link{GPModel}} sets (and resets) the number of threads whenever
+             it does calculations, and the tree-boosting sets the number of threads whenever a data
+             set or a booster is created or a prediction is made. Both use the default number of
+             threads of the session, see \code{\link{gpb.get.default.num.threads}}, unless a number
+             of threads is specified for them (the \code{num_parallel_threads} argument of a
+             \code{\link{GPModel}} and the \code{num_threads} parameter of the tree-boosting). Use
+             \code{\link{gpb.set.default.num.threads}} to change this default.
 }
 \examples{
 num_threads_old <- gpb.get.num.threads()

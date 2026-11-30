@@ -117,9 +117,8 @@ def get_num_threads():
     This is omp_get_max_threads(). Note that a team of threads can be smaller than this if the OpenMP
     runtime limits it, in particular through the limit of the contention group ('OMP_THREAD_LIMIT').
 
-    Note that models for which the number of threads has been specified via the
-    'num_parallel_threads' argument of GPModel are not affected by this number: such models set
-    (and reset) the number of threads themselves whenever they do calculations.
+    Note that this is not necessarily the number of threads that a GPModel or the tree-boosting uses:
+    they set the number of threads themselves, see set_num_threads().
 
     Returns
     -------
@@ -137,9 +136,13 @@ def get_num_threads():
 def set_num_threads(num_threads):
     """Set the number of threads used by OMP and Eigen in the entire process.
 
-    Note that models for which the number of threads has been specified via the
-    'num_parallel_threads' argument of GPModel are not affected by this: such models set (and
-    reset) the number of threads themselves whenever they do calculations.
+    Note that this does not change the number of threads that GPBoost uses for its own calculations:
+    a GPModel sets (and resets) the number of threads whenever it does calculations, and the
+    tree-boosting sets the number of threads whenever a data set or a booster is created or a
+    prediction is made. Both use the default number of threads of the session, see
+    get_default_num_threads(), unless a number of threads is specified for them (the
+    'num_parallel_threads' argument of a GPModel and the 'num_threads' parameter of the
+    tree-boosting). Use set_default_num_threads() to change this default.
 
     Parameters
     ----------
@@ -162,15 +165,14 @@ def get_default_num_threads():
     """Get the number of threads used by models for which no number of threads is specified.
 
     This is the number of threads that a GPModel uses when no number of threads has been specified
-    for it via the 'num_parallel_threads' argument. It is the number of threads that has been set
-    for the session, either by tune_num_threads() or by set_default_num_threads(), and the
+    for it via the 'num_parallel_threads' argument, and that the tree-boosting uses when its parameter
+    'num_threads' is 0 (the default). It is the number of threads that has been set for the session, either by tune_num_threads() or by set_default_num_threads(), and the
     automatically selected number of threads (normally based on the number of physical performance
     cores, subject to the settings of OpenMP and of the system) if no such number has been set.
 
     This is not the number of threads that OMP currently uses, see get_num_threads(): a model for
-    which no number of threads has been specified sets the number of threads returned here (and
-    resets it again) whenever it does calculations, irrespective of the number of threads of the
-    process.
+    which no number of threads has been specified sets the number of threads returned here whenever
+    it does calculations, irrespective of the number of threads of the process.
 
     Returns
     -------
@@ -188,7 +190,9 @@ def get_default_num_threads():
 def set_default_num_threads(num_threads):
     """Set the number of threads used by models for which no number of threads is specified.
 
-    Use this to apply a number of threads that has been determined by tune_num_threads() in an
+    This is the number of threads that a GPModel uses when no number of threads has been specified
+    for it via the 'num_parallel_threads' argument, and that the tree-boosting uses when its parameter
+    'num_threads' is 0 (the default). Use this to apply a number of threads that has been determined by tune_num_threads() in an
     earlier session, without running the benchmark again.
 
     In contrast to set_num_threads(), this does not change the number of threads that OMP currently
@@ -464,7 +468,8 @@ def tune_num_threads(workloads="all", num_threads_candidates=None, n_rep=5, tole
 
     Measures how long representative GPBoost calculations take with different numbers of OpenMP
     threads and selects a number of threads that is used by all models for which no number of threads
-    is specified via the 'num_parallel_threads' argument of GPModel, for the rest of the session.
+    is specified via the 'num_parallel_threads' argument of GPModel, and by the tree-boosting if its
+    parameter 'num_threads' is 0 (the default), for the rest of the session.
 
     The benchmark is never run automatically: the number of threads that GPBoost uses without it is
     the automatically selected one, which is normally based on the number of physical performance
@@ -5733,7 +5738,7 @@ class GPModel(object):
             num_parallel_threads : integer, optional (default=None)
                 The number of parallel threads for OMP. If num_parallel_threads=None, the default number of threads
                 of the session is used, see get_default_num_threads(). Initially, this is the number of physical
-                performance cores is used. On CPUs whose cores have different speeds (e.g., the performance and
+                performance cores. On CPUs whose cores have different speeds (e.g., the performance and
                 efficiency cores of recent Intel CPUs or Apple silicon), the fastest cores are counted, and
                 hyperthreads are counted only once, since slow threads can slow down an entire model. The next
                 fastest cores are added if the fastest ones alone would leave only a single thread. On Linux, a CPU
@@ -5748,7 +5753,9 @@ class GPModel(object):
                 num_parallel_threads=1 disables the OpenMP parallelization of the model and
                 can substantially increase the runtime. A single thread should be chosen deliberately, e.g.,
                 to distribute the resources among concurrent model fits or for a specific test; it is not
-                required for correctness or reproducibility
+                required for correctness or reproducibility. In the GPBoost algorithm, a number of threads
+                that is specified only for the GPModel or only for the tree-boosting (parameter num_threads)
+                is used for both of them
             GPU_use : bool, optional (default=False). 
                 If TRUE, GPU acceleration will be used if supported.
             matrix_inversion_method : string, optional (default="default")
