@@ -2177,7 +2177,7 @@ namespace GPBoost {
 				else {
 					Log::REDebug("Approximate negative marginal log-likelihood: %g", neg_log_likelihood_);
 				}
-				CovarianceParameterRangeWarning(cov_aux_pars.segment(0, num_cov_par_));
+				CovarianceParameterRangeWarning(cov_aux_pars.segment(0, num_cov_par_), called_in_GPBoost_algorithm);
 				SlowIterativeMethodsWarning(called_in_GPBoost_algorithm);
 				vec_t cov_pars_var_const_maybe;
 				MaybeKeepVarianceConstant(cov_aux_pars.segment(0, num_cov_par_), cov_pars_var_const_maybe);
@@ -6965,6 +6965,8 @@ namespace GPBoost {
 		bool report_warnings_ = true;
 		/*! \brief True if the warning of 'SlowIterativeMethodsWarning()' has been given */
 		bool slow_iterative_methods_warning_given_ = false;
+		/*! \brief True if a message about a large smoothness parameter has been given in 'CovarianceParameterRangeWarning()' */
+		bool large_smoothness_message_given_ = false;
 		/*! \brief 'SlowIterativeMethodsWarning()' warns if the runs of the conjugate gradient algorithm of one kind (one right-hand side or log-determinant) needed at least this many iterations on average */
 		const double SLOW_CG_MEAN_STEPS_ = 300.;
 		/*! \brief 'SlowIterativeMethodsWarning()' also warns if the conjugate gradient algorithm has done at least this many times the floating-point operations of Cholesky factorizations, see 'CGWorkRelativeToCholesky()'. In a calibration, iterative methods that were faster than Cholesky factorizations had ratios up to 7.7, ones that were 2.4 to 8.3 times slower ratios of 13 to 84 */
@@ -10019,12 +10021,17 @@ namespace GPBoost {
 		/*!
 		* \brief Make a warning of some parameters are e.g. too large
 		* \param cov_pars Covariance parameters (on transformed scale)
+		* \param called_in_GPBoost_algorithm If true, the messages about a large smoothness parameter are given at most once for this model
 		*/
-		void CovarianceParameterRangeWarning(const vec_t& cov_pars) {
+		void CovarianceParameterRangeWarning(const vec_t& cov_pars,
+			bool called_in_GPBoost_algorithm) {
 			CHECK(cov_pars.size() == num_cov_par_);
+			CHECK((int)estimate_cov_par_index_.size() == num_cov_par_);
 			for (int igp = 0; igp < num_sets_re_; ++igp) {
 				for (int j = 0; j < num_comps_total_; ++j) {
-					const vec_t pars = cov_pars.segment(ind_par_[j] + igp * num_cov_par_per_set_re_, ind_par_[j + 1] - ind_par_[j]);
+					const int ind_first_par = ind_par_[j] + igp * num_cov_par_per_set_re_;
+					const vec_t pars = cov_pars.segment(ind_first_par, ind_par_[j + 1] - ind_par_[j]);
+					const int* estimate_par_index = estimate_cov_par_index_.data() + ind_first_par;
 					// For the full-scale approximations, the cross-covariance component has the coordinates of the data, the other one
 					//	those of the inducing points
 					auto correlation_most_distant_coords = [&](data_size_t cluster_i) -> double {
@@ -10039,17 +10046,23 @@ namespace GPBoost {
 						}
 						return GetForCluster(re_comps_, cluster_i, igp)[j]->CorrelationMostDistantCoords(pars);
 					};
-					if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
-						GetForCluster(re_comps_ip_, unique_clusters_[0], igp)[j]->CovarianceParameterRangeWarning(pars);
-					}
-					else if (gp_approx_ == "vecchia" && !grouped_RE_and_vecchia_GP_) {
-						GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[j]->CovarianceParameterRangeWarning(pars);
-					}
-					else if (grouped_RE_and_vecchia_GP_ && j == (num_comps_total_ - 1)) {
-						GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[0]->CovarianceParameterRangeWarning(pars);
-					}
-					else {
-						GetForCluster(re_comps_, unique_clusters_[0], igp)[j]->CovarianceParameterRangeWarning(pars);
+					if (report_warnings_ && !(called_in_GPBoost_algorithm && large_smoothness_message_given_)) {
+						bool message_given;
+						if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
+							message_given = GetForCluster(re_comps_ip_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index);
+						}
+						else if (gp_approx_ == "vecchia" && !grouped_RE_and_vecchia_GP_) {
+							message_given = GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index);
+						}
+						else if (grouped_RE_and_vecchia_GP_ && j == (num_comps_total_ - 1)) {
+							message_given = GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[0]->LargeSmoothnessMessage(pars, estimate_par_index);
+						}
+						else {
+							message_given = GetForCluster(re_comps_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index);
+						}
+						if (message_given) {
+							large_smoothness_message_given_ = true;
+						}
 					}
 					// The clusters are independent realizations: the GP is almost constant over the data if it is almost constant
 					//	over every cluster with at least two different coordinates

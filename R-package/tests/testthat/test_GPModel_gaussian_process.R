@@ -484,6 +484,13 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(abs(gp_model$get_cov_pars(std_err = FALSE)[1] - var(y)/2),TOLERANCE_STRICT)
     expect_lt(abs(gp_model$get_cov_pars(std_err = FALSE)[2] - var(y)/2),TOLERANCE_STRICT)
     expect_lt(abs(gp_model$get_cov_pars(std_err = FALSE)[3] - median(dist(coords))/5.9*sqrt(5)/2),TOLERANCE_STRICT)
+    # Other smoothness parameters: the correlation is 0.05 at half the median distance
+    for (shape in c(1, 3.5, 30.5)) {
+      capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "matern",
+                                             cov_fct_shape = shape, y = y, params = params) , file='NUL')
+      range_init <- gp_model$get_cov_pars(std_err = FALSE)[3]
+      expect_lt(abs(matern_correlation_R(median(dist(coords)) / 2 / range_init, shape) - 0.05), TOLERANCE_STRICT)
+    }
     capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "gaussian",
                                            y = y, params = params) , file='NUL')
     expect_lt(abs(gp_model$get_cov_pars(std_err = FALSE)[1] - var(y)/2),TOLERANCE_STRICT)
@@ -1441,6 +1448,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                                      y = y_smooth, params = params) )
     expect_false(any(grepl("NaN", output)))
     expect_equal(unname(gp_model$get_cov_pars()["GP_smoothness"]), 100)
+    expect_true(any(grepl("upper bound 100.*'gaussian' covariance function", output)))
   })
 
   test_that("Matern correlation for extreme scaled distances and smoothness parameters ", {
@@ -1476,9 +1484,11 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     x <- seq(0, 1, length.out = 50)
     y_j <- sin(2 * pi * x) + 0.1 * qnorm(sim_rand_unif(n = 50, init_c = 0.41))
     params <- list(optimizer_cov = "lbfgs", init_cov_pars = c(0.01, 1, 0.3, 150), estimate_cov_par_index = c(1, 1, 1, 0))
-    capture.output( gp_model <- fitGPModel(gp_coords = matrix(x), cov_function = "matern_estimate_shape",
-                                           y = y_j, params = params), file='NUL')
+    output <- capture.output( gp_model <- fitGPModel(gp_coords = matrix(x), cov_function = "matern_estimate_shape",
+                                                     y = y_j, params = params) )
     expect_equal(unname(gp_model$get_cov_pars()["GP_smoothness"]), 150)
+    expect_false(any(grepl("upper bound", output)))
+    expect_true(any(grepl("smoothness parameter is very large", output)))
     # 0.51189876373614323 is the Matern correlation with smoothness 150 at the scaled distance 20 (mpmath)
     gp_model <- GPModel(gp_coords = matrix(c(0, 1)), cov_function = "matern_estimate_shape")
     capture.output( pred <- predict(gp_model, y = c(0, 0), gp_coords_pred = matrix(c(0, 1)), cluster_ids_pred = c(1, 1),
@@ -1559,7 +1569,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     Sigma <- cov_pars_j[1] * diag(3) + cov_pars_j[2] * exp(-as.matrix(dist(coords_j)) / cov_pars_j[3])
     nll_exact <- 1.5 * log(2 * pi) + 0.5 * determinant(Sigma)$modulus[1] + 0.5 * sum(y_j * solve(Sigma, y_j))
     for (gp_approx in c("none", "vecchia")) {
-      gp_model <- GPModel(gp_coords = coords_j, cov_function = "exponential", gp_approx = gp_approx)
+      capture.output( gp_model <- GPModel(gp_coords = coords_j, cov_function = "exponential", gp_approx = gp_approx),
+                      file='NUL')
       expect_lt(abs(gp_model$neg_log_likelihood(cov_pars = cov_pars_j, y = y_j) - nll_exact), 1e-10)
     }
     gp_model <- GPModel(gp_coords = coords_j, cov_function = "exponential")

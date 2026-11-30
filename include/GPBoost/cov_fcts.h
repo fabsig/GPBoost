@@ -210,9 +210,7 @@ namespace GPBoost {
 						coef /= 2. * p - 1.;
 					}
 				}
-				if (shape > LARGE_SHAPE_WARNING_THRESHOLD_) {
-					Log::REInfo(LARGE_SHAPE_WARNING_);
-				}
+				LargeMaternSmoothnessMessage(shape, false);
 			}
 			else if (cov_fct_type_ == "powered_exponential") {
 				if (shape <= 0. || shape > 2.) {
@@ -477,26 +475,69 @@ namespace GPBoost {
 		}//CheckPars
 
 		/*!
-		* \brief Make a warning of some parameters are e.g. too large
-		* \param cov_pars Covariance parameters (on transformed scale)
+		* \brief Messages about a large estimated smoothness parameter: a warning if it is at its upper bound 'MAX_ESTIMATED_MATERN_SHAPE_'
+		*		and, for a Matern covariance function, an information if it is larger than 'LARGE_SHAPE_WARNING_THRESHOLD_'
+		* \param pars Covariance parameters (on transformed scale)
+		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is
+		* \return True if a message has been given
 		*/
-		void CovarianceParameterRangeWarning(const vec_t& pars) const {
+		bool LargeSmoothnessMessage(const vec_t& pars,
+			const int* estimate_par_index) const {
 			if (is_ar1_multifidelity_) {
-				base_cov_function_low_->CovarianceParameterRangeWarning(pars.segment(0, num_cov_par_base_));
-				base_cov_function_discrepancy_->CovarianceParameterRangeWarning(pars.segment(num_cov_par_base_, num_cov_par_base_));
-				return;
-			}
-			if (IsMaternWithEstimatedShape()) {
-				if (pars[num_cov_par_ - 1] > LARGE_SHAPE_WARNING_THRESHOLD_) {
-					Log::REInfo(LARGE_SHAPE_WARNING_);
+				const int* estimate_par_index_discrepancy = nullptr;
+				if (estimate_par_index != nullptr) {
+					estimate_par_index_discrepancy = estimate_par_index + num_cov_par_base_;
 				}
+				const bool message_low = base_cov_function_low_->LargeSmoothnessMessage(pars.segment(0, num_cov_par_base_), estimate_par_index);
+				const bool message_discrepancy = base_cov_function_discrepancy_->LargeSmoothnessMessage(
+					pars.segment(num_cov_par_base_, num_cov_par_base_), estimate_par_index_discrepancy);
+				return(message_low || message_discrepancy);
+			}
+			int ind_smoothness = -1;
+			if (IsMaternWithEstimatedShape()) {
+				ind_smoothness = num_cov_par_ - 1;
 			}
 			else if (cov_fct_type_ == "space_time_gneiting") {
-				if (pars[4] > LARGE_SHAPE_WARNING_THRESHOLD_) {
-					Log::REInfo(LARGE_SHAPE_WARNING_);
-				}
+				ind_smoothness = 4;
 			}
-		}//CovarianceParameterRangeWarning
+			if (ind_smoothness < 0) {
+				return(false);
+			}
+			const bool smoothness_is_estimated = estimate_par_index != nullptr && estimate_par_index[ind_smoothness] > 0;
+			if (cov_fct_type_ == "space_time_gneiting") {
+				if (smoothness_is_estimated && pars[ind_smoothness] >= MAX_ESTIMATED_MATERN_SHAPE_) {
+					Log::REWarning("The estimated smoothness parameter nu of the 'space_time_gneiting' covariance function is at its upper bound %g, "
+						"where the spatial covariance is practically a Gaussian one ", MAX_ESTIMATED_MATERN_SHAPE_);
+					return(true);
+				}
+				return(false);
+			}
+			return(LargeMaternSmoothnessMessage(pars[ind_smoothness], smoothness_is_estimated));
+		}//LargeSmoothnessMessage
+
+		/*!
+		* \brief Recommend the Gaussian covariance function, which a Matern covariance function approaches for an infinite smoothness, if the
+		*		smoothness is large: as a warning if an estimated smoothness is at its upper bound, otherwise as an information
+		* \return True if a message has been given
+		*/
+		bool LargeMaternSmoothnessMessage(double smoothness,
+			bool smoothness_is_estimated) const {
+			// 'gaussian_ard' contains the limit of 'matern_space_time'
+			string_t gaussian_cov_function = "gaussian_ard";
+			if (cov_fct_type_ == "matern" || cov_fct_type_ == "matern_estimate_shape") {
+				gaussian_cov_function = "gaussian";
+			}
+			if (smoothness_is_estimated && smoothness >= MAX_ESTIMATED_MATERN_SHAPE_) {
+				Log::REWarning("The estimated smoothness parameter is at its upper bound %g. A Matern covariance function with an infinite smoothness "
+					"is a Gaussian one: consider the '%s' covariance function ", MAX_ESTIMATED_MATERN_SHAPE_, gaussian_cov_function.c_str());
+				return(true);
+			}
+			if (smoothness > LARGE_SHAPE_WARNING_THRESHOLD_) {
+				Log::REInfo("The smoothness parameter is very large, it is recommended to use the '%s' covariance function ", gaussian_cov_function.c_str());
+				return(true);
+			}
+			return(false);
+		}
 
 		/*!
 		* \brief Correlation between the two corners of the bounding box of the coordinates. If it is large, the GP is almost
@@ -3220,20 +3261,45 @@ namespace GPBoost {
 
 		/*!
 		* \brief Initial value of a transformed range parameter of a Matern covariance function with a fixed smoothness: the correlation is
-		*		approximately 0.05 at half the median distance 'med_dist' for the smoothness 0.5, 1.5, and 2.5, and larger for a larger smoothness
+		*		0.05 at half the median distance 'med_dist'
 		*/
 		double MaternInitialTransformedRange(double med_dist) const {
-			double range_dist;// scaled distance at which the correlation is approximately 0.05
-			if (shape_ <= 1.) {
+			double range_dist;// scaled distance at which the correlation is 0.05
+			// Rounded values for the smoothness 0.5, 1.5, and 2.5 (2.996, 4.744, and 5.919), which reproduce existing results
+			if (matern_half_integer_order_ == 0) {
 				range_dist = 3.;
 			}
-			else if (shape_ <= 2.) {
+			else if (matern_half_integer_order_ == 1) {
 				range_dist = 4.7;
 			}
-			else {
+			else if (matern_half_integer_order_ == 2) {
 				range_dist = 5.9;
 			}
+			else {
+				range_dist = MaternScaledDistanceWithCorrelation(0.05);
+			}
 			return(2. * range_dist / med_dist);
+		}
+
+		/*! \brief Scaled distance at which the correlation of a Matern covariance function with a fixed smoothness equals 'correlation' in (0, 1) */
+		double MaternScaledDistanceWithCorrelation(double correlation) const {
+			// The correlation decreases in the scaled distance: bracket the solution by doubling, then bisect
+			double dist_lower = 0.;
+			double dist_upper = 1.;
+			while (CovFct_dist_(dist_upper, 1., 1., shape_) > correlation) {
+				dist_lower = dist_upper;
+				dist_upper *= 2.;
+			}
+			for (int it = 0; it < 50; ++it) {
+				const double dist_mid = (dist_lower + dist_upper) / 2.;
+				if (CovFct_dist_(dist_mid, 1., 1., shape_) > correlation) {
+					dist_lower = dist_mid;
+				}
+				else {
+					dist_upper = dist_mid;
+				}
+			}
+			return((dist_lower + dist_upper) / 2.);
 		}
 
 		/*! \brief Initial value of a range parameter of a Matern covariance function with an estimated smoothness: the one of the smoothness 1.5, the initial smoothness */
@@ -3328,7 +3394,6 @@ namespace GPBoost {
 		*/
 		static constexpr int MAX_ORDER_MATERN_HALF_INTEGER_ = 100;
 		const double LARGE_SHAPE_WARNING_THRESHOLD_ = 50.;
-		const char* LARGE_SHAPE_WARNING_ = "The shape parameter is very large, it is recommended to use the 'gaussian' covariance function ";
 		/*!
 		* \brief Upper bound for an estimated smoothness parameter of a Matern covariance function, also for the smoothness nu of the
 		*		'space_time_gneiting' covariance function. The likelihood is practically constant in the smoothness for such large values,
