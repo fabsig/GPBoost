@@ -11,6 +11,7 @@
 
 #include <GPBoost/type_defs.h>
 #include <GPBoost/re_comp.h>
+#include <GPBoost/phase_timer.h>
 
 #include <LightGBM/utils/log.h>
 #include <chrono>
@@ -956,6 +957,7 @@ namespace GPBoost {
 		const chol_den_mat_t& chol_fact_woodbury_preconditioner,
 		const vec_t& diagonal_approx_inv_preconditioner,
 		const CGConvergenceParams& convergence_params = CGConvergenceParams()) {
+		GPB_PHASE_TIMER("cg_one_rhs");
 
 		p = std::min(p, (int)rhs.size());
 		vec_t r, r_old;
@@ -1109,6 +1111,7 @@ namespace GPBoost {
 		const chol_den_mat_t& chol_fact_woodbury_preconditioner,
 		const vec_t& diagonal_approx_inv_preconditioner,
 		const CGConvergenceParams& convergence_params = CGConvergenceParams()) {
+		GPB_PHASE_TIMER("cg_tridiag");
 
 		p = std::min(p, (int)num_data);
 		den_mat_t R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t), diag_sigma_resid_inv_R, sigma_cross_cov_diag_sigma_resid_inv_R,
@@ -1320,6 +1323,7 @@ namespace GPBoost {
 		const chol_den_mat_t& chol_fact_woodbury_preconditioner,
 		const vec_t& diagonal_approx_inv_preconditioner,
 		const CGConvergenceParams& convergence_params = CGConvergenceParams()) {
+		GPB_PHASE_TIMER("cg_multi_rhs");
 
 		p = std::min(p, (int)num_data);
 		den_mat_t R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t), diag_sigma_resid_inv_R, sigma_cross_cov_diag_sigma_resid_inv_R,
@@ -1514,6 +1518,7 @@ namespace GPBoost {
 		const string_t cg_preconditioner_type,
 		const vec_t& diagonal_approx_inv_preconditioner,
 		const CGConvergenceParams& convergence_params = CGConvergenceParams()) {
+		GPB_PHASE_TIMER("cg_multi_rhs");
 
 		p = std::min(p, (int)num_data);
 		den_mat_t R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t), diag_sigma_resid_inv_R, sigma_cross_cov_diag_sigma_resid_inv_R,

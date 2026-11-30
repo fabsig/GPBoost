@@ -199,6 +199,7 @@
 #include <GPBoost/DF_utils.h>
 #include <GPBoost/utils.h>
 #include <GPBoost/CG_utils.h>
+#include <GPBoost/phase_timer.h>
 #include <GPBoost/tweedie_utils.h>
 #include <GPBoost/egpd_utils.h>
 

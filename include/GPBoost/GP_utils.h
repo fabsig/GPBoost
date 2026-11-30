@@ -593,6 +593,16 @@ namespace GPBoost {
 	void matmul(const den_mat_t& A, const den_mat_t& B, den_mat_t& C, bool GPU_use);
 
 	/*!
+	* \brief Matrix-multiplication A^T * B = C (dense) without forming A^T
+	* \param A_transposed A.transpose() of a matrix A
+	* \param B Second Matrix
+	* \param[out] C = A^T * B
+	* \param GPU_use if false Use CPU
+	*/
+	void matmul(const Eigen::Transpose<den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use);
+	void matmul(const Eigen::Transpose<const den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use);
+
+	/*!
 	* \brief Matrix-multiplication A * B = C (sparse)
 	* \param A First Matrix
 	* \param B Second Matrix
