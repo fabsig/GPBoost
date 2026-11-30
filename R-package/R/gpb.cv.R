@@ -1102,10 +1102,11 @@ get.param.combination <- function(param_comb_number, param_grid) {
 #' # See https://github.com/fabsig/GPBoost/blob/master/docs/Parameters.rst#metric-parameters
 #' gp_model <- GPModel(group_data = group_data[,1], likelihood="gaussian")
 #' data_train <- gpb.Dataset(data = X, label = y)
+#' # Only 10 random parameter combinations to keep the example short, use more in practice
 #' set.seed(1)
 #' opt_params <- gpb.grid.search.tune.parameters(param_grid = param_grid,
 #'                                               data = data_train, gp_model = gp_model,
-#'                                               num_try_random = 100, nfold = 5,
+#'                                               num_try_random = 10, nfold = 5,
 #'                                               nrounds = 1000, early_stopping_rounds = 20,
 #'                                               verbose_eval = 1, metric = metric, cv_seed = 4)
 #' print(paste0("Best parameters: ",
@@ -1122,7 +1123,7 @@ get.param.combination <- function(param_comb_number, param_grid) {
 #' folds <- list(valid_tune_idx)
 #' opt_params <- gpb.grid.search.tune.parameters(param_grid = param_grid,
 #'                                               data = data_train, gp_model = gp_model,
-#'                                               num_try_random = 100, folds = folds,
+#'                                               num_try_random = 10, folds = folds,
 #'                                               nrounds = 1000, early_stopping_rounds = 20,
 #'                                               verbose_eval = 1, metric = metric, cv_seed = 4)
 #' 
