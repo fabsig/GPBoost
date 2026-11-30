@@ -6965,8 +6965,10 @@ namespace GPBoost {
 		bool report_warnings_ = true;
 		/*! \brief True if the warning of 'SlowIterativeMethodsWarning()' has been given */
 		bool slow_iterative_methods_warning_given_ = false;
-		/*! \brief True if a message about a large smoothness parameter has been given in 'CovarianceParameterRangeWarning()' */
-		bool large_smoothness_message_given_ = false;
+		/*! \brief True if an information about a large smoothness parameter has been given in 'CovarianceParameterRangeWarning()' */
+		bool large_smoothness_info_given_ = false;
+		/*! \brief True if a warning about an estimated smoothness parameter at its upper bound has been given in 'CovarianceParameterRangeWarning()' */
+		bool smoothness_bound_warning_given_ = false;
 		/*! \brief 'SlowIterativeMethodsWarning()' warns if the runs of the conjugate gradient algorithm of one kind (one right-hand side or log-determinant) needed at least this many iterations on average */
 		const double SLOW_CG_MEAN_STEPS_ = 300.;
 		/*! \brief 'SlowIterativeMethodsWarning()' also warns if the conjugate gradient algorithm has done at least this many times the floating-point operations of Cholesky factorizations, see 'CGWorkRelativeToCholesky()'. In a calibration, iterative methods that were faster than Cholesky factorizations had ratios up to 7.7, ones that were 2.4 to 8.3 times slower ratios of 13 to 84 */
@@ -10021,7 +10023,8 @@ namespace GPBoost {
 		/*!
 		* \brief Make a warning of some parameters are e.g. too large
 		* \param cov_pars Covariance parameters (on transformed scale)
-		* \param called_in_GPBoost_algorithm If true, the messages about a large smoothness parameter are given at most once for this model
+		* \param called_in_GPBoost_algorithm If true, the information about a large smoothness parameter and the warning about an estimated
+		*		smoothness parameter at its upper bound are each given at most once for this model
 		*/
 		void CovarianceParameterRangeWarning(const vec_t& cov_pars,
 			bool called_in_GPBoost_algorithm) {
@@ -10046,23 +10049,23 @@ namespace GPBoost {
 						}
 						return GetForCluster(re_comps_, cluster_i, igp)[j]->CorrelationMostDistantCoords(pars);
 					};
-					if (report_warnings_ && !(called_in_GPBoost_algorithm && large_smoothness_message_given_)) {
-						bool message_given;
+					if (report_warnings_) {
+						bool info_given = called_in_GPBoost_algorithm && large_smoothness_info_given_;
+						bool warning_given = called_in_GPBoost_algorithm && smoothness_bound_warning_given_;
 						if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
-							message_given = GetForCluster(re_comps_ip_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index);
+							GetForCluster(re_comps_ip_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index, info_given, warning_given);
 						}
 						else if (gp_approx_ == "vecchia" && !grouped_RE_and_vecchia_GP_) {
-							message_given = GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index);
+							GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index, info_given, warning_given);
 						}
 						else if (grouped_RE_and_vecchia_GP_ && j == (num_comps_total_ - 1)) {
-							message_given = GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[0]->LargeSmoothnessMessage(pars, estimate_par_index);
+							GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[0]->LargeSmoothnessMessage(pars, estimate_par_index, info_given, warning_given);
 						}
 						else {
-							message_given = GetForCluster(re_comps_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index);
+							GetForCluster(re_comps_, unique_clusters_[0], igp)[j]->LargeSmoothnessMessage(pars, estimate_par_index, info_given, warning_given);
 						}
-						if (message_given) {
-							large_smoothness_message_given_ = true;
-						}
+						large_smoothness_info_given_ = large_smoothness_info_given_ || info_given;
+						smoothness_bound_warning_given_ = smoothness_bound_warning_given_ || warning_given;
 					}
 					// The clusters are independent realizations: the GP is almost constant over the data if it is almost constant
 					//	over every cluster with at least two different coordinates

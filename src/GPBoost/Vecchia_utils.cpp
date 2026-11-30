@@ -1378,7 +1378,8 @@ namespace GPBoost {
 	*/
 	static std::vector<int> NeighborGraphBreadthFirstOrder(const std::vector<std::vector<int>>& nearest_neighbors,
 		int num_points) {
-		std::vector<int> adjacency_start(num_points + 1, 0);
+		// size_t offsets: the graph has twice as many edge entries as there are neighbor pairs, which can exceed the range of int
+		std::vector<size_t> adjacency_start(num_points + 1, 0);
 		for (int i = 0; i < num_points; ++i) {
 			for (const int nn : nearest_neighbors[i]) {
 				adjacency_start[i + 1]++;
@@ -1389,7 +1390,7 @@ namespace GPBoost {
 			adjacency_start[i + 1] += adjacency_start[i];
 		}
 		std::vector<int> adjacent(adjacency_start[num_points]);
-		std::vector<int> next_adjacent(adjacency_start.begin(), adjacency_start.end() - 1);
+		std::vector<size_t> next_adjacent(adjacency_start.begin(), adjacency_start.end() - 1);
 		for (int i = 0; i < num_points; ++i) {
 			for (const int nn : nearest_neighbors[i]) {
 				adjacent[next_adjacent[i]++] = nn;
@@ -1409,7 +1410,7 @@ namespace GPBoost {
 			order.push_back(root);
 			while (head < order.size()) {
 				const int point = order[head++];
-				for (int k = adjacency_start[point]; k < adjacency_start[point + 1]; ++k) {
+				for (size_t k = adjacency_start[point]; k < adjacency_start[point + 1]; ++k) {
 					if (!visited[adjacent[k]]) {
 						visited[adjacent[k]] = 1;
 						order.push_back(adjacent[k]);

@@ -200,13 +200,16 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Messages about a large estimated smoothness parameter (see 'CovFunction::LargeSmoothnessMessage()')
+		* \brief Messages about a large smoothness parameter (see 'CovFunction::LargeSmoothnessMessage()')
 		* \param pars Covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is
-		* \return True if a message has been given
+		* \param[in,out] info_given If true, no information is given. Set to true if one is given
+		* \param[in,out] warning_given If true, no warning is given. Set to true if one is given
 		*/
-		virtual bool LargeSmoothnessMessage(const vec_t& pars,
-			const int* estimate_par_index) const = 0;
+		virtual void LargeSmoothnessMessage(const vec_t& pars,
+			const int* estimate_par_index,
+			bool& info_given,
+			bool& warning_given) const = 0;
 
 		/*!
 		* \brief Correlation of a Gaussian process between the two corners of the bounding box of its coordinates (see 'CovFunction::CorrelationMostDistantCoords()')
@@ -758,9 +761,10 @@ namespace GPBoost {
 			return(num_group_);
 		}
 
-		bool LargeSmoothnessMessage(const vec_t& ,
-			const int* ) const override {
-			return(false);
+		void LargeSmoothnessMessage(const vec_t& ,
+			const int* ,
+			bool& ,
+			bool& ) const override {
 		}
 
 		void CapCovPars(vec_t& ,
@@ -1888,9 +1892,11 @@ namespace GPBoost {
 			coords_sub = coords_(ind, Eigen::all);
 		}
 
-		bool LargeSmoothnessMessage(const vec_t& pars,
-			const int* estimate_par_index) const override {
-			return(cov_function_->LargeSmoothnessMessage(pars, estimate_par_index));
+		void LargeSmoothnessMessage(const vec_t& pars,
+			const int* estimate_par_index,
+			bool& info_given,
+			bool& warning_given) const override {
+			cov_function_->LargeSmoothnessMessage(pars, estimate_par_index, info_given, warning_given);
 		}
 
 		double CorrelationMostDistantCoords(const vec_t& pars) const override {

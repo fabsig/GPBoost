@@ -539,7 +539,8 @@ gpb.set.blas <- function(blas) {
       blas_libraries <- file.path(R.home("bin"), "Rblas.dll")
     } else {
       blas_libraries <- c(La_library(), extSoftVersion()[["BLAS"]])
-      uses_flexiblas_openblas <- any(grepl("^FlexiBLAS OPENBLAS", blas_libraries, ignore.case = TRUE))
+      # The backend can be given by its name (e.g., "FlexiBLAS OPENBLAS-OPENMP") or by the path of its library
+      uses_flexiblas_openblas <- any(grepl("^FlexiBLAS .*openblas", blas_libraries, ignore.case = TRUE))
       if (uses_flexiblas_openblas && file.exists("/proc/self/maps")) {
         mapped_files <- unique(sub("^[^/]*", "", readLines("/proc/self/maps", warn = FALSE)))
         mapped_names <- basename(mapped_files)

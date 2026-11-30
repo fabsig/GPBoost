@@ -187,7 +187,24 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
       expect_equal(bst$best_iter, 27)
       expect_lt(abs(bst$best_score - 0.5485127),TOLERANCE2)
     })
-    
+
+    test_that("Messages about a large smoothness parameter in the GPBoost algorithm ", {
+      # The smoothness of the first GP is fixed at 60 and gives an information, the estimated smoothness of the second GP
+      #   reaches its upper bound 100 and gives a warning. Both messages are given once, although the parameters are
+      #   estimated in every boosting iteration. The two messages shared one flag, and the information suppressed the warning
+      n <- 200
+      x <- seq(0, 1, length.out = n)
+      y <- sin(2 * pi * x) + 0.05 * qnorm(sim_rand_unif(n = n, init_c = 0.3))
+      X <- matrix(sim_rand_unif(n = n, init_c = 0.71), ncol = 1)
+      gp_model <- GPModel(gp_coords = matrix(x), gp_rand_coef_data = rep(1, n), cov_function = "matern_estimate_shape")
+      gp_model$set_optim_params(params = list(optimizer_cov = "lbfgs", init_cov_pars = c(0.01, 0.01, 0.3, 60, 1, 0.3, 1.5),
+                                              estimate_cov_par_index = c(1, 0, 0, 0, 1, 1, 1)))
+      output <- capture.output( bst <- gpboost(data = X, label = y, gp_model = gp_model, nrounds = 3, verbose = 0) )
+      expect_equal(unname(gp_model$get_cov_pars()["GP_rand_coef_nb_1_smoothness"]), 100)
+      expect_equal(sum(grepl("smoothness parameter is very large", output)), 1)
+      expect_equal(sum(grepl("upper bound 100", output)), 1)
+    })
+
   }
   
 }
