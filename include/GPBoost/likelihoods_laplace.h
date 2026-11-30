@@ -4073,6 +4073,9 @@ namespace GPBoost {
 				sp_mat_t D_inv_B;
 				D_inv_B = D_inv * B;
 				SigmaI = B.transpose() * D_inv * B;
+				// (Sigma^-1 + W)^-1 Sigma^-1 cross_cov, calculated for the first parameter: since (Sigma^-1 + W)^-1 is symmetric,
+				//	all products of the form (Sigma^-1 cross_cov)^T (Sigma^-1 + W)^-1 M below are products with it and need no solves
+				den_mat_t SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov;
 				int par_count = 0;
 				int num_par = (int)B_grad.size();
 				CHECK(re_comps_ip_cluster_i.size() == 1);
@@ -4115,7 +4118,7 @@ namespace GPBoost {
 							// Calculate SigmaI_plus_W_inv = (Sigma^-1 + W)^-1 at non-zero entries of SigmaI_deriv
 							SigmaI_plus_W_inv = SigmaI_deriv;
 							SigmaI_plus_W_inv_entries.OnSparsityPattern(SigmaI_plus_W_inv);
-							den_mat_t SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov = chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(Bt_D_inv_B_cross_cov);
+							SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov = chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(Bt_D_inv_B_cross_cov);
 							den_mat_t woodbury_SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov_t;
 							TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(chol_fact_sigma_woodbury_woodbury_,
 								SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov.transpose(), woodbury_SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov_t, false);
@@ -4144,16 +4147,16 @@ namespace GPBoost {
 							for (int ii = 0; ii < num_ip; ii++) {
 								Bt_D_inv_B_cross_cov_grad.col(ii) = B_t_D_inv_rm_ * (B_rm_ * (*cross_cov_grad).col(ii));
 							}
-							den_mat_t Sigma_I_cross_cov_SigmaI_plus_W_inv_Sigma_I_cross_cov_grad = Bt_D_inv_B_cross_cov.transpose() * (chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(Bt_D_inv_B_cross_cov_grad));
+							den_mat_t Sigma_I_cross_cov_SigmaI_plus_W_inv_Sigma_I_cross_cov_grad = SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov.transpose() * Bt_D_inv_B_cross_cov_grad;
 							sigma_woodbury_woodbury_grad -= Sigma_I_cross_cov_SigmaI_plus_W_inv_Sigma_I_cross_cov_grad + Sigma_I_cross_cov_SigmaI_plus_W_inv_Sigma_I_cross_cov_grad.transpose();
-							den_mat_t Sigma_I_cross_cov_SigmaI_plus_W_invSigmaI_deriv_cross_cov = Bt_D_inv_B_cross_cov.transpose() * chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(SigmaI_deriv_rm_cross_cov);
+							den_mat_t Sigma_I_cross_cov_SigmaI_plus_W_invSigmaI_deriv_cross_cov = SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov.transpose() * SigmaI_deriv_rm_cross_cov;
 							sigma_woodbury_woodbury_grad -= Sigma_I_cross_cov_SigmaI_plus_W_invSigmaI_deriv_cross_cov + Sigma_I_cross_cov_SigmaI_plus_W_invSigmaI_deriv_cross_cov.transpose();
-							den_mat_t SigmaI_plus_W_invSigmaI_cross_cov(dim_mode_, num_ip);
-#pragma omp parallel for schedule(static)  
+							den_mat_t SigmaI_deriv_SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov(dim_mode_, num_ip);
+#pragma omp parallel for schedule(static)
 							for (int ii = 0; ii < num_ip; ii++) {
-								SigmaI_plus_W_invSigmaI_cross_cov.col(ii) = chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(SigmaI_deriv_rm * chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(Bt_D_inv_B_cross_cov.col(ii)));
+								SigmaI_deriv_SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov.col(ii) = SigmaI_deriv_rm * SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov.col(ii);
 							}
-							sigma_woodbury_woodbury_grad += Bt_D_inv_B_cross_cov.transpose() * SigmaI_plus_W_invSigmaI_cross_cov;
+							sigma_woodbury_woodbury_grad += SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov.transpose() * SigmaI_deriv_SigmaI_plus_W_inv_Bt_D_inv_B_cross_cov;
 							explicit_derivative += 0.5 * (chol_fact_sigma_woodbury_woodbury_.solve(sigma_woodbury_woodbury_grad)).trace();
 							cov_grad[par_count] = explicit_derivative;
 							if (grad_information_wrt_mode_non_zero_) {

@@ -1369,6 +1369,57 @@ namespace GPBoost {
 		}
 	}//end UpdateNearestNeighbors
 
+	/*!
+	* \brief Breadth-first order of the undirected graph in which every point is connected to its neighbors: consecutive
+	*		points in this order are close to each other and have many neighbors in common
+	* \param nearest_neighbors Neighbors of every point
+	* \param num_points Number of points
+	* \return Order of the points
+	*/
+	static std::vector<int> NeighborGraphBreadthFirstOrder(const std::vector<std::vector<int>>& nearest_neighbors,
+		int num_points) {
+		std::vector<int> adjacency_start(num_points + 1, 0);
+		for (int i = 0; i < num_points; ++i) {
+			for (const int nn : nearest_neighbors[i]) {
+				adjacency_start[i + 1]++;
+				adjacency_start[nn + 1]++;
+			}
+		}
+		for (int i = 0; i < num_points; ++i) {
+			adjacency_start[i + 1] += adjacency_start[i];
+		}
+		std::vector<int> adjacent(adjacency_start[num_points]);
+		std::vector<int> next_adjacent(adjacency_start.begin(), adjacency_start.end() - 1);
+		for (int i = 0; i < num_points; ++i) {
+			for (const int nn : nearest_neighbors[i]) {
+				adjacent[next_adjacent[i]++] = nn;
+				adjacent[next_adjacent[nn]++] = i;
+			}
+		}
+		// the order is also the queue of the breadth-first search, which restarts for every connected component
+		std::vector<int> order;
+		order.reserve(num_points);
+		std::vector<char> visited(num_points, 0);
+		for (int root = 0; root < num_points; ++root) {
+			if (visited[root]) {
+				continue;
+			}
+			visited[root] = 1;
+			size_t head = order.size();
+			order.push_back(root);
+			while (head < order.size()) {
+				const int point = order[head++];
+				for (int k = adjacency_start[point]; k < adjacency_start[point + 1]; ++k) {
+					if (!visited[adjacent[k]]) {
+						visited[adjacent[k]] = 1;
+						order.push_back(adjacent[k]);
+					}
+				}
+			}
+		}
+		return order;
+	}//end NeighborGraphBreadthFirstOrder
+
 	void CalcCovFactorGradientVecchia(data_size_t num_re_cluster_i,
 		bool calc_cov_factor,
 		bool calc_gradient,
@@ -1452,7 +1503,7 @@ namespace GPBoost {
 				CHECK(num_gp_total == 1);
 				sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i = std::vector<den_mat_t>(num_par_gp);
 				sigma_ip_inv_cross_cov_T_cluster_i = chol_fact_sigma_ip_cluster_i.solve((*sigma_cross_cov).transpose());
-#pragma omp parallel for schedule(static)
+				// not parallel over the few parameters: the derivatives of the cross-covariance matrix and the products use all threads
 				for (int ipar = 0; ipar < (int)num_par_comp; ++ipar) {
 					if (estimate_cov_par_index[ipar + nugget_offset_ind_est] > 0) {
 						sigma_ip_grad[ipar] = *(re_comps_ip_cluster_i[0]->GetZSigmaZtGrad(ipar, true, nugget_var));
@@ -1465,8 +1516,21 @@ namespace GPBoost {
 			}
 		}
 		bool var_on_diag = re_comps_vecchia_cluster_i[0]->VarianceOnDiagonal();
+		// For the full-scale Vecchia approximation, reading the columns of the inducing point quantities of the neighbors of a
+		//	point limits the speed of the loop below. If the threads process the points in a breadth-first order of the neighbor
+		//	graph, consecutive points share many neighbors, whose columns are then still in the cache. The results do not
+		//	depend on the order, since every point only writes its own entries
+		std::vector<int> point_order;
+		if (gp_approx == "full_scale_vecchia") {
+			point_order = NeighborGraphBreadthFirstOrder(nearest_neighbors_cluster_i, num_re_cluster_i);
+		}
+		else {
+			point_order.resize(num_re_cluster_i);
+			std::iota(point_order.begin(), point_order.end(), 0);
+		}
 #pragma omp parallel for schedule(static)
-		for (data_size_t i = 0; i < num_re_cluster_i; ++i) {
+		for (data_size_t ind_order = 0; ind_order < num_re_cluster_i; ++ind_order) {
+			const data_size_t i = point_order[ind_order];
 			if (gp_approx == "full_scale_vecchia" && calc_cov_factor) {
 				D_inv_cluster_i.coeffRef(i, i) -= chol_ip_cross_cov_cluster_i.col(i).array().square().sum();
 			}
