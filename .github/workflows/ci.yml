@@ -134,6 +134,13 @@ jobs:
         run: |
           python -m pip install ./python-package
 
+      # GPBoost falls back to its own code without a message when it does not recognize the OpenBLAS
+      # library of scipy, e.g., after a change of its file or symbol names. The tests would then pass
+      # without testing OpenBLAS, so this is checked here
+      - name: Check that GPBoost uses the OpenBLAS library of scipy
+        run: |
+          python -c "import gpboost; blas = gpboost.get_blas(); print('BLAS:', blas); assert blas.startswith('OpenBLAS'), blas"
+
       - name: Run Python tests
         run: |
           pytest -q --junit-xml=python-test-results.xml tests/python_package_test
@@ -242,6 +249,14 @@ jobs:
         run: |
           mkdir -p "${R_LIBS_USER}"
           tar -xzf gpboost-r-installed.tar.gz -C "${R_LIBS_USER}"
+
+      # setup-r installs R with the OpenBLAS of Ubuntu as its BLAS and LAPACK library, which GPBoost
+      # finds through La_library(). GPBoost falls back to its own code without a message when it does
+      # not find it, and the tests would then pass without testing OpenBLAS. GPBoost's own code is
+      # tested by the R test suite of the nightly workflow
+      - name: Check that GPBoost uses the OpenBLAS library of R
+        run: |
+          Rscript -e 'library(gpboost); blas <- gpb.get.blas(); cat("BLAS:", blas, "\n"); if (!startsWith(blas, "OpenBLAS")) stop("GPBoost does not use the LAPACK library of R: ", La_library())'
 
       # a first verdict within a few minutes, before the full suite below has finished
       - name: Run the fast test files
