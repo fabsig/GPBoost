@@ -2447,6 +2447,50 @@ def test_interaction_constraints():
                     train_data, num_boost_round=10)
 
 
+def test_interaction_constraints_feature_names():
+    # every feature name used to be parsed as index 0, constraints given as tuples were ignored, and the
+    # Dataset received tuples and numpy arrays in a format with spaces, which separate parameters
+    X, y = load_boston(return_X_y=True)
+    num_features = X.shape[1]
+    # names with a space are stored with '_' instead, both forms must be accepted
+    feature_names = ['x {}'.format(i) for i in range(num_features)]
+    params = {'objective': 'regression', 'verbose': -1, 'seed': 0}
+    constraints = [[0, 1, 2], [2, 3, 4, 5], list(range(6, num_features))]
+
+    def train_and_predict(interaction_constraints):
+        train_data = gpb.Dataset(X, label=y, feature_name=feature_names)
+        est = gpb.train(dict(params, interaction_constraints=interaction_constraints), train_data,
+                        num_boost_round=10)
+        return est.predict(X)
+
+    pred_indices = train_and_predict(constraints)
+    assert not np.allclose(pred_indices, train_and_predict(None))
+    constraints_names = [[feature_names[i] for i in constraint] for constraint in constraints]
+    constraints_names[1][0] = 'x_2'
+    np.testing.assert_allclose(train_and_predict(constraints_names), pred_indices)
+    constraints_mixed = [constraints_names[0], constraints[1], constraints_names[2]]
+    np.testing.assert_allclose(train_and_predict(constraints_mixed), pred_indices)
+    constraints_tuples = [tuple(constraint) for constraint in constraints]
+    np.testing.assert_allclose(train_and_predict(constraints_tuples), pred_indices)
+    constraints_arrays = [np.array(constraint) for constraint in constraints]
+    np.testing.assert_allclose(train_and_predict(constraints_arrays), pred_indices)
+    # cv() creates its boosters in the same way
+    cv_results = []
+    for interaction_constraints in (constraints, constraints_names):
+        cv_results.append(gpb.cv(dict(params, interaction_constraints=interaction_constraints),
+                                 gpb.Dataset(X, label=y, feature_name=feature_names), num_boost_round=5,
+                                 nfold=2, stratified=False, seed=0))
+    np.testing.assert_allclose(cv_results[0]['l2-mean'], cv_results[1]['l2-mean'])
+    with pytest.raises(ValueError, match="Unknown feature 'z'"):
+        train_and_predict([['x 0', 'z']])
+    with pytest.raises(ValueError, match="out of range"):
+        train_and_predict([[0, num_features]])
+    with pytest.raises(TypeError, match="must be a list"):
+        train_and_predict([0, 1, 2])
+    with pytest.raises(TypeError, match="names or integer indices"):
+        train_and_predict([[0, 1.5]])
+
+
 def test_linear_trees(tmp_path):
     # check that setting linear_tree=True fits better than ordinary trees when data has linear relationship
     np.random.seed(0)

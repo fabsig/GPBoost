@@ -1017,8 +1017,10 @@ def param_dict_to_str(data):
     for key, val in data.items():
         if isinstance(val, (list, tuple, set)) or is_numpy_1d_array(val):
             def to_string(x):
-                if isinstance(x, list):
-                    return "[{}]".format(','.join(map(str, x)))
+                if isinstance(x, (list, tuple)) or is_numpy_1d_array(x):
+                    # the strings in nested lists are feature names of interaction constraints, in which spaces
+                    # would separate parameters; a Dataset receives them, only the Booster converts them to indices
+                    return "[{}]".format(','.join(str(_normalize_feature_name(v)) for v in x))
                 else:
                     return str(x)
 
@@ -1318,6 +1320,36 @@ def _normalize_feature_name(name):
     if not isinstance(name, str):
         return name
     return name.replace(' ', '_').replace('\n', '_').replace('\r', '_')
+
+
+def _interaction_constraints_to_indices(interaction_constraints, feature_names):
+    """Convert interaction constraints with features given by names or indices to lists of indices.
+
+    The C++ library parses every feature of a constraint as an integer index.
+    """
+    feature_indices = {_normalize_feature_name(name): i for i, name in enumerate(feature_names)}
+    constraints = []
+    for constraint in interaction_constraints:
+        if not isinstance(constraint, (list, tuple, np.ndarray)):
+            raise TypeError("Every element of interaction_constraints must be a list of feature names or "
+                            "indices, got {!r}".format(constraint))
+        indices = []
+        for feature in constraint:
+            if isinstance(feature, str):
+                name = _normalize_feature_name(feature)
+                if name not in feature_indices:
+                    raise ValueError("Unknown feature '{}' in interaction_constraints".format(feature))
+                indices.append(feature_indices[name])
+            elif isinstance(feature, (int, np.integer)):
+                if not 0 <= feature < len(feature_names):
+                    raise ValueError("Feature index {} in interaction_constraints is out of range, the data has "
+                                     "{} features (indices start at 0)".format(feature, len(feature_names)))
+                indices.append(int(feature))
+            else:
+                raise TypeError("Features in interaction_constraints must be given by names or integer indices, "
+                                "got {!r}".format(feature))
+        constraints.append(indices)
+    return constraints
 
 
 def _get_feature_names_from_c_api(c_api_function, handle, num_feature):
@@ -3240,6 +3272,10 @@ class Booster:
             train_set.construct()
             # copy the parameters from train_set
             params.update(train_set.get_params())
+            # a string is passed on as it is, in the format of the CLI
+            if isinstance(params.get("interaction_constraints"), (list, tuple)):
+                params["interaction_constraints"] = _interaction_constraints_to_indices(
+                    params["interaction_constraints"], train_set.get_feature_name())
             params_str = param_dict_to_str(params)
             self.handle = ctypes.c_void_p()
             if gp_model is None:
