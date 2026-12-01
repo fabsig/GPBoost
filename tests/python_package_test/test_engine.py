@@ -1298,15 +1298,19 @@ def test_monotone_penalty_max():
     y = trainset_constrained_model.label
     x3_negatively_correlated_with_y = x[:, 2]
     trainset_unconstrained_model = gpb.Dataset(x3_negatively_correlated_with_y.reshape(-1, 1), label=y)
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the predictions of the two models then differ in the last digits
     params_constrained_model = {
         'monotone_constraints': monotone_constraints,
         'monotone_penalty': penalization_parameter,
         "max_depth": max_depth,
         "gpu_use_dp": True,
+        "force_col_wise": True,
     }
     params_unconstrained_model = {
         "max_depth": max_depth,
         "gpu_use_dp": True,
+        "force_col_wise": True,
     }
 
     unconstrained_model = gpb.train(params_unconstrained_model, trainset_unconstrained_model, 10)
