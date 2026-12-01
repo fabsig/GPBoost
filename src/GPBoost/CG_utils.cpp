@@ -21,35 +21,6 @@ using LightGBM::Log;
 namespace GPBoost {
 
 	namespace {
-		// Updates of the n x t blocks of the conjugate gradient algorithms with several right-hand sides, in parallel over
-		//	the columns. Every coefficient is calculated as in the corresponding Eigen expression, so the results are the same
-
-		/*! \brief to = from */
-		void CopyColumnsInParallel(const den_mat_t& from, den_mat_t& to) {
-			to.resize(from.rows(), from.cols());
-#pragma omp parallel for schedule(static)
-			for (int i = 0; i < (int)from.cols(); ++i) {
-				to.col(i) = from.col(i);
-			}
-		}
-
-		/*! \brief U += H diag(a) and R -= V diag(a) */
-		void UpdateSolutionAndResidual(const vec_t& a, const den_mat_t& H, const den_mat_t& V, den_mat_t& U, den_mat_t& R) {
-#pragma omp parallel for schedule(static)
-			for (int i = 0; i < (int)a.size(); ++i) {
-				U.col(i) += H.col(i) * a(i);
-				R.col(i) -= V.col(i) * a(i);
-			}
-		}
-
-		/*! \brief H = Z + H diag(b) */
-		void UpdateSearchDirection(const vec_t& b, const den_mat_t& Z, den_mat_t& H) {
-#pragma omp parallel for schedule(static)
-			for (int i = 0; i < (int)b.size(); ++i) {
-				H.col(i) = Z.col(i) + H.col(i) * b(i);
-			}
-		}
-
 		/*!
 		* \brief True if h^T A h is positive for a search direction h of the conjugate gradient algorithm. For a symmetric matrix A,
 		*		a non-positive (or non-finite) value shows that A is not positive definite. This can happen for Sigma^-1 + W if W has
@@ -241,8 +212,7 @@ namespace GPBoost {
 		CGStepsReporter cg_steps_reporter(num_cg_steps, cg_converged);
 
 		p = std::min(p, (int)num_data);
-		den_mat_t R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t), L_kt_W_inv_R, B_k_W_inv_R, W_inv_R;
-		vec_t v1(num_data), diag_SigmaI_plus_W_inv, diag_W_inv;
+		den_mat_t R(num_data, t), Z(num_data, t), H, V(num_data, t);
 		vec_t a(t), a_old(t);
 		vec_t b(t), b_old(t);
 		bool early_stop_alg = false;
@@ -255,7 +225,6 @@ namespace GPBoost {
 		}
 		double mean_R_norm;
 		U.setZero();
-		v1.setOnes();
 		a.setOnes();
 		b.setZero();
 		//R = rhs - (W^(-1) + Sigma) * U
@@ -282,6 +251,7 @@ namespace GPBoost {
 			Log::REFatal("CGTridiagVecchiaLaplace: Preconditioner type '%s' is not supported ", cg_preconditioner_type.c_str());
 		}
 		H = Z;
+		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			cg_steps_reporter.num_steps = j + 1;
 			//V = (Sigma^(-1) + W) H
@@ -296,23 +266,7 @@ namespace GPBoost {
 				}
 			}
 			a_old = a;
-			CopyColumnsInParallel(R, R_old);
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						a(i) = 0.;
-						continue;
-					}
-					a(i) = R.col(i).dot(Z.col(i)) / H.col(i).dot(V.col(i));
-					U.col(i) += a(i) * H.col(i);
-					R.col(i) -= a(i) * V.col(i);
-				}
-			}
-			else {
-				a = (R.cwiseProduct(Z).transpose() * v1).array() * (H.cwiseProduct(V).transpose() * v1).array().inverse(); //cheap
-				UpdateSolutionAndResidual(a, H, V, U, R);
-			}
+			UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
 			early_stop_alg = conv.CheckConvergence(R);
 			mean_R_norm = conv.MeanResidualNorm();
 			if (std::isnan(mean_R_norm) || std::isinf(mean_R_norm)) {
@@ -323,7 +277,6 @@ namespace GPBoost {
 				return;
 			}
 			//Log::REInfo("Number CG-Tridiag iterations: %i", j + 1);
-			CopyColumnsInParallel(Z, Z_old);
 			//Z = P^(-1) R
 			if (cg_preconditioner_type == "vadu") {
 #pragma omp parallel for schedule(static)
@@ -346,21 +299,7 @@ namespace GPBoost {
 				}
 			}
 			b_old = b;
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						b(i) = 0.;
-						continue;
-					}
-					b(i) = R.col(i).dot(Z.col(i)) / R_old.col(i).dot(Z_old.col(i));
-					H.col(i) = Z.col(i) + b(i) * H.col(i);
-				}
-			}
-			else {
-				b = (R.cwiseProduct(Z).transpose() * v1).array() * (R_old.cwiseProduct(Z_old).transpose() * v1).array().inverse();
-				UpdateSearchDirection(b, Z, H);
-			}
+			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 #pragma omp parallel for schedule(static)
 			for (int i = 0; i < t; ++i) {
 				if (!conv.IsActive(i)) {
@@ -592,8 +531,8 @@ namespace GPBoost {
 		CGStepsReporter cg_steps_reporter(num_cg_steps, cg_converged);
 
 		p = std::min(p, (int)num_data);
-		den_mat_t Sigma_Lkt_W_R, W_R, R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t);
-		vec_t v1(num_data), diag_W_inv;
+		den_mat_t Sigma_Lkt_W_R, W_R, R(num_data, t), Z(num_data, t), H, V(num_data, t);
+		vec_t diag_W_inv;
 		vec_t a(t), a_old(t);
 		vec_t b(t), b_old(t);
 		bool early_stop_alg = false;
@@ -607,7 +546,6 @@ namespace GPBoost {
 		double mean_R_norm;
 		diag_W_inv = diag_W.cwiseInverse();
 		U.setZero();
-		v1.setOnes();
 		a.setOnes();
 		b.setZero();
 		//R = rhs - (W^(-1) + Sigma) * U
@@ -646,6 +584,7 @@ namespace GPBoost {
 		};
 		apply_preconditioner(R, Z);
 		H = Z;
+		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			cg_steps_reporter.num_steps = j + 1;
 			//V = (W^(-1) + Sigma) * H - expensive part of the loop
@@ -658,26 +597,10 @@ namespace GPBoost {
 				}
 				vec_t B_invt_H = B_rm.transpose().triangularView<Eigen::UpLoType::UnitUpper>().solve(H.col(i));
 				V.col(i) = D_inv_B_rm.triangularView<Eigen::UpLoType::Lower>().solve(B_invt_H);
+				V.col(i) += diag_W_inv.cwiseProduct(H.col(i));
 			}
-			V += diag_W_inv.replicate(1, t).cwiseProduct(H);
 			a_old = a;
-			CopyColumnsInParallel(R, R_old);
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						a(i) = 0.;
-						continue;
-					}
-					a(i) = R.col(i).dot(Z.col(i)) / H.col(i).dot(V.col(i));
-					U.col(i) += a(i) * H.col(i);
-					R.col(i) -= a(i) * V.col(i);
-				}
-			}
-			else {
-				a = (R.cwiseProduct(Z).transpose() * v1).array() * (H.cwiseProduct(V).transpose() * v1).array().inverse();
-				UpdateSolutionAndResidual(a, H, V, U, R);
-			}
+			UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
 			early_stop_alg = conv.CheckConvergence(R);
 			mean_R_norm = conv.MeanResidualNorm();
 			if (std::isnan(mean_R_norm) || std::isinf(mean_R_norm)) {
@@ -688,7 +611,6 @@ namespace GPBoost {
 				return;
 			}
 			//Log::REInfo("Number CG-Tridiag iterations: %i", j + 1);
-			CopyColumnsInParallel(Z, Z_old);
 			//Z = P^(-1) R, only for the columns that are still being iterated on
 			if (conv.NeedsMasking()) {
 				const std::vector<int>& cols = conv.ColumnsNeedingUpdate();
@@ -702,21 +624,7 @@ namespace GPBoost {
 				apply_preconditioner(R, Z);
 			}
 			b_old = b;
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						b(i) = 0.;
-						continue;
-					}
-					b(i) = R.col(i).dot(Z.col(i)) / R_old.col(i).dot(Z_old.col(i));
-					H.col(i) = Z.col(i) + b(i) * H.col(i);
-				}
-			}
-			else {
-				b = (R.cwiseProduct(Z).transpose() * v1).array() * (R_old.cwiseProduct(Z_old).transpose() * v1).array().inverse();
-				UpdateSearchDirection(b, Z, H);
-			}
+			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 #pragma omp parallel for schedule(static)
 			for (int i = 0; i < t; ++i) {
 				if (!conv.IsActive(i)) {
@@ -904,8 +812,7 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params) {
 
 		p = std::min(p, (int)num_data);
-		den_mat_t R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t);
-		vec_t v1(num_data);
+		den_mat_t R(num_data, t), Z(num_data, t), H, V(num_data, t);
 		vec_t a(t), a_old(t);
 		vec_t b(t), b_old(t);
 		bool early_stop_alg = false;
@@ -921,7 +828,6 @@ namespace GPBoost {
 			W_D_inv_inv_plus_vecchia_woodbury_woodbury_B_invt_R, cross_cov_sigma_woodbury_woodbury_cross_cov_B_t_D_inv_W_D_inv_inv_B_invt_R,
 			vecchia_cross_cov_sigma_woodbury_woodbury_inv_cross_cov_vecchia(num_data, t);
 		U.setZero();
-		v1.setOnes();
 		a.setOnes();
 		b.setZero();
 		//R = rhs - (W^(-1) + Sigma) * U
@@ -954,6 +860,7 @@ namespace GPBoost {
 			Log::REFatal("CGTridiagVIFLaplace: Preconditioner type '%s' is not supported.", cg_preconditioner_type.c_str());
 		}
 		H = Z;
+		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			//V = (Sigma^(-1) + W) H
 #pragma omp parallel for schedule(static)   
@@ -972,23 +879,7 @@ namespace GPBoost {
 				V.col(i) = B_t_D_inv_B_mat.col(i) + diag_W.cwiseProduct(H.col(i)) - B_t_D_inv_rm * (B_rm * ((*cross_cov) * chol_fact_sigma_woodbury.solve((*cross_cov).transpose() * B_t_D_inv_B_mat.col(i))));
 			}
 			a_old = a;
-			CopyColumnsInParallel(R, R_old);
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						a(i) = 0.;
-						continue;
-					}
-					a(i) = R.col(i).dot(Z.col(i)) / H.col(i).dot(V.col(i));
-					U.col(i) += a(i) * H.col(i);
-					R.col(i) -= a(i) * V.col(i);
-				}
-			}
-			else {
-				a = (R.cwiseProduct(Z).transpose() * v1).array() * (H.cwiseProduct(V).transpose() * v1).array().inverse(); //cheap
-				UpdateSolutionAndResidual(a, H, V, U, R);
-			}
+			UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
 			early_stop_alg = conv.CheckConvergence(R);
 			mean_R_norm = conv.MeanResidualNorm();
 			if (std::isnan(mean_R_norm) || std::isinf(mean_R_norm)) {
@@ -999,7 +890,6 @@ namespace GPBoost {
 				return;
 			}
 			//Log::REDebug("Number CG-Tridiag iterations: %i", j + 1);
-			CopyColumnsInParallel(Z, Z_old);
 			//Z = P^(-1) R
 			if (cg_preconditioner_type == "vifdu") {
 #pragma omp parallel for schedule(static)   
@@ -1044,21 +934,7 @@ namespace GPBoost {
 				Log::REFatal("CGTridiagVIFLaplace: Preconditioner type '%s' is not supported.", cg_preconditioner_type.c_str());
 			}
 			b_old = b;
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						b(i) = 0.;
-						continue;
-					}
-					b(i) = R.col(i).dot(Z.col(i)) / R_old.col(i).dot(Z_old.col(i));
-					H.col(i) = Z.col(i) + b(i) * H.col(i);
-				}
-			}
-			else {
-				b = (R.cwiseProduct(Z).transpose() * v1).array() * (R_old.cwiseProduct(Z_old).transpose() * v1).array().inverse();
-				UpdateSearchDirection(b, Z, H);
-			}
+			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 #pragma omp parallel for schedule(static)
 			for (int i = 0; i < t; ++i) {
 				if (!conv.IsActive(i)) {
@@ -1237,8 +1113,7 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params) {
 
 		p = std::min(p, (int)num_data);
-		den_mat_t R(num_data, t), R_old, Z(num_data, t), Z_old, H, V(num_data, t);
-		vec_t v1(num_data);
+		den_mat_t R(num_data, t), Z(num_data, t), H, V(num_data, t);
 		vec_t a(t), a_old(t);
 		vec_t b(t), b_old(t);
 		bool early_stop_alg = false;
@@ -1252,7 +1127,6 @@ namespace GPBoost {
 		double mean_R_norm;
 		den_mat_t B_inv_D_B_invt_U(num_data, t), FITC_W_inv_R(num_data, t);
 		U.setZero();
-		v1.setOnes();
 		a.setOnes();
 		b.setZero();
 		//R = rhs - (W^(-1) + Sigma) * U
@@ -1275,6 +1149,7 @@ namespace GPBoost {
 			Log::REFatal("CGTridiagVIFLaplace_Version_SigmaPlusWinv: Preconditioner type '%s' is not supported.", cg_preconditioner_type.c_str());
 		}
 		H = Z;
+		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			//V = (Sigma^(-1) + W) H
 #pragma omp parallel for schedule(static)   
@@ -1293,23 +1168,7 @@ namespace GPBoost {
 				V.col(i) = chol_ip_cross_cov.transpose() * (chol_ip_cross_cov * H.col(i)) + B_inv_D_B_invt_U.col(i) + diag_W_inv.asDiagonal() * H.col(i);
 			}
 			a_old = a;
-			CopyColumnsInParallel(R, R_old);
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						a(i) = 0.;
-						continue;
-					}
-					a(i) = R.col(i).dot(Z.col(i)) / H.col(i).dot(V.col(i));
-					U.col(i) += a(i) * H.col(i);
-					R.col(i) -= a(i) * V.col(i);
-				}
-			}
-			else {
-				a = (R.cwiseProduct(Z).transpose() * v1).array() * (H.cwiseProduct(V).transpose() * v1).array().inverse(); //cheap
-				UpdateSolutionAndResidual(a, H, V, U, R);
-			}
+			UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
 			early_stop_alg = conv.CheckConvergence(R);
 			mean_R_norm = conv.MeanResidualNorm();
 			if (std::isnan(mean_R_norm) || std::isinf(mean_R_norm)) {
@@ -1320,7 +1179,6 @@ namespace GPBoost {
 				return;
 			}
 			//Log::REDebug("Number CG-Tridiag iterations: %i", j + 1);
-			CopyColumnsInParallel(Z, Z_old);
 			//Z = P^(-1) R
 			if (cg_preconditioner_type == "fitc") {
 #pragma omp parallel for schedule(static)   
@@ -1350,21 +1208,7 @@ namespace GPBoost {
 			}
 
 			b_old = b;
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						b(i) = 0.;
-						continue;
-					}
-					b(i) = R.col(i).dot(Z.col(i)) / R_old.col(i).dot(Z_old.col(i));
-					H.col(i) = Z.col(i) + b(i) * H.col(i);
-				}
-			}
-			else {
-				b = (R.cwiseProduct(Z).transpose() * v1).array() * (R_old.cwiseProduct(Z_old).transpose() * v1).array().inverse();
-				UpdateSearchDirection(b, Z, H);
-			}
+			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 #pragma omp parallel for schedule(static)
 			for (int i = 0; i < t; ++i) {
 				if (!conv.IsActive(i)) {
@@ -1436,6 +1280,13 @@ namespace GPBoost {
 			static_cast<uint32_t>(sample_i), 1u };
 		return RNG_t(seq);
 	}//end RNGForPosteriorSample
+
+	RNG_t RNGForPredictiveVarianceSimulation(int base_seed,
+		int sim_i) {
+		// the fifth element separates these seeds from the ones of 'GenRandVecNormalParallel()' and 'RNGForPosteriorSample()'
+		std::seed_seq seq{ static_cast<uint32_t>(base_seed), 0u, 0u, static_cast<uint32_t>(sim_i), 2u };
+		return RNG_t(seq);
+	}//end RNGForPredictiveVarianceSimulation
 
 	// Old non-parallel version
 	//void GenRandVecRademacher(RNG_t& generator,
@@ -1848,9 +1699,8 @@ namespace GPBoost {
 	) {
 
 		p = std::min(p, (int)num_REs);
-		den_mat_t R(num_REs, t), R_old, Z(num_REs, t), Z_old, H, V(num_REs, t);
+		den_mat_t R(num_REs, t), Z(num_REs, t), H, V(num_REs, t);
 		den_mat_t L_inv_R(num_REs, t), Sigma_R(num_REs, t), L_kt_Sigma_R;
-		vec_t v1(num_REs);
 		vec_t a(t), a_old(t);
 		vec_t b(t), b_old(t);
 		bool early_stop_alg = false;
@@ -1863,7 +1713,6 @@ namespace GPBoost {
 		}
 		double mean_R_norm;
 		U.setZero();
-		v1.setOnes();
 		a.setOnes();
 		b.setZero();
 		//R = rhs - A * U
@@ -1918,6 +1767,7 @@ namespace GPBoost {
 			Log::REFatal("CGTridiagRandomEffects: Preconditioner type '%s' is not supported ", cg_preconditioner_type.c_str());
 		}
 		H = Z;
+		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			//V = (Sigma^(-1) + Z^T Z) H
 #pragma omp parallel for schedule(static)   
@@ -1931,23 +1781,7 @@ namespace GPBoost {
 				}
 			}
 			a_old = a;
-			CopyColumnsInParallel(R, R_old);
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						a(i) = 0.;
-						continue;
-					}
-					a(i) = R.col(i).dot(Z.col(i)) / H.col(i).dot(V.col(i));
-					U.col(i) += a(i) * H.col(i);
-					R.col(i) -= a(i) * V.col(i);
-				}
-			}
-			else {
-				a = (R.cwiseProduct(Z).transpose() * v1).array() * (H.cwiseProduct(V).transpose() * v1).array().inverse();
-				UpdateSolutionAndResidual(a, H, V, U, R);
-			}
+			UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
 			early_stop_alg = conv.CheckConvergence(R);
 			mean_R_norm = conv.MeanResidualNorm();
 			if (std::isnan(mean_R_norm) || std::isinf(mean_R_norm)) {
@@ -1962,7 +1796,6 @@ namespace GPBoost {
 				num_cg_steps = j + 1;
 				//Log::REInfo("Number CG-Tridiag iterations: %i", j + 1);
 			}
-			CopyColumnsInParallel(Z, Z_old);
 			//Z = P^(-1) R
 			if (cg_preconditioner_type == "incomplete_cholesky") {
 				//P^(-1) = L^(-T) L^(-1)
@@ -2032,21 +1865,7 @@ namespace GPBoost {
 				Log::REFatal("CGTridiagRandomEffects: Preconditioner type '%s' is not supported ", cg_preconditioner_type.c_str());
 			}
 			b_old = b;
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						b(i) = 0.;
-						continue;
-					}
-					b(i) = R.col(i).dot(Z.col(i)) / R_old.col(i).dot(Z_old.col(i));
-					H.col(i) = Z.col(i) + b(i) * H.col(i);
-				}
-			}
-			else {
-				b = (R.cwiseProduct(Z).transpose() * v1).array() * (R_old.cwiseProduct(Z_old).transpose() * v1).array().inverse();
-				UpdateSearchDirection(b, Z, H);
-			}
+			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 #pragma omp parallel for schedule(static)
 			for (int i = 0; i < t; ++i) {
 				if (!conv.IsActive(i)) {
@@ -2093,9 +1912,8 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params) {
 
 		p = std::min(p, (int)num_REs);
-		den_mat_t R(num_REs, t), R_old, Z(num_REs, t), Z_old, H, V(num_REs, t);
+		den_mat_t R(num_REs, t), Z(num_REs, t), H, V(num_REs, t);
 		den_mat_t L_inv_R(num_REs, t);
-		vec_t v1(num_REs);
 		vec_t a(t), a_old(t);
 		vec_t b(t), b_old(t);
 		//'delta_conv' is chosen by the caller (e.g. estimation vs. prediction) and thus takes precedence over the configured default
@@ -2107,7 +1925,6 @@ namespace GPBoost {
 		}
 		double mean_R_norm;
 		U.setZero();
-		v1.setOnes();
 		a.setOnes();
 		b.setZero();
 		//R = rhs - A * U
@@ -2139,6 +1956,7 @@ namespace GPBoost {
 			Log::REFatal("Preconditioner type '%s' is not supported in CGRandomEffectsMat().", cg_preconditioner_type.c_str());
 		}
 		H = Z;
+		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			//V = (Sigma^(-1) + Z^T Z) H
 #pragma omp parallel for schedule(static)   
@@ -2152,14 +1970,9 @@ namespace GPBoost {
 				}
 			}
 			vec_t h_A_h(t);
-			if (conv.NeedsMasking()) {
 #pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					h_A_h(i) = conv.IsActive(i) ? H.col(i).dot(V.col(i)) : 1.;
-				}
-			}
-			else {
-				h_A_h = H.cwiseProduct(V).transpose() * v1;
+			for (int i = 0; i < t; ++i) {
+				h_A_h(i) = conv.IsActive(i) ? H.col(i).dot(V.col(i)) : 1.;
 			}
 			for (int i = 0; i < t; ++i) {
 				if (conv.IsActive(i) && !HasPositiveCurvature(h_A_h(i))) {
@@ -2169,22 +1982,15 @@ namespace GPBoost {
 				}
 			}
 			a_old = a;
-			CopyColumnsInParallel(R, R_old);
-			if (conv.NeedsMasking()) {
 #pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						a(i) = 0.;
-						continue;
-					}
-					a(i) = R.col(i).dot(Z.col(i)) / h_A_h(i);
-					U.col(i) += a(i) * H.col(i);
-					R.col(i) -= a(i) * V.col(i);
+			for (int i = 0; i < t; ++i) {
+				if (!conv.IsActive(i)) {
+					a(i) = 0.;
+					continue;
 				}
-			}
-			else {
-				a = (R.cwiseProduct(Z).transpose() * v1).array() * h_A_h.array().inverse();
-				UpdateSolutionAndResidual(a, H, V, U, R);
+				a(i) = r_z(i) / h_A_h(i);
+				U.col(i) += a(i) * H.col(i);
+				R.col(i) -= a(i) * V.col(i);
 			}
 			const bool early_stop_alg = conv.CheckConvergence(R);
 			mean_R_norm = conv.MeanResidualNorm();
@@ -2203,7 +2009,6 @@ namespace GPBoost {
 				return;
 			}
 			conv.DeactivateConvergedColumns(j);
-			CopyColumnsInParallel(Z, Z_old);
 			//Z = P^(-1) R
 			if (cg_preconditioner_type == "incomplete_cholesky") {
 				//P^(-1) = L^(-T) L^(-1)
@@ -2243,21 +2048,7 @@ namespace GPBoost {
 				Log::REFatal("Preconditioner type '%s' is not supported.", cg_preconditioner_type.c_str());
 			}
 			b_old = b;
-			if (conv.NeedsMasking()) {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.IsActive(i)) {
-						b(i) = 0.;
-						continue;
-					}
-					b(i) = R.col(i).dot(Z.col(i)) / R_old.col(i).dot(Z_old.col(i));
-					H.col(i) = Z.col(i) + b(i) * H.col(i);
-				}
-			}
-			else {
-				b = (R.cwiseProduct(Z).transpose() * v1).array() * (R_old.cwiseProduct(Z_old).transpose() * v1).array().inverse();
-				UpdateSearchDirection(b, Z, H);
-			}
+			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 		}
 		conv.FinalizeIterations(p);
 		conv.LogDiagnostics("CGRandomEffectsMat");

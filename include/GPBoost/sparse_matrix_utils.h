@@ -57,6 +57,87 @@ namespace GPBoost {
 	void CalcInverseGivenCholeskyFactor(const den_mat_t& L, den_mat_t& inverse);
 
 	/*!
+	* \brief Sum of dense matrices that are calculated for chunks of consecutive rows of some matrices, e.g., A^T B as the sum of the
+	*		products of the chunks of rows of A and B, in parallel over the chunks. The size of the chunks depends only on the number of
+	*		rows, and their matrices are added in the order of the chunks, so the result does not depend on the number of threads. Eigen
+	*		does not parallelize a matrix product inside a parallel region with several threads, so a product in 'add_chunk' is
+	*		calculated as on one thread for any number of threads. For this reason, the parallel region is not skipped for a single chunk
+	* \param n Number of rows
+	* \param max_num_concurrent_chunks Maximal number of chunks that are calculated at the same time, i.e., of threads that calculate
+	*		chunks. Each of them holds a matrix of the size of 'sum' and the work memory of 'add_chunk'
+	* \param add_chunk Function (first_row, num_rows, sum_chunk) that adds the terms of the rows first_row, ..., first_row + num_rows - 1
+	*		to 'sum_chunk', a zero matrix of the size of 'sum'
+	* \param lower_triangle If true, only the lower triangles of the matrices of the chunks are added to 'sum'
+	* \param[in,out] sum Matrix to which the sum is added
+	*/
+	template <typename T_add_chunk>
+	void ParallelSumOfRowChunks(int n,
+		int max_num_concurrent_chunks,
+		T_add_chunk add_chunk,
+		bool lower_triangle,
+		den_mat_t& sum) {
+		// n / 64 rows, at least 256 and at most 4096: enough chunks for many threads also for a smaller n, and chunks that are
+		//	large enough that adding their matrices is cheap compared to calculating them
+		const int chunk_size = std::min(4096, std::max(256, n / 64));
+		const int num_chunks = (n + chunk_size - 1) / chunk_size;
+#pragma omp parallel
+		{
+			// Iteration i of the loop goes to thread i mod num_threads. Threads with a number below 'num_workers' calculate chunks in
+			//	rounds, the other threads get iterations without work. They stay in the team since libgomp ends and restarts threads
+			//	when the number of threads of a parallel region changes
+			const int num_threads = omp_get_num_threads();
+			const int num_workers = std::min(num_threads, max_num_concurrent_chunks);
+			const int num_rounds = (num_chunks + num_workers - 1) / num_workers;
+			den_mat_t sum_chunk;
+#pragma omp for ordered schedule(static, 1)
+			for (int i = 0; i < num_rounds * num_threads; ++i) {
+				const int worker = i % num_threads;
+				const int c = (i / num_threads) * num_workers + worker;
+				const bool has_chunk = worker < num_workers && c < num_chunks;
+				if (has_chunk) {
+					sum_chunk.setZero(sum.rows(), sum.cols());
+					const int first_row = c * chunk_size;
+					add_chunk(first_row, std::min(chunk_size, n - first_row), sum_chunk);
+				}
+#pragma omp ordered
+				{
+					if (has_chunk && lower_triangle) {
+						sum.triangularView<Eigen::Lower>() += sum_chunk;
+					}
+					else if (has_chunk) {
+						sum += sum_chunk;
+					}
+				}
+			}
+		}
+	}//end ParallelSumOfRowChunks
+
+	/*!
+	* \brief Calculate C = A^T diag(d) B for dense matrices A and B with many more rows than columns (e.g., cross-covariance
+	*		matrices of n data points and k inducing points). OpenBLAS is used if one is registered, see blas_backend.h.
+	*		Otherwise, the products of blocks of rows are calculated in parallel and added in a fixed order, so the result
+	*		does not depend on the number of threads
+	* \param A Matrix with as many rows as B
+	* \param d Diagonal of the weight matrix, nullptr for the identity
+	* \param B Matrix
+	* \param[out] C A^T diag(d) B
+	*/
+	void CalcAtDB(const den_mat_t& A,
+		const vec_t* d,
+		const den_mat_t& B,
+		den_mat_t& C);
+
+	/*!
+	* \brief Calculate the symmetric matrix C = A^T diag(d) A as 'CalcAtDB()' does, but only one triangle of it
+	* \param A Matrix
+	* \param d Diagonal of the weight matrix, nullptr for the identity
+	* \param[out] C A^T diag(d) A
+	*/
+	void CalcAtDA(const den_mat_t& A,
+		const vec_t* d,
+		den_mat_t& C);
+
+	/*!
 	* \brief Solve equation system with a sparse lower triangular matrix in column-major format as left-hand side (Lx=b)
 	* \param val Values of sparse lower triangular matrix L
 	* \param row_idx Row indices corresponding to the values ('InnerIndices' in Eigen)

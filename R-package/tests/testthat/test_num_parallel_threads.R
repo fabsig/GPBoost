@@ -138,6 +138,41 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   })
 
+  test_that("simulation-based predictive variances do not depend on the number of threads ", {
+
+    # Every simulated vector has its own random number generator. With one random number stream per thread, the
+    # variances changed by their Monte Carlo error when the number of threads changed
+    set.seed(1)
+    n <- 1000
+    group <- sample.int(50, n, replace = TRUE)
+    group2 <- sample.int(30, n, replace = TRUE)
+    b <- 0.5 * rnorm(50)[group] + 0.5 * rnorm(30)[group2]
+    y_count <- rpois(n, exp(b))
+    y_gauss <- b + rnorm(n)
+    coords <- matrix(runif(2 * n), ncol = 2)
+    y_binary <- as.numeric(runif(n) < plogis(sin(4 * coords[, 1]) + cos(4 * coords[, 2])))
+    group_data_pred <- cbind(1:60, 60:1)
+    predict_var <- function(num_threads) {
+      gp_model <- GPModel(group_data = cbind(group, group2), likelihood = "poisson",
+                          matrix_inversion_method = "iterative", num_parallel_threads = num_threads)
+      var_count <- predict(gp_model, y = y_count, cov_pars = c(0.25, 0.25), group_data_pred = group_data_pred,
+                           predict_var = TRUE, predict_response = FALSE)$var
+      gp_model <- GPModel(group_data = cbind(group, group2), likelihood = "gaussian",
+                          matrix_inversion_method = "iterative", num_parallel_threads = num_threads)
+      var_gauss <- predict(gp_model, y = y_gauss, cov_pars = c(1, 0.25, 0.25), group_data_pred = group_data_pred,
+                           predict_var = TRUE, predict_response = FALSE)$var
+      gp_model <- GPModel(gp_coords = coords, cov_function = "exponential", likelihood = "bernoulli_logit",
+                          gp_approx = "vecchia", num_neighbors = 10, matrix_inversion_method = "iterative",
+                          num_parallel_threads = num_threads)
+      var_binary <- predict(gp_model, y = y_binary, cov_pars = c(1, 0.1), gp_coords_pred = coords[1:50, ] + 0.01,
+                            predict_var = TRUE, predict_response = FALSE)$var
+      c(var_count, var_gauss, var_binary)
+    }
+    var_one_thread <- predict_var(1L)
+    expect_lt(max(abs(predict_var(3L) - var_one_thread) / var_one_thread), 1E-6)
+
+  })
+
 }
 
 # The default number of threads is determined only once per process, so everything that can influence it has

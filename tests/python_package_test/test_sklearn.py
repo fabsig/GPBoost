@@ -425,8 +425,12 @@ def test_random_state_object():
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
     state1 = np.random.RandomState(123)
     state2 = np.random.RandomState(123)
-    clf1 = gpb.GPBoostClassifier(n_estimators=10, subsample=0.5, subsample_freq=1, random_state=state1)
-    clf2 = gpb.GPBoostClassifier(n_estimators=10, subsample=0.5, subsample_freq=1, random_state=state2)
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
+    clf1 = gpb.GPBoostClassifier(n_estimators=10, subsample=0.5, subsample_freq=1, random_state=state1,
+                                 force_col_wise=True)
+    clf2 = gpb.GPBoostClassifier(n_estimators=10, subsample=0.5, subsample_freq=1, random_state=state2,
+                                 force_col_wise=True)
     # Test if random_state is properly stored
     assert clf1.random_state is state1
     assert clf2.random_state is state2

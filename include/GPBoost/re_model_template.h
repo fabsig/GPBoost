@@ -2772,31 +2772,25 @@ namespace GPBoost {
 							}
 							// row-major
 							sp_mat_rm_t D_grad_rm = sp_mat_rm_t(D_grad_[cluster_i][0][num_par_comp * j + ipar]);
-							// D_grad * D^-1 * B * t(cross_cov)
-							den_mat_t D_grad_sigma_resid_inv_cross_cov_T(num_data_per_cluster_[cluster_i], num_ind_points_cluster_i);
-#pragma omp parallel for schedule(static)
-							for (int i = 0; i < num_ind_points_cluster_i; ++i) {
-								D_grad_sigma_resid_inv_cross_cov_T.col(i) = D_grad_rm * D_inv_B_cross_cov_[cluster_i][0].col(i);
-							}
+							const vec_t D_grad_diag = D_grad_rm.diagonal();
 							// cross_crov_grad *  sigma_resid^-1 * t(cross_cov)
-							//cross_cov_grad_sigma_resid_inv_cross_cov_T = (*cross_cov_grad).transpose() * B_T_D_inv_B_cross_cov_[cluster_i][0];
-							GPBoost::matmul(cross_cov_grad_t, B_T_D_inv_B_cross_cov_[cluster_i][0], cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_);
+							GPBoost::matmul((*cross_cov_grad).transpose(), B_T_D_inv_B_cross_cov_[cluster_i][0], cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_);
 							// cross_cov * B_grad * D^-1 * B * t(cross_cov)
-							//den_mat_t cross_cov_B_grad_cross_cov_T = cross_cov_B_grad.transpose() * D_inv_B_cross_cov_[cluster_i][0];
 							den_mat_t cross_cov_B_grad_cross_cov_T;
 							GPBoost::matmul(cross_cov_B_grad.transpose(), D_inv_B_cross_cov_[cluster_i][0], cross_cov_B_grad_cross_cov_T, GPU_use_);
 							// cross_crov_grad *  sigma_resid^-1 * t(cross_cov) + cross_crov *  sigma_resid^-1 * t(cross_cov_grad) - cross_cov * sigma_resid^-1 * sigma_resid_grad * sigma_resid^-1 * t(cross_cov)
 							den_mat_t cross_cov_D_grad_cross_cov_T;
-							GPBoost::matmul(D_inv_B_cross_cov_[cluster_i][0].transpose(), D_grad_sigma_resid_inv_cross_cov_T, cross_cov_D_grad_cross_cov_T, GPU_use_);
+							GPBoost::matmul_AtDA(D_inv_B_cross_cov_[cluster_i][0], &D_grad_diag, cross_cov_D_grad_cross_cov_T, GPU_use_);
 							sigma_woodbury_grad = cross_cov_grad_sigma_resid_inv_cross_cov_T + cross_cov_grad_sigma_resid_inv_cross_cov_T.transpose() +
 								cross_cov_B_grad_cross_cov_T.transpose() + cross_cov_B_grad_cross_cov_T - cross_cov_D_grad_cross_cov_T;
 							// t(y) * (vecchia^-1)_grad * y
 							vec_t vecchia_grad_y = (B_grad_rm.transpose() * vecchia_y) - (B_t_D_inv_rm_[cluster_i][0] * (D_grad_rm * vecchia_y)) +
 								(B_t_D_inv_rm_[cluster_i][0] * (B_grad_rm * y_[cluster_i]));
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] += 0.5 * (D_inv_rm_[cluster_i][0].diagonal()).dot(D_grad_rm.diagonal());
+							const vec_t D_inv_B_cross_cov_woodbury_vecchia_y = D_inv_B_cross_cov_[cluster_i][0] * woodbury_vecchia_y;
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] += (0.5 * y_[cluster_i].dot(vecchia_grad_y) - ((*cross_cov).transpose() * vecchia_grad_y).dot(woodbury_vecchia_y) +
 								woodbury_vecchia_y.dot(cross_cov_B_grad_cross_cov_T * woodbury_vecchia_y) -
-								0.5 * (D_inv_B_cross_cov_[cluster_i][0] * woodbury_vecchia_y).dot((D_grad_sigma_resid_inv_cross_cov_T * woodbury_vecchia_y))) / error_var;
+								0.5 * D_inv_B_cross_cov_woodbury_vecchia_y.dot(D_grad_diag.cwiseProduct(D_inv_B_cross_cov_woodbury_vecchia_y))) / error_var;
 						}
 						else if (gp_approx_ == "full_scale_tapering") {
 							// Initialize Residual Process
@@ -2827,21 +2821,17 @@ namespace GPBoost {
 								den_mat_t sigma_woodbury_preconditioner_grad;
 								vec_t diagonal_approx_grad_preconditioner;
 								den_mat_t sigma_ip_stable_grad_preconditioner;
-								std::shared_ptr<den_mat_t> cross_cov_grad_preconditioner;
 								if (cg_preconditioner_type_ == "fitc") {
 									const den_mat_t* cross_cov_preconditioner = GetForCluster(re_comps_cross_cov_preconditioner_, cluster_i, 0)[j]->GetSigmaPtr();
 									sigma_ip_stable_grad_preconditioner = sigma_ip_stable_grad;
-									cross_cov_grad_preconditioner = cross_cov_grad;
 									diagonal_approx_grad_preconditioner = (*sigma_resid_grad).diagonal();
-									den_mat_t sigma_cross_cov_diag_sigma_resid_inv = (*cross_cov_preconditioner).transpose() * diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal();
-									den_mat_t D_cross_cov = (diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal() * (*cross_cov_preconditioner));
-									//den_mat_t cross_cov_grad_d_inv_cross_cov = (*cross_cov_grad).transpose() * (diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal() * (*cross_cov_preconditioner));
 									den_mat_t cross_cov_grad_d_inv_cross_cov;
-									GPBoost::matmul((*cross_cov_grad).transpose(), D_cross_cov, cross_cov_grad_d_inv_cross_cov, GPU_use_);
-									den_mat_t D_grad_cross_cov = (diagonal_approx_grad_preconditioner.asDiagonal()) * sigma_cross_cov_diag_sigma_resid_inv.transpose();
-									den_mat_t cross_cov_grad_d_inv_grad_cross_cov;
-									GPBoost::matmul(sigma_cross_cov_diag_sigma_resid_inv, D_grad_cross_cov, cross_cov_grad_d_inv_grad_cross_cov, GPU_use_);
-									sigma_woodbury_preconditioner_grad = sigma_ip_stable_grad_preconditioner + cross_cov_grad_d_inv_cross_cov + cross_cov_grad_d_inv_cross_cov.transpose() - sigma_cross_cov_diag_sigma_resid_inv * ((diagonal_approx_grad_preconditioner.asDiagonal()) * sigma_cross_cov_diag_sigma_resid_inv.transpose());
+									GPBoost::matmul_AtDB(*cross_cov_grad, diagonal_approx_inv_preconditioner_[cluster_i], *cross_cov_preconditioner, cross_cov_grad_d_inv_cross_cov, GPU_use_);
+									// Cmn * diag(Cs)^-1 * diag(Cs)_grad * diag(Cs)^-1 * Cnm
+									const vec_t diag_inv_grad_diag_inv = diagonal_approx_inv_preconditioner_[cluster_i].cwiseProduct(diagonal_approx_grad_preconditioner).cwiseProduct(diagonal_approx_inv_preconditioner_[cluster_i]);
+									den_mat_t cross_cov_d_inv_grad_cross_cov;
+									GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diag_inv_grad_diag_inv, cross_cov_d_inv_grad_cross_cov, GPU_use_);
+									sigma_woodbury_preconditioner_grad = sigma_ip_stable_grad_preconditioner + cross_cov_grad_d_inv_cross_cov + cross_cov_grad_d_inv_cross_cov.transpose() - cross_cov_d_inv_grad_cross_cov;
 								}
 								den_mat_t sigma_ip_inv_sigma_ip_stable_grad;
 								sigma_ip_inv_sigma_ip_stable_grad = GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).solve(sigma_ip_stable_grad);
@@ -2861,9 +2851,6 @@ namespace GPBoost {
 								double stochastic_tr = sample_Sigma.mean();
 								// Variance Reduction 
 								if (cg_preconditioner_type_ == "fitc") {
-									const den_mat_t* cross_cov_preconditioner = GetForCluster(re_comps_cross_cov_preconditioner_, cluster_i, 0)[j]->GetSigmaPtr();
-									den_mat_t sigma_cross_cov_diag_sigma_resid_inv = (*cross_cov_preconditioner).transpose() * diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal();
-									den_mat_t cross_cov_grad_d_inv_cross_cov = (*cross_cov_grad_preconditioner).transpose() * (diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal() * (*cross_cov_preconditioner));
 									// (Derivative of P) * P^-1 * sample vectors
 									den_mat_t P_G_Z = sigma_grad_Z + (diagonal_approx_grad_preconditioner.asDiagonal()) * rand_vec_probe_P_inv - sigma_resid_grad_Z;
 									// Stochastic Trace (Preconditioner)
@@ -2915,15 +2902,12 @@ namespace GPBoost {
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] += 0.5 * FITC_Diag_grad.dot(fitc_resid_diag_[cluster_i].cwiseInverse());
 							// Derivative of Woodbury Matrix
 							vec_t fitc_resid_diag_I = fitc_resid_diag_[cluster_i].cwiseInverse();
-							//cross_cov_grad_sigma_resid_inv_cross_cov_T = (*cross_cov).transpose() * fitc_resid_diag_I.asDiagonal() * (*cross_cov_grad);
-							den_mat_t D_cross_cov_grad = fitc_resid_diag_I.asDiagonal() * (*cross_cov_grad);
-							GPBoost::matmul((*cross_cov).transpose(), D_cross_cov_grad, cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_);
+							GPBoost::matmul_AtDB(*cross_cov, fitc_resid_diag_I, *cross_cov_grad, cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_);
 							sigma_woodbury_grad = cross_cov_grad_sigma_resid_inv_cross_cov_T + cross_cov_grad_sigma_resid_inv_cross_cov_T.transpose();
 							fitc_resid_diag_I.array() *= fitc_resid_diag_I.array();
 							fitc_resid_diag_I.array() *= FITC_Diag_grad.array();
-							den_mat_t D_cross_cov = fitc_resid_diag_I.asDiagonal() * (*cross_cov);
 							den_mat_t cross_cov_D_cross_cov;
-							GPBoost::matmul((*cross_cov).transpose(), D_cross_cov, cross_cov_D_cross_cov, GPU_use_);
+							GPBoost::matmul_AtDA(*cross_cov, &fitc_resid_diag_I, cross_cov_D_cross_cov, GPU_use_);
 							sigma_woodbury_grad -= cross_cov_D_cross_cov;
 						}
 						// sigma_woodbury^-1 * sigma_woodbury_grad
@@ -7022,8 +7006,6 @@ namespace GPBoost {
 		int seed_rng_ = 1;
 		/*! Indicates if we observe a NAN or Inf value in a conjugate gradient iteration */
 		bool NaN_found = false;
-		/*! Random number generator used in iterative methods */
-		RNG_t cg_generator_;
 		/*! See counter for parallel RNG */
 		uint64_t cg_generator_counter_ = 0;
 		/*! Matrix of random Rademacher vectors (u_1,...,u_t), where u_i is of dimension n & Cov(u_i) = I*/
@@ -11791,14 +11773,23 @@ namespace GPBoost {
 				GPBoost::matmul(B_cross_cov.transpose(), D_inv_B_cross_cov, sigma_woodbury, GPU_use_);
 				return;
 			}
-			sigma_woodbury = den_mat_t::Zero(num_ind_points_cluster_i, num_ind_points_cluster_i);
-			const int block_size = 4096;
-			den_mat_t B_cross_cov_block;
-			for (int i0 = 0; i0 < num_data_cluster_i; i0 += block_size) {
-				const int num_rows = std::min(block_size, num_data_cluster_i - i0);
-				B_cross_cov_block = B_rm.middleRows(i0, num_rows) * cross_cov;
-				sigma_woodbury.noalias() += B_cross_cov_block.transpose() * D_inv_B_cross_cov.middleRows(i0, num_rows);
-			}
+			// the result is symmetric, so only its lower triangle is calculated. The chunks of rows are multiplied in blocks
+			//	that bound the size of the part of B * Sigma_nm that is held by every thread. The partial sums of the threads need
+			//	together at most the memory of B * Sigma_nm, which is not stored
+			const int block_size = 512;
+			auto add_chunk = [&](int first_row_chunk, int num_rows_chunk, den_mat_t& sigma_woodbury_chunk) {
+				den_mat_t B_cross_cov_block;
+				const int chunk_end = first_row_chunk + num_rows_chunk;
+				for (int first_row = first_row_chunk; first_row < chunk_end; first_row += block_size) {
+					const int num_rows = std::min(block_size, chunk_end - first_row);
+					B_cross_cov_block = B_rm.middleRows(first_row, num_rows) * cross_cov;
+					sigma_woodbury_chunk.triangularView<Eigen::Lower>() += B_cross_cov_block.transpose() * D_inv_B_cross_cov.middleRows(first_row, num_rows);
+				}
+			};
+			sigma_woodbury.setZero(num_ind_points_cluster_i, num_ind_points_cluster_i);
+			const int max_num_concurrent_chunks = std::max(1, num_data_cluster_i / num_ind_points_cluster_i);
+			ParallelSumOfRowChunks(num_data_cluster_i, max_num_concurrent_chunks, add_chunk, true, sigma_woodbury);
+			sigma_woodbury.triangularView<Eigen::StrictlyUpper>() = sigma_woodbury.transpose();
 		}//end CalcGramCrossCovVecchia
 
 		void CalcCovFactorFITC_FSA() {
@@ -11834,9 +11825,7 @@ namespace GPBoost {
 							diagonal_approx_preconditioner_[cluster_i] = (*sigma_resid).diagonal();
 							sigma_ip_stable_preconditioner.diagonal().array() *= JitterMultInducingPoints(sigma_ip_stable_preconditioner, gauss_likelihood_);
 							diagonal_approx_inv_preconditioner_[cluster_i] = diagonal_approx_preconditioner_[cluster_i].cwiseInverse();
-							//sigma_woodbury_preconditioner = (*cross_cov_preconditioner).transpose() * (diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal() * (*cross_cov_preconditioner));
-							den_mat_t D_cross_cov = diagonal_approx_inv_preconditioner_[cluster_i].asDiagonal() * (*cross_cov_preconditioner);
-							GPBoost::matmul((*cross_cov_preconditioner).transpose(), D_cross_cov, sigma_woodbury_preconditioner, GPU_use_);
+							GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diagonal_approx_inv_preconditioner_[cluster_i], sigma_woodbury_preconditioner, GPU_use_);
 							sigma_woodbury_preconditioner += sigma_ip_stable_preconditioner;
 							chol_fact_woodbury_preconditioner_[cluster_i].compute(sigma_woodbury_preconditioner);
 						}
@@ -11853,8 +11842,8 @@ namespace GPBoost {
 					sigma_ip_stable.diagonal().array() *= JitterMultInducingPoints(sigma_ip_stable, gauss_likelihood_);
 					den_mat_t sigma_woodbury;// sigma_woodbury = sigma_ip + cross_cov^T * sigma_resid^-1 * cross_cov or for Preconditioner sigma_ip + cross_cov^T * D^-1 * cross_cov
 					if (gp_approx_ == "fitc") {
-						GPBoost::matmul((*cross_cov).transpose(), fitc_resid_diag_[cluster_i].cwiseInverse().asDiagonal() * (*cross_cov), sigma_woodbury, GPU_use_);
-						//sigma_woodbury = ((*cross_cov).transpose() * fitc_resid_diag_[cluster_i].cwiseInverse().asDiagonal()) * (*cross_cov);
+						const vec_t fitc_resid_diag_inv = fitc_resid_diag_[cluster_i].cwiseInverse();
+						GPBoost::matmul_AtDA(*cross_cov, &fitc_resid_diag_inv, sigma_woodbury, GPU_use_);
 					}
 					else if (gp_approx_ == "full_scale_tapering") {
 						// factorize residual covariance matrix
@@ -11864,7 +11853,7 @@ namespace GPBoost {
 						//ApplyPermutationCholeskyFactor<den_mat_t, T_chol>(chol_fact_resid_[cluster_i], *cross_cov, sigma_resid_Ihalf_cross_cov, false);//DELETE_SOLVEINPLACE
 						//chol_fact_resid_[cluster_i].matrixL().solveInPlace(sigma_resid_Ihalf_cross_cov);
 						TriangularSolveGivenCholesky<T_chol, T_mat, den_mat_t, den_mat_t>(chol_fact_resid_[cluster_i], *cross_cov, sigma_resid_Ihalf_cross_cov, false);
-						sigma_woodbury = sigma_resid_Ihalf_cross_cov.transpose() * sigma_resid_Ihalf_cross_cov;
+						CalcAtDA(sigma_resid_Ihalf_cross_cov, nullptr, sigma_woodbury);
 					}
 					else if (gp_approx_ == "full_scale_vecchia") {
 						CalcCrossCovVecchiaProducts(cluster_i, *cross_cov);
@@ -13836,40 +13825,26 @@ namespace GPBoost {
 #else
 								num_threads = 1;
 #endif
-								// seeded at every call so that repeated predictions with the same model give the same result
-								cg_generator_ = RNG_t(seed_rand_vec_trace_);
-								std::uniform_int_distribution<> unif(0, 2147483646);
-								std::vector<RNG_t> parallel_rngs;
-								for (int ig = 0; ig < num_threads; ++ig) {
-									int seed_local = unif(cg_generator_);
-									parallel_rngs.push_back(RNG_t(seed_local));
-								}
 								// The simulated vectors are stored in batches of 16 vectors per thread, and the sum of their outer
 								//	products is updated after each batch with a matrix product. This needs one dense matrix instead of one
-								//	per thread, and every thread simulates as many vectors as in a single loop over all vectors
+								//	per thread
 								const int batch_size = 16 * num_threads;
 								den_mat_t sim_pred_cov_batch(num_REs_pred, std::min(batch_size, nsim_var_pred_));
 #pragma omp parallel
 								{
-									int thread_nb;
-#ifdef _OPENMP
-									thread_nb = omp_get_thread_num();
-#else
-									thread_nb = 0;
-#endif
-									RNG_t rng_local = parallel_rngs[thread_nb];
 									for (int batch_start = 0; batch_start < nsim_var_pred_; batch_start += batch_size) {
 										const int batch_end = std::min(batch_start + batch_size, nsim_var_pred_);
 #pragma omp for schedule(static) reduction(||:cg_na_or_inf)
 										for (int i = batch_start; i < batch_end; ++i) {
 											//z_i ~ N(0,I)
+											RNG_t rng = RNGForPredictiveVarianceSimulation(seed_rand_vec_trace_, i);
 											std::normal_distribution<double> ndist(0.0, 1.0);
 											vec_t rand_vec_pred_I_1(cum_num_rand_eff_[cluster_i][num_comps_total_]), rand_vec_pred_I_2(num_data_per_cluster_[cluster_i]);
 											for (int j = 0; j < cum_num_rand_eff_[cluster_i][num_comps_total_]; j++) {
-												rand_vec_pred_I_1(j) = ndist(rng_local);
+												rand_vec_pred_I_1(j) = ndist(rng);
 											}
 											for (int j = 0; j < num_data_per_cluster_[cluster_i]; j++) {
-												rand_vec_pred_I_2(j) = ndist(rng_local);
+												rand_vec_pred_I_2(j) = ndist(rng);
 											}
 											if (weights_sqrt.size() > 0) {
 												rand_vec_pred_I_2.array() *= weights_sqrt.array();
@@ -13966,14 +13941,6 @@ namespace GPBoost {
 #else
 								num_threads = 1;
 #endif
-								// seeded at every call so that repeated predictions with the same model give the same result
-								cg_generator_ = RNG_t(seed_rand_vec_trace_);
-								std::uniform_int_distribution<> unif(0, 2147483646);
-								std::vector<RNG_t> parallel_rngs;
-								for (int ig = 0; ig < num_threads; ++ig) {
-									int seed_local = unif(cg_generator_);
-									parallel_rngs.push_back(RNG_t(seed_local));
-								}
 								std::vector<vec_t> pred_var_of_thread(num_threads), varred_of_thread(num_threads), c_cov_of_thread(num_threads), c_var_of_thread(num_threads);
 #pragma omp parallel
 								{
@@ -13983,7 +13950,6 @@ namespace GPBoost {
 #else
 									thread_nb = 0;
 #endif
-									RNG_t rng_local = parallel_rngs[thread_nb];
 									vec_t& pred_var_private = pred_var_of_thread[thread_nb];
 									vec_t& varred_private = varred_of_thread[thread_nb];
 									vec_t& c_cov_private = c_cov_of_thread[thread_nb];
@@ -13998,11 +13964,12 @@ namespace GPBoost {
 #pragma omp for schedule(static) reduction(||:cg_na_or_inf)
 									for (int i = 0; i < nsim_var_pred_; ++i) {
 										//RV - Rademacher
+										RNG_t rng = RNGForPredictiveVarianceSimulation(seed_rand_vec_trace_, i);
 										std::uniform_real_distribution<double> udist(0.0, 1.0);
 										vec_t rand_vec_init(num_REs_pred);
 										double u;
 										for (int j = 0; j < num_REs_pred; j++) {
-											u = udist(rng_local);
+											u = udist(rng);
 											if (u > 0.5) {
 												rand_vec_init(j) = 1.;
 											}
@@ -14790,14 +14757,6 @@ namespace GPBoost {
 #else
 								num_threads = 1;
 #endif
-								// seeded at every call so that repeated predictions with the same model give the same result
-								cg_generator_ = RNG_t(seed_rand_vec_trace_);
-								std::uniform_int_distribution<> unif(0, 2147483646);
-								std::vector<RNG_t> parallel_rngs;
-								for (int ig = 0; ig < num_threads; ++ig) {
-									int seed_local = unif(cg_generator_);
-									parallel_rngs.push_back(RNG_t(seed_local));
-								}
 								bool cg_na_or_inf = false;
 								//every thread accumulates into its own vectors, which are added up in the order of the threads at the end
 								std::vector<vec_t> stoch_part_pred_var_of_thread(num_threads), diag_P_stoch_of_thread(num_threads),
@@ -14826,11 +14785,12 @@ namespace GPBoost {
 									for (int i = 0; i < nsim_var_pred; ++i) {
 										//z_i ~ N(0,I)
 										// Sample vector
+										RNG_t rng = RNGForPredictiveVarianceSimulation(seed_rand_vec_trace_, i);
 										std::uniform_real_distribution<double> udist(0.0, 1.0);
 										vec_t rand_vec_probe_init(num_REs_pred);
 										for (int j = 0; j < num_REs_pred; j++) {
 											// Map uniform [0,1) to Rademacher -1 or 1
-											rand_vec_probe_init(j) = (udist(parallel_rngs[thread_nb]) < 0.5) ? -1.0 : 1.0;
+											rand_vec_probe_init(j) = (udist(rng) < 0.5) ? -1.0 : 1.0;
 										}
 										// sigma_resid_pred^T * rand_vec_probe_init
 										vec_t rand_vec_probe_pred = sigma_resid_pred_obs.transpose() * rand_vec_probe_init;

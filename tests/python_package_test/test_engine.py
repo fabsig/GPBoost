@@ -463,8 +463,10 @@ def test_multiclass_prediction_early_stopping():
 
 def test_multi_class_error():
     X, y = load_digits(n_class=10, return_X_y=True)
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
     params = {'objective': 'multiclass', 'num_classes': 10, 'metric': 'multi_error',
-              'num_leaves': 4, 'verbose': -1}
+              'num_leaves': 4, 'verbose': -1, 'force_col_wise': True}
     gpb_data = gpb.Dataset(X, label=y)
     est = gpb.train(params, gpb_data, num_boost_round=10)
     predict_default = est.predict(X)
@@ -903,10 +905,13 @@ def test_pandas_categorical():
     X[cat_cols_actual] = X[cat_cols_actual].astype('category')
     X_test[cat_cols_actual] = X_test[cat_cols_actual].astype('category')
     cat_values = [X[col].cat.categories.tolist() for col in cat_cols_to_store]
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
     params = {
         'objective': 'binary',
         'metric': 'binary_logloss',
-        'verbose': -1
+        'verbose': -1,
+        'force_col_wise': True
     }
     gpb_train = gpb.Dataset(X, y)
     gbm0 = gpb.train(params, gpb_train, num_boost_round=10)
@@ -2419,8 +2424,11 @@ def test_interaction_constraints():
     num_features = X.shape[1]
     train_data = gpb.Dataset(X, label=y)
     # check that constraint containing all features is equivalent to no constraint
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
     params = {'verbose': -1,
-              'seed': 0}
+              'seed': 0,
+              'force_col_wise': True}
     est = gpb.train(params, train_data, num_boost_round=10)
     pred1 = est.predict(X)
     est = gpb.train(dict(params, interaction_constraints=[list(range(num_features))]), train_data,
@@ -2581,7 +2589,9 @@ def test_save_and_load_linear(tmp_path):
     X_train = np.concatenate([np.ones((X_train.shape[0], 1)), X_train], 1)
     X_train[:X_train.shape[0] // 2, 0] = 0
     y_train[:X_train.shape[0] // 2] = 1
-    params = {'linear_tree': True}
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
+    params = {'linear_tree': True, 'force_col_wise': True}
     train_data_1 = gpb.Dataset(X_train, label=y_train, params=params)
     est_1 = gpb.train(params, train_data_1, num_boost_round=10, categorical_feature=[0])
     pred_1 = est_1.predict(X_train)

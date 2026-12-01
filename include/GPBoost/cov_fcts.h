@@ -779,10 +779,21 @@ namespace GPBoost {
 			sigma = T_mat(num_rows, num_cols);
 			if (cov_fct_type_ == "wendland") {
 				// initialize Wendland covariance matrix. Note: this dense matrix version is usually not used
+				den_mat_t dist_from_coords;
+				const den_mat_t* dist_ptr = &dist;
+				if (!use_precomputed_dist_for_calc_cov_) {
+					if (is_symmmetric) {
+						CalculateDistances<den_mat_t>(coords, coords, true, dist_from_coords);
+					}
+					else {
+						CalculateDistances<den_mat_t>(coords, coords_pred, false, dist_from_coords);
+					}
+					dist_ptr = &dist_from_coords;
+				}
 #pragma omp parallel for schedule(static)
-				for (int i = 0; i < (int)dist.rows(); ++i) {
-					for (int j = 1; j < (int)dist.cols(); ++j) {
-						if (dist.coeff(i, j) >= taper_range_) {
+				for (int i = 0; i < num_rows; ++i) {
+					for (int j = 0; j < num_cols; ++j) {
+						if ((*dist_ptr)(i, j) >= taper_range_) {
 							sigma(i, j) = 0.;
 						}
 						else {
@@ -790,7 +801,7 @@ namespace GPBoost {
 						}
 					}
 				}
-				MultiplyWendlandCorrelationTaper<T_mat>(dist, sigma, is_symmmetric);
+				MultiplyWendlandCorrelationTaper<T_mat>(*dist_ptr, sigma, is_symmmetric);
 			}// end cov_fct_type_ == "wendland"
 			else if (cov_calculated_based_on_coords_) {
 				if (is_symmmetric) {

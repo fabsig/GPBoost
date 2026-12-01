@@ -965,4 +965,24 @@ namespace GPBoost {
 		AutoNumParallelThreadsMessageIsDone().store(true, std::memory_order_relaxed);
 	}
 
+	namespace {
+
+		/*!
+		* \brief Eigen derives the depth of the blocks of its matrix products, and thus the order of the summations, from the
+		*		size of the L1 data cache, which it queries once per process on the core that runs the first product. The cores
+		*		of heterogeneous x86 CPUs have L1 data caches of different sizes (e.g., 48 KB for the performance and 32 KB for
+		*		the efficiency cores of recent Intel CPUs), so results would depend on that core. The size is therefore limited
+		*		to 32 KB, the size of the efficiency cores, when the library is loaded. The sizes of the L2 and L3 caches only
+		*		change how the products are partitioned, but not their results
+		*/
+		struct LimitL1CacheSizeOfEigen {
+			LimitL1CacheSizeOfEigen() {
+				const std::ptrdiff_t l1_cache_size = std::min<std::ptrdiff_t>(Eigen::l1CacheSize(), 32 * 1024);
+				Eigen::setCpuCacheSizes(l1_cache_size, Eigen::l2CacheSize(), Eigen::l3CacheSize());
+			}
+		};
+		const LimitL1CacheSizeOfEigen limit_l1_cache_size_of_eigen;
+
+	}  // namespace
+
 }  // namespace GPBoost

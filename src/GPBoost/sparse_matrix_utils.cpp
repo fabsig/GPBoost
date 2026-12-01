@@ -100,6 +100,125 @@ namespace GPBoost {
 		inverse.triangularView<Eigen::StrictlyUpper>() = inverse.transpose();
 	}
 
+	// Products A^T diag(d) B of matrices with many more rows than columns. Eigen parallelizes such a product over blocks of
+	// the small result, so that every thread reads all of B, which gets slower with more threads. Instead, chunks of rows are
+	// multiplied in parallel (see 'ParallelSumOfRowChunks()'). Within a chunk, blocks of rows are multiplied one after another,
+	// which bounds the size of the scaled copy of B of a weighted product
+	const int AT_D_B_BLOCK_ROWS = 512;
+	// The partial sums of the threads, a k x l matrix per thread for k columns of A and l columns of B, are together at most this
+	// fraction of the size of B. Together with the blocks of rows of B and Eigen's packed copies of them, the memory of a thread is
+	// about twice its partial sum
+	const double AT_D_B_MAX_FRACTION_PARTIAL_SUMS = 1. / 8.;
+	// smallest number of threads that calculate the chunks, so that the products of matrices with few rows are not calculated by a
+	// few threads only
+	const int AT_D_B_MIN_CONCURRENT_CHUNKS = 8;
+	// rows per call of OpenBLAS for weighted products, which bounds the size of the scaled copy of B
+	const int AT_D_B_BLAS_CHUNK_ROWS = 16384;
+
+	/*! \brief C += A_rows^T B_rows, only the lower triangle if 'lower_triangle' */
+	template <typename T_A, typename T_B>
+	static void AddAtB(const T_A& A_rows,
+		const T_B& B_rows,
+		bool lower_triangle,
+		den_mat_t& C) {
+		if (lower_triangle) {
+			C.triangularView<Eigen::Lower>() += A_rows.transpose() * B_rows;
+		}
+		else {
+			C.noalias() += A_rows.transpose() * B_rows;
+		}
+	}
+
+	/*! \brief C = A^T diag(d) B (d = nullptr for the identity), only the lower triangle if 'lower_triangle', with GPBoost's own code */
+	static void CalcAtDBBuiltin(const den_mat_t& A,
+		const vec_t* d,
+		const den_mat_t& B,
+		bool lower_triangle,
+		den_mat_t& C) {
+		C.setZero(A.cols(), B.cols());
+		auto add_chunk = [&](int first_row_chunk, int num_rows_chunk, den_mat_t& C_chunk) {
+			den_mat_t B_scaled;
+			const int chunk_end = first_row_chunk + num_rows_chunk;
+			for (int first_row = first_row_chunk; first_row < chunk_end; first_row += AT_D_B_BLOCK_ROWS) {
+				const int num_rows = std::min(AT_D_B_BLOCK_ROWS, chunk_end - first_row);
+				if (d == nullptr) {
+					AddAtB(A.middleRows(first_row, num_rows), B.middleRows(first_row, num_rows), lower_triangle, C_chunk);
+				}
+				else {
+					B_scaled = d->segment(first_row, num_rows).asDiagonal() * B.middleRows(first_row, num_rows);
+					AddAtB(A.middleRows(first_row, num_rows), B_scaled, lower_triangle, C_chunk);
+				}
+			}
+		};
+		const int num_partial_sums_within_memory = (int)(AT_D_B_MAX_FRACTION_PARTIAL_SUMS * A.rows() / A.cols());
+		const int max_num_concurrent_chunks = std::max(AT_D_B_MIN_CONCURRENT_CHUNKS, num_partial_sums_within_memory);
+		ParallelSumOfRowChunks((int)A.rows(), max_num_concurrent_chunks, add_chunk, lower_triangle, C);
+	}
+
+	void CalcAtDB(const den_mat_t& A,
+		const vec_t* d,
+		const den_mat_t& B,
+		den_mat_t& C) {
+		CHECK(A.rows() == B.rows());
+		if (!UseBLAS()) {
+			CalcAtDBBuiltin(A, d, B, false, C);
+			return;
+		}
+		const int n = (int)A.rows();
+		const int k = (int)A.cols();
+		const int l = (int)B.cols();
+		const double one = 1.;
+		C.setZero(k, l);
+		if (d == nullptr) {
+			DgemmBLAS("T", "N", &k, &l, &n, &one, A.data(), &n, B.data(), &n, &one, C.data(), &k);
+			return;
+		}
+		den_mat_t B_scaled;
+		for (int first_row = 0; first_row < n; first_row += AT_D_B_BLAS_CHUNK_ROWS) {
+			const int num_rows = std::min(AT_D_B_BLAS_CHUNK_ROWS, n - first_row);
+			B_scaled.resize(num_rows, l);
+#pragma omp parallel for schedule(static)
+			for (int j = 0; j < l; ++j) {
+				B_scaled.col(j) = d->segment(first_row, num_rows).cwiseProduct(B.col(j).segment(first_row, num_rows));
+			}
+			DgemmBLAS("T", "N", &k, &l, &num_rows, &one, A.data() + first_row, &n, B_scaled.data(), &num_rows, &one, C.data(), &k);
+		}
+	}
+
+	void CalcAtDA(const den_mat_t& A,
+		const vec_t* d,
+		den_mat_t& C) {
+		// OpenBLAS calculates a triangle of A^T A (dsyrk), so a weighted product is written as (D^1/2 A)^T (D^1/2 A)
+		const bool use_blas = UseBLAS() && (d == nullptr || d->minCoeff() >= 0.);
+		if (!use_blas) {
+			CalcAtDBBuiltin(A, d, A, true, C);
+		}
+		else {
+			const int n = (int)A.rows();
+			const int k = (int)A.cols();
+			const double one = 1.;
+			C.setZero(k, k);
+			if (d == nullptr) {
+				DsyrkBLAS("L", "T", &k, &n, &one, A.data(), &n, &one, C.data(), &k);
+			}
+			else {
+				den_mat_t A_scaled;
+				for (int first_row = 0; first_row < n; first_row += AT_D_B_BLAS_CHUNK_ROWS) {
+					const int num_rows = std::min(AT_D_B_BLAS_CHUNK_ROWS, n - first_row);
+					const vec_t d_sqrt = d->segment(first_row, num_rows).cwiseSqrt();
+					A_scaled.resize(num_rows, k);
+#pragma omp parallel for schedule(static)
+					for (int j = 0; j < k; ++j) {
+						A_scaled.col(j) = d_sqrt.cwiseProduct(A.col(j).segment(first_row, num_rows));
+					}
+					DsyrkBLAS("L", "T", &k, &num_rows, &one, A_scaled.data(), &num_rows, &one, C.data(), &k);
+				}
+			}
+		}
+		// the strictly upper triangle is written, the lower one read
+		C.triangularView<Eigen::StrictlyUpper>() = C.transpose();
+	}
+
 	void sp_L_solve(const double* val, const int* row_idx, const int* col_ptr, const int ncol, double* x) {
 		for (int j = 0; j < ncol; ++j) {
 			if (x[j] != 0) {

@@ -246,6 +246,132 @@ namespace GPBoost {
 	template<typename T_mat, typename T_chol>
 	class REModelTemplate;
 
+	/*! \brief M X for a sparse matrix M, in parallel over the columns of X */
+	inline void MultiplyColumnsInParallel(const sp_mat_rm_t& M,
+		const Eigen::Ref<const den_mat_t>& X,
+		den_mat_t& M_X) {
+		M_X.resize(M.rows(), X.cols());
+#pragma omp parallel for schedule(static)
+		for (int i = 0; i < (int)X.cols(); ++i) {
+			M_X.col(i) = M * X.col(i);
+		}
+	}
+
+	/*!
+	* \brief Derivative of the precision matrix Sigma^-1 = B^T D^-1 B of a Vecchia approximation with respect to a covariance
+	*		parameter, dSigma^-1 = B_grad^T D^-1 B + B^T D^-1 B_grad - B^T D^-1 D_grad D^-1 B, applied without forming it as a sparse
+	*		matrix, whose sparsity pattern is that of B^T B. The stochastic trace estimators only need B and B_grad times their
+	*		blocks of vectors. For a parameter that scales the covariance matrix, B_grad = 0 and D_grad = D on the block of the
+	*		random effects that it scales
+	*/
+	class VecchiaPrecisionDerivative {
+	public:
+		/*!
+		* \param B_rm Matrix B (row-major)
+		* \param D_inv Diagonal of D^-1
+		* \param B_grad Derivative of B, nullptr if it is zero
+		* \param D_inv_D_grad_D_inv Diagonal of D^-1 D_grad D^-1
+		*/
+		VecchiaPrecisionDerivative(const sp_mat_rm_t& B_rm,
+			const vec_t& D_inv,
+			const sp_mat_t* B_grad,
+			const vec_t& D_inv_D_grad_D_inv)
+			: B_rm_(B_rm), D_inv_(D_inv), has_B_grad_(B_grad != nullptr), D_inv_D_grad_D_inv_(D_inv_D_grad_D_inv) {
+			if (has_B_grad_) {
+				B_grad_rm_ = sp_mat_rm_t(*B_grad);
+			}
+		}
+
+		/*! \brief Diagonal of D^-1 D_grad D^-1 */
+		const vec_t& DInvDGradDInv() const {
+			return D_inv_D_grad_D_inv_;
+		}
+
+		/*! \brief dSigma^-1 x */
+		vec_t Apply(const vec_t& x) const {
+			const vec_t B_x = B_rm_ * x;
+			vec_t D_inv_B_grad_x_minus_D_grad_term = -D_inv_D_grad_D_inv_.cwiseProduct(B_x);
+			if (!has_B_grad_) {
+				return B_rm_.transpose() * D_inv_B_grad_x_minus_D_grad_term;
+			}
+			D_inv_B_grad_x_minus_D_grad_term += D_inv_.cwiseProduct(B_grad_rm_ * x);
+			vec_t result = B_grad_rm_.transpose() * D_inv_.cwiseProduct(B_x);
+			result += B_rm_.transpose() * D_inv_B_grad_x_minus_D_grad_term;
+			return result;
+		}
+
+		/*! \brief B_grad X, not calculated if B_grad is zero */
+		void MultiplyBGrad(const Eigen::Ref<const den_mat_t>& X,
+			den_mat_t& B_grad_X) const {
+			if (has_B_grad_) {
+				MultiplyColumnsInParallel(B_grad_rm_, X, B_grad_X);
+			}
+		}
+
+		/*! \brief y_i^T dSigma^-1 x_i for the columns x_i of X and y_i of Y, given B Y, B_grad Y, B X, and B_grad X (see 'MultiplyBGrad()') */
+		vec_t BilinearForms(const den_mat_t& B_Y,
+			const den_mat_t& B_grad_Y,
+			const den_mat_t& B_X,
+			const den_mat_t& B_grad_X) const {
+			vec_t forms(B_X.cols());
+#pragma omp parallel for schedule(static)
+			for (int i = 0; i < (int)B_X.cols(); ++i) {
+				forms[i] = -B_Y.col(i).cwiseProduct(D_inv_D_grad_D_inv_).dot(B_X.col(i));
+				if (has_B_grad_) {
+					forms[i] += B_grad_Y.col(i).cwiseProduct(D_inv_).dot(B_X.col(i)) + B_Y.col(i).cwiseProduct(D_inv_).dot(B_grad_X.col(i));
+				}
+			}
+			return forms;
+		}
+
+		/*!
+		* \brief x_i^T dP x_i for the columns x_i of X and the derivative dP = B_grad^T (D^-1 + W) B + B^T (D^-1 + W) B_grad - B^T D^-1 D_grad D^-1 B
+		*		of P = B^T (D^-1 + W) B, given B X and B_grad X (see 'MultiplyBGrad()')
+		*/
+		vec_t PreconditionerQuadraticForms(const den_mat_t& B_X,
+			const den_mat_t& B_grad_X,
+			const vec_t& W) const {
+			vec_t forms(B_X.cols());
+#pragma omp parallel for schedule(static)
+			for (int i = 0; i < (int)B_X.cols(); ++i) {
+				forms[i] = -B_X.col(i).cwiseProduct(D_inv_D_grad_D_inv_).dot(B_X.col(i));
+				if (has_B_grad_) {
+					forms[i] += 2. * B_grad_X.col(i).cwiseProduct(D_inv_ + W).dot(B_X.col(i));
+				}
+			}
+			return forms;
+		}
+
+		/*!
+		* \brief X^T dSigma^-1 X = M + M^T - (D^-1 B X)^T D_grad (D^-1 B X) with M = (B_grad X)^T D^-1 B X for a dense matrix X with
+		*		many more rows than columns, given D^-1 B X
+		*/
+		void MultiplyFromBothSides(const den_mat_t& X,
+			const den_mat_t& D_inv_B_X,
+			bool GPU_use,
+			den_mat_t& Xt_SigmaI_deriv_X) const {
+			const vec_t D_grad = D_inv_D_grad_D_inv_.cwiseQuotient(D_inv_.cwiseProduct(D_inv_));
+			den_mat_t D_grad_term;
+			GPBoost::matmul_AtDA(D_inv_B_X, &D_grad, D_grad_term, GPU_use);
+			if (!has_B_grad_) {
+				Xt_SigmaI_deriv_X = -D_grad_term;
+				return;
+			}
+			den_mat_t B_grad_X;
+			MultiplyColumnsInParallel(B_grad_rm_, X, B_grad_X);
+			den_mat_t M;
+			GPBoost::matmul(B_grad_X.transpose(), D_inv_B_X, M, GPU_use);
+			Xt_SigmaI_deriv_X = M + M.transpose() - D_grad_term;
+		}
+
+	private:
+		const sp_mat_rm_t& B_rm_;
+		const vec_t& D_inv_;
+		const bool has_B_grad_;
+		sp_mat_rm_t B_grad_rm_;
+		const vec_t D_inv_D_grad_D_inv_;
+	};
+
 	/*!
 	* \brief This class implements the likelihoods for the Gaussian proceses
 	* The template parameters <T_mat, T_chol> can be <den_mat_t, chol_den_mat_t> , <sp_mat_t, chol_sp_mat_t>, <sp_mat_rm_t, chol_sp_mat_rm_t>
@@ -8281,28 +8407,45 @@ namespace GPBoost {
 
 		/*!
 		* \brief Calculate dlog|Sigma W + I|/dtheta_j, using stochastic trace estimation and variance reduction.
-		* \param num_data Number of data points
+		*		The stochastic trace is the mean of y_i^T dSigma^-1 x_i over the columns of blocks Y and X, which are
+		*		(Sigma^-1 + W)^-1 Z and P^-1 Z for the preconditioners "vadu" and "incomplete_cholesky", and
+		*		Sigma (Sigma + W^-1)^-1 Z and Sigma P^-1 Z for the preconditioners of Sigma + W^-1
 		* \param num_comps_total Total number of random effect components (= number of GPs)
 		* \param j Index of current covariance parameter in vector theta
-		* \param SigmaI_deriv_rm Derivative of Sigma^(-1) wrt. theta_j
-		* \param B_grad_j Derivatives of matrices B ( = derivative of matrix -A) for Vecchia approximation wrt. theta_j
+		* \param SigmaI_deriv Derivative of Sigma^(-1) wrt. theta_j
 		* \param D_grad_j Derivatives of matrices D for Vecchia approximation wrt. theta_j
 		* \param D_inv_plus_W_inv_diag Preconditioner "Sigma_inv_plus_BtWB": diagonal of (D^(-1) + W)^(-1)
-		* \param PI_Z Preconditioner "Sigma_inv_plus_BtWB": P^(-1) Z
-		* \param WI_PI_Z Preconditioner "piv_chol_on_Sigma": W^(-1) P^(-1) Z
+		* \param trace_Y Block Y
+		* \param B_trace_Y B Y
+		* \param trace_X Block X
+		* \param B_trace_X B X
 		* \param[out] d_log_det_Sigma_W_plus_I_d_cov_pars Solution for dlog|Sigma W + I|/dtheta_j
 		*/
-		void CalcLogDetStochDerivCovParVecchia(const data_size_t& num_data,
-			const int& num_comps_total,
+		void CalcLogDetStochDerivCovParVecchia(const int& num_comps_total,
 			const int& j,
-			const sp_mat_rm_t& SigmaI_deriv_rm,
-			const sp_mat_t& B_grad_j,
+			const VecchiaPrecisionDerivative& SigmaI_deriv,
 			const sp_mat_t& D_grad_j,
 			const vec_t& D_inv_plus_W_inv_diag,
-			const den_mat_t& PI_Z,
-			const den_mat_t& WI_PI_Z,
-			double& d_log_det_Sigma_W_plus_I_d_cov_pars,
-			int ind_set_re = 0) const;
+			const den_mat_t& trace_Y,
+			const den_mat_t& B_trace_Y,
+			const den_mat_t& trace_X,
+			const den_mat_t& B_trace_X,
+			double& d_log_det_Sigma_W_plus_I_d_cov_pars) const;
+
+		/*!
+		* \brief Derivative of the precision matrix of the Vecchia approximation of the residual process of a full-scale Vecchia
+		*		approximation with respect to a covariance parameter
+		* \param num_comps_total Total number of random effect components (= number of GPs)
+		* \param ipar Index of the covariance parameter
+		* \param B_grad Derivatives of B
+		* \param D_grad Derivatives of D
+		* \param D_inv_diag Diagonal of D^-1, which must exist as long as the returned object
+		*/
+		VecchiaPrecisionDerivative PrecisionDerivativeFSVA(int num_comps_total,
+			int ipar,
+			const std::vector<sp_mat_t>& B_grad,
+			const std::vector<sp_mat_t>& D_grad,
+			const vec_t& D_inv_diag) const;
 
 		/*!
 		* \brief Calculate dlog|Sigma W + I|/daux, using stochastic trace estimation and variance reduction.
@@ -9371,8 +9514,6 @@ namespace GPBoost {
 		int num_entries_Zt_of_pattern_ = 0;
 
 		//B) RANDOM VECTOR VARIABLES
-		/*! Random number generator used to generate rand_vec_trace_I_ */
-		RNG_t cg_generator_;
 		/*! See counter for parallel RNG */
 		uint64_t cg_generator_counter_ = 0;
 		/*! If reuse_rand_vec_trace_ is true and rand_vec_trace_I_ has been generated for the first time, then saved_rand_vec_trace_ is set to true */

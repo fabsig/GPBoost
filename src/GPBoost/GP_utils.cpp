@@ -157,6 +157,45 @@ namespace GPBoost {
 
 #endif
 
+	void matmul(const Eigen::Transpose<den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+		matmul(Eigen::Transpose<const den_mat_t>(A_transposed.nestedExpression()), B, C, GPU_use);
+	}
+
+	void matmul(const Eigen::Transpose<const den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+#ifdef USE_CUDA_GP
+		if (GPU_use) {
+			matmul(den_mat_t(A_transposed), B, C, GPU_use);
+			return;
+		}
+#else
+		if (GPU_use) {
+			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
+		}
+#endif
+		CalcAtDB(A_transposed.nestedExpression(), nullptr, B, C);
+	}
+
+	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+		if (GPU_use) {
+			matmul(A.transpose(), den_mat_t(d.asDiagonal() * B), C, GPU_use);
+		}
+		else {
+			CalcAtDB(A, &d, B, C);
+		}
+	}
+
+	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use) {
+		if (!GPU_use) {
+			CalcAtDA(A, d, C);
+		}
+		else if (d == nullptr) {
+			matmul(A.transpose(), A, C, GPU_use);
+		}
+		else {
+			matmul(A.transpose(), den_mat_t(d->asDiagonal() * A), C, GPU_use);
+		}
+	}
+
 	void closest_distance(const den_mat_t& means,
 		const den_mat_t& data,
 		vec_t& distances) {

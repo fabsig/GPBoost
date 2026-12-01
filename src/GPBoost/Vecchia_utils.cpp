@@ -1529,65 +1529,78 @@ namespace GPBoost {
 			point_order.resize(num_re_cluster_i);
 			std::iota(point_order.begin(), point_order.end(), 0);
 		}
-#pragma omp parallel for schedule(static)
-		for (data_size_t ind_order = 0; ind_order < num_re_cluster_i; ++ind_order) {
-			const data_size_t i = point_order[ind_order];
-			if (gp_approx == "full_scale_vecchia" && calc_cov_factor) {
-				D_inv_cluster_i.coeffRef(i, i) -= chol_ip_cross_cov_cluster_i.col(i).array().square().sum();
-			}
-			int num_nn = (int)nearest_neighbors_cluster_i[i].size();
-			//calculate covariance matrices between observations and neighbors and among neighbors as well as their derivatives
-			den_mat_t cov_mat_obs_neighbors;
-			den_mat_t cov_mat_between_neighbors;
-			std::vector<den_mat_t> cov_grad_mats_obs_neighbors(num_par_gp);//covariance matrix plus derivative wrt to every parameter
+		// indices of the parameters of every component for which the gradient is calculated
+		std::vector<std::vector<int>> calc_grad_index(num_gp_total);
+		for (int j = 0; j < num_gp_total; ++j) {
+			const int ind_first_par = j * num_par_comp;
+			calc_grad_index[j] = std::vector<int>(estimate_cov_par_index.begin() + ind_first_par + nugget_offset_ind_est, estimate_cov_par_index.begin() + ind_first_par + nugget_offset_ind_est + num_par_comp);
+		}
+#pragma omp parallel
+		{
+			// workspaces of a thread, which keep their memory from one point to the next, except for the covariance matrices,
+			//	which 'CalculateCovMat()' allocates anew
+			den_mat_t cov_mat_obs_neighbors, cov_mat_between_neighbors, cov_mat_obs_neighbors_j, cov_mat_between_neighbors_j;
+			std::vector<den_mat_t> cov_grad_mats_obs_neighbors(num_par_gp);//derivatives wrt to every parameter
 			std::vector<den_mat_t> cov_grad_mats_between_neighbors(num_par_gp);
 			den_mat_t coords_i, coords_nn_i;
-			if (i > 0) {
-				for (int j = 0; j < num_gp_total; ++j) {
-					int ind_first_par = j * num_par_comp;//index of first parameter (variance) of component j in gradient vectors
-					std::vector<int> calc_grad_index(estimate_cov_par_index.begin() + ind_first_par + nugget_offset_ind_est, estimate_cov_par_index.begin() + ind_first_par + nugget_offset_ind_est + num_par_comp);
-					if (j == 0) {
-						if (!distances_saved) {
-							std::vector<int> ind{ i };
-							re_comp->GetSubSetCoords(ind, coords_i);
-							re_comp->GetSubSetCoords(nearest_neighbors_cluster_i[i], coords_nn_i);
-						}
-						re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-							cov_mat_obs_neighbors, cov_grad_mats_obs_neighbors.data() + ind_first_par,
-							calc_gradient, transf_scale, nugget_var, false, calc_grad_index);//write on matrices directly for first GP component
-						re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-							cov_mat_between_neighbors, cov_grad_mats_between_neighbors.data() + ind_first_par,
-							calc_gradient, transf_scale, nugget_var, true, calc_grad_index);
-						if (gp_approx == "full_scale_vecchia") {
-							vec_t sigma_ip_Ihalf_sigma_cross_covT_obs = chol_ip_cross_cov_cluster_i.col(i);
-							for (int ii = 0; ii < num_nn; ++ii) {
-								cov_mat_obs_neighbors.coeffRef(ii, 0) -= chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_ip_Ihalf_sigma_cross_covT_obs);
-								for (int jj = ii; jj < num_nn; ++jj) {
-									if (ii == jj) {
-										cov_mat_between_neighbors.coeffRef(ii, jj) -= chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).array().square().sum();
-									}
-									else {
-										cov_mat_between_neighbors.coeffRef(ii, jj) -= chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot(chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][jj]));
-										cov_mat_between_neighbors.coeffRef(jj, ii) = cov_mat_between_neighbors.coeffRef(ii, jj);
+			std::vector<int> ind_i(1);
+			vec_t sigma_ip_Ihalf_sigma_cross_covT_obs, sigma_ip_I_sigma_cross_covT_obs, sigma_cross_cov_gradT_obs, sigma_ip_grad_sigma_ip_inv_cross_cov_T_obs;
+			Eigen::LLT<den_mat_t> chol_fact_between_neighbors;
+			den_mat_t A_i, A_i_grad, A_i_grad_sigma2, dS_A_i_t, rhs_grad, solution, product, product_2;
+#pragma omp for schedule(static)
+			for (data_size_t ind_order = 0; ind_order < num_re_cluster_i; ++ind_order) {
+				const data_size_t i = point_order[ind_order];
+				if (gp_approx == "full_scale_vecchia" && calc_cov_factor) {
+					D_inv_cluster_i.coeffRef(i, i) -= chol_ip_cross_cov_cluster_i.col(i).array().square().sum();
+				}
+				int num_nn = (int)nearest_neighbors_cluster_i[i].size();
+				//calculate covariance matrices between observations and neighbors and among neighbors as well as their derivatives
+				if (i > 0) {
+					for (int j = 0; j < num_gp_total; ++j) {
+						int ind_first_par = j * num_par_comp;//index of first parameter (variance) of component j in gradient vectors
+						if (j == 0) {
+							if (!distances_saved) {
+								ind_i[0] = i;
+								re_comp->GetSubSetCoords(ind_i, coords_i);
+								re_comp->GetSubSetCoords(nearest_neighbors_cluster_i[i], coords_nn_i);
+							}
+							re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+								cov_mat_obs_neighbors, cov_grad_mats_obs_neighbors.data() + ind_first_par,
+								calc_gradient, transf_scale, nugget_var, false, calc_grad_index[j]);//write on matrices directly for first GP component
+							re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+								cov_mat_between_neighbors, cov_grad_mats_between_neighbors.data() + ind_first_par,
+								calc_gradient, transf_scale, nugget_var, true, calc_grad_index[j]);
+							if (gp_approx == "full_scale_vecchia") {
+								sigma_ip_Ihalf_sigma_cross_covT_obs = chol_ip_cross_cov_cluster_i.col(i);
+								for (int ii = 0; ii < num_nn; ++ii) {
+									cov_mat_obs_neighbors.coeffRef(ii, 0) -= chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_ip_Ihalf_sigma_cross_covT_obs);
+									for (int jj = ii; jj < num_nn; ++jj) {
+										if (ii == jj) {
+											cov_mat_between_neighbors.coeffRef(ii, jj) -= chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).array().square().sum();
+										}
+										else {
+											cov_mat_between_neighbors.coeffRef(ii, jj) -= chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot(chol_ip_cross_cov_cluster_i.col(nearest_neighbors_cluster_i[i][jj]));
+											cov_mat_between_neighbors.coeffRef(jj, ii) = cov_mat_between_neighbors.coeffRef(ii, jj);
+										}
 									}
 								}
-							}
-							// Gradient
-							if (calc_gradient) {
-								vec_t sigma_ip_I_sigma_cross_covT_obs = sigma_ip_inv_cross_cov_T_cluster_i.col(i);
-								for (int ipar = 0; ipar < (int)num_par_comp; ++ipar) {
-									if (estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
-										vec_t sigma_cross_cov_gradT_obs = sigma_cross_cov_gradT[ipar].col(i);
-										vec_t sigma_ip_grad_sigma_ip_inv_cross_cov_T_obs = sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(i);
-										for (int ii = 0; ii < num_nn; ++ii) {
-											cov_grad_mats_obs_neighbors[ind_first_par + ipar].coeffRef(ii, 0) -= (sigma_cross_cov_gradT[ipar]).col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_ip_I_sigma_cross_covT_obs) +
-												sigma_ip_inv_cross_cov_T_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_cross_cov_gradT_obs - sigma_ip_grad_sigma_ip_inv_cross_cov_T_obs);
-											for (int jj = ii; jj < num_nn; ++jj) {
-												cov_grad_mats_between_neighbors[ind_first_par + ipar].coeffRef(ii, jj) -= (sigma_cross_cov_gradT[ipar]).col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_ip_inv_cross_cov_T_cluster_i.col(nearest_neighbors_cluster_i[i][jj])) +
-													sigma_ip_inv_cross_cov_T_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot((sigma_cross_cov_gradT[ipar]).col(nearest_neighbors_cluster_i[i][jj]) -
-														sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(nearest_neighbors_cluster_i[i][jj]));
-												if (ii != jj) {
-													cov_grad_mats_between_neighbors[ind_first_par + ipar].coeffRef(jj, ii) = cov_grad_mats_between_neighbors[ind_first_par + ipar].coeffRef(ii, jj);
+								// Gradient
+								if (calc_gradient) {
+									sigma_ip_I_sigma_cross_covT_obs = sigma_ip_inv_cross_cov_T_cluster_i.col(i);
+									for (int ipar = 0; ipar < (int)num_par_comp; ++ipar) {
+										if (estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
+											sigma_cross_cov_gradT_obs = sigma_cross_cov_gradT[ipar].col(i);
+											sigma_ip_grad_sigma_ip_inv_cross_cov_T_obs = sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(i);
+											for (int ii = 0; ii < num_nn; ++ii) {
+												cov_grad_mats_obs_neighbors[ind_first_par + ipar].coeffRef(ii, 0) -= (sigma_cross_cov_gradT[ipar]).col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_ip_I_sigma_cross_covT_obs) +
+													sigma_ip_inv_cross_cov_T_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_cross_cov_gradT_obs - sigma_ip_grad_sigma_ip_inv_cross_cov_T_obs);
+												for (int jj = ii; jj < num_nn; ++jj) {
+													cov_grad_mats_between_neighbors[ind_first_par + ipar].coeffRef(ii, jj) -= (sigma_cross_cov_gradT[ipar]).col(nearest_neighbors_cluster_i[i][ii]).dot(sigma_ip_inv_cross_cov_T_cluster_i.col(nearest_neighbors_cluster_i[i][jj])) +
+														sigma_ip_inv_cross_cov_T_cluster_i.col(nearest_neighbors_cluster_i[i][ii]).dot((sigma_cross_cov_gradT[ipar]).col(nearest_neighbors_cluster_i[i][jj]) -
+															sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(nearest_neighbors_cluster_i[i][jj]));
+													if (ii != jj) {
+														cov_grad_mats_between_neighbors[ind_first_par + ipar].coeffRef(jj, ii) = cov_grad_mats_between_neighbors[ind_first_par + ipar].coeffRef(ii, jj);
+													}
 												}
 											}
 										}
@@ -1595,165 +1608,166 @@ namespace GPBoost {
 								}
 							}
 						}
-					}
-					else {//random coefficient GPs
-						den_mat_t cov_mat_obs_neighbors_j;
-						den_mat_t cov_mat_between_neighbors_j;
-						re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-							cov_mat_obs_neighbors_j, cov_grad_mats_obs_neighbors.data() + ind_first_par,
-							calc_gradient, transf_scale, nugget_var, false, calc_grad_index);
-						re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-							cov_mat_between_neighbors_j, cov_grad_mats_between_neighbors.data() + ind_first_par,
-							calc_gradient, transf_scale, nugget_var, true, calc_grad_index);
-						//multiply by coefficient matrix
-						cov_mat_obs_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();//cov_mat_obs_neighbors_j.cwiseProduct()
-						cov_mat_between_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
-						cov_mat_obs_neighbors += cov_mat_obs_neighbors_j;
-						cov_mat_between_neighbors += cov_mat_between_neighbors_j;
-						if (calc_gradient) {
-							for (int ipar = 0; ipar < (int)num_par_comp; ++ipar) {
-								if (estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
-									cov_grad_mats_obs_neighbors[ind_first_par + ipar].array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();
-									cov_grad_mats_between_neighbors[ind_first_par + ipar].array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
+						else {//random coefficient GPs
+							re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+								cov_mat_obs_neighbors_j, cov_grad_mats_obs_neighbors.data() + ind_first_par,
+								calc_gradient, transf_scale, nugget_var, false, calc_grad_index[j]);
+							re_comps_vecchia_cluster_i[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+								cov_mat_between_neighbors_j, cov_grad_mats_between_neighbors.data() + ind_first_par,
+								calc_gradient, transf_scale, nugget_var, true, calc_grad_index[j]);
+							//multiply by coefficient matrix
+							cov_mat_obs_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();//cov_mat_obs_neighbors_j.cwiseProduct()
+							cov_mat_between_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
+							cov_mat_obs_neighbors += cov_mat_obs_neighbors_j;
+							cov_mat_between_neighbors += cov_mat_between_neighbors_j;
+							if (calc_gradient) {
+								for (int ipar = 0; ipar < (int)num_par_comp; ++ipar) {
+									if (estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
+										cov_grad_mats_obs_neighbors[ind_first_par + ipar].array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();
+										cov_grad_mats_between_neighbors[ind_first_par + ipar].array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
+									}
 								}
 							}
 						}
+					}//end loop over components j
+				}//end if(i>1)
+				//Calculate matrices B and D as well as their derivatives
+				//1. add first summand of matrix D (ZCZ^T_{ii}) and its derivatives
+				for (int j = 0; j < num_gp_total; ++j) {
+					double d_comp_j = var_on_diag ? re_comps_vecchia_cluster_i[j]->GetMarginalVariance() : re_comps_vecchia_cluster_i[j]->GetZSigmaZtij(i, i);
+					if (!transf_scale && gauss_likelihood) {
+						d_comp_j *= nugget_var;//back-transform
 					}
-				}//end loop over components j
-			}//end if(i>1)
-			//Calculate matrices B and D as well as their derivatives
-			//1. add first summand of matrix D (ZCZ^T_{ii}) and its derivatives
-			for (int j = 0; j < num_gp_total; ++j) {
-				double d_comp_j = var_on_diag ? re_comps_vecchia_cluster_i[j]->GetMarginalVariance() : re_comps_vecchia_cluster_i[j]->GetZSigmaZtij(i, i);
-				if (!transf_scale && gauss_likelihood) {
-					d_comp_j *= nugget_var;//back-transform
-				}
-				if (j > 0) {//random coefficient
-					d_comp_j *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
-				}
-				if (calc_cov_factor) {
-					D_inv_cluster_i.coeffRef(i, i) += d_comp_j;
-				}
-				if (calc_gradient) {
-					const int ind_first_par = j * num_par_comp;
-					if (var_on_diag) {
-						if (estimate_cov_par_index[ind_first_par + nugget_offset_ind_est] > 0 &&
-							!(exclude_marg_var_grad && j == 0)) {
-							if (transf_scale) {
-								D_grad_cluster_i[ind_first_par].coeffRef(i, i) = d_comp_j;
-							}
-							else {
-								D_grad_cluster_i[ind_first_par].coeffRef(i, i) =
-									j == 0 ? 1. : z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
-							}
-						}
+					if (j > 0) {//random coefficient
+						d_comp_j *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
 					}
-					else {
-						for (int ipar = 0; ipar < num_par_comp; ++ipar) {
-							if (estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0 &&
-								!(exclude_marg_var_grad && j == 0 && ipar == 0)) {
-								double grad_diag = re_comps_vecchia_cluster_i[j]->GetZSigmaZtGradDiagonal_ii(
-									i, ipar, transf_scale, nugget_var);
-								if (j > 0) {
-									grad_diag *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
-								}
-								D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) = grad_diag;
-							}
-						}
+					if (calc_cov_factor) {
+						D_inv_cluster_i.coeffRef(i, i) += d_comp_j;
 					}
-				}
-			}
-			if (calc_gradient && calc_gradient_nugget && estimate_cov_par_index[0] > 0) {
-				D_grad_cluster_i[num_par_gp - 1].coeffRef(i, i) = add_diagonal == nullptr ? 1. : 1. + add_diagonal[i] / nugget_var;
-			}
-			//2. remaining terms
-			if (i > 0) {
-				if (gauss_likelihood) {
-					if (transf_scale) {
-						cov_mat_between_neighbors.diagonal().array() += 1.;//add nugget effect
-					}
-					else {
-						cov_mat_between_neighbors.diagonal().array() += nugget_var;//back-transform
-					}
-				}
-				else {
-					cov_mat_between_neighbors.diagonal().array() *= JITTER_MULT_VECCHIA;//Avoid numerical problems when there is no nugget effect
-				}
-				if (add_diagonal != nullptr) {
-					for (int ii = 0; ii < (int)cov_mat_between_neighbors.rows(); ++ii) {
-						cov_mat_between_neighbors(ii, ii) += add_diagonal[nearest_neighbors_cluster_i[i][ii]];
-					}
-				}
-				den_mat_t A_i(1, num_nn);
-				den_mat_t A_i_grad_sigma2;
-				Eigen::LLT<den_mat_t> chol_fact_between_neighbors = cov_mat_between_neighbors.llt();
-				A_i = (chol_fact_between_neighbors.solve(cov_mat_obs_neighbors)).transpose();
-				if (calc_cov_factor) {
-					for (int inn = 0; inn < num_nn; ++inn) {
-						B_cluster_i.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) = -A_i(0, inn);
-					}
-					D_inv_cluster_i.coeffRef(i, i) -= (A_i * cov_mat_obs_neighbors)(0, 0);
-				}
-				if (calc_gradient) {
-					// A_i = c^T S^-1 with c = cov_mat_obs_neighbors and S = cov_mat_between_neighbors, and thus
-					//	dA_i = (dc - dS A_i^T)^T S^-1, which needs a solve with a vector and not with the matrix dS
-					if (calc_gradient_nugget && estimate_cov_par_index[0] > 0) {
-						// dS = I + diag(add_diagonal) / nugget_var and dc = 0
-						den_mat_t dS_A_i_t = A_i.transpose();
-						if (add_diagonal != nullptr) {
-							for (int ii = 0; ii < num_nn; ++ii) {
-								dS_A_i_t(ii, 0) *= 1. + add_diagonal[nearest_neighbors_cluster_i[i][ii]] / nugget_var;
-							}
-						}
-						A_i_grad_sigma2 = -(chol_fact_between_neighbors.solve(dS_A_i_t)).transpose();
-					}
-					den_mat_t A_i_grad(1, num_nn);
-					for (int j = 0; j < num_gp_total; ++j) {
-						int ind_first_par = j * num_par_comp;
-						for (int ipar = 0; ipar < num_par_comp; ++ipar) {
-							if (!(exclude_marg_var_grad && ipar == 0) && estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
-								A_i_grad = (chol_fact_between_neighbors.solve(cov_grad_mats_obs_neighbors[ind_first_par + ipar] -
-									cov_grad_mats_between_neighbors[ind_first_par + ipar] * A_i.transpose())).transpose();
-								for (int inn = 0; inn < num_nn; ++inn) {
-									B_grad_cluster_i[ind_first_par + ipar].coeffRef(i, nearest_neighbors_cluster_i[i][inn]) = -A_i_grad(0, inn);
-								}
-								if (ipar == 0 || !var_on_diag) {
-									D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) -= ((A_i_grad * cov_mat_obs_neighbors)(0, 0) +
-										(A_i * cov_grad_mats_obs_neighbors[ind_first_par + ipar])(0, 0));//add to derivative of diagonal elements for marginal variance 
+					if (calc_gradient) {
+						const int ind_first_par = j * num_par_comp;
+						if (var_on_diag) {
+							if (estimate_cov_par_index[ind_first_par + nugget_offset_ind_est] > 0 &&
+								!(exclude_marg_var_grad && j == 0)) {
+								if (transf_scale) {
+									D_grad_cluster_i[ind_first_par].coeffRef(i, i) = d_comp_j;
 								}
 								else {
-									D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) = -((A_i_grad * cov_mat_obs_neighbors)(0, 0) +
-										(A_i * cov_grad_mats_obs_neighbors[ind_first_par + ipar])(0, 0));//don't add to existing values when derivative of diagonal is zero for other parameters such as range
+									D_grad_cluster_i[ind_first_par].coeffRef(i, i) =
+										j == 0 ? 1. : z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
 								}
-								if (gp_approx == "full_scale_vecchia") {
+							}
+						}
+						else {
+							for (int ipar = 0; ipar < num_par_comp; ++ipar) {
+								if (estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0 &&
+									!(exclude_marg_var_grad && j == 0 && ipar == 0)) {
+									double grad_diag = re_comps_vecchia_cluster_i[j]->GetZSigmaZtGradDiagonal_ii(
+										i, ipar, transf_scale, nugget_var);
+									if (j > 0) {
+										grad_diag *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
+									}
+									D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) = grad_diag;
+								}
+							}
+						}
+					}
+				}
+				if (calc_gradient && calc_gradient_nugget && estimate_cov_par_index[0] > 0) {
+					D_grad_cluster_i[num_par_gp - 1].coeffRef(i, i) = add_diagonal == nullptr ? 1. : 1. + add_diagonal[i] / nugget_var;
+				}
+				//2. remaining terms
+				if (i > 0) {
+					if (gauss_likelihood) {
+						if (transf_scale) {
+							cov_mat_between_neighbors.diagonal().array() += 1.;//add nugget effect
+						}
+						else {
+							cov_mat_between_neighbors.diagonal().array() += nugget_var;//back-transform
+						}
+					}
+					else {
+						cov_mat_between_neighbors.diagonal().array() *= JITTER_MULT_VECCHIA;//Avoid numerical problems when there is no nugget effect
+					}
+					if (add_diagonal != nullptr) {
+						for (int ii = 0; ii < (int)cov_mat_between_neighbors.rows(); ++ii) {
+							cov_mat_between_neighbors(ii, ii) += add_diagonal[nearest_neighbors_cluster_i[i][ii]];
+						}
+					}
+					chol_fact_between_neighbors.compute(cov_mat_between_neighbors);
+					solution = chol_fact_between_neighbors.solve(cov_mat_obs_neighbors);
+					A_i = solution.transpose();
+					if (calc_cov_factor) {
+						for (int inn = 0; inn < num_nn; ++inn) {
+							B_cluster_i.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) = -A_i(0, inn);
+						}
+						product.noalias() = A_i * cov_mat_obs_neighbors;
+						D_inv_cluster_i.coeffRef(i, i) -= product(0, 0);
+					}
+					if (calc_gradient) {
+						// A_i = c^T S^-1 with c = cov_mat_obs_neighbors and S = cov_mat_between_neighbors, and thus
+						//	dA_i = (dc - dS A_i^T)^T S^-1, which needs a solve with a vector and not with the matrix dS
+						if (calc_gradient_nugget && estimate_cov_par_index[0] > 0) {
+							// dS = I + diag(add_diagonal) / nugget_var and dc = 0
+							dS_A_i_t = A_i.transpose();
+							if (add_diagonal != nullptr) {
+								for (int ii = 0; ii < num_nn; ++ii) {
+									dS_A_i_t(ii, 0) *= 1. + add_diagonal[nearest_neighbors_cluster_i[i][ii]] / nugget_var;
+								}
+							}
+							solution = chol_fact_between_neighbors.solve(dS_A_i_t);
+							A_i_grad_sigma2 = -solution.transpose();
+						}
+						for (int j = 0; j < num_gp_total; ++j) {
+							int ind_first_par = j * num_par_comp;
+							for (int ipar = 0; ipar < num_par_comp; ++ipar) {
+								if (!(exclude_marg_var_grad && ipar == 0) && estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
+									product.noalias() = cov_grad_mats_between_neighbors[ind_first_par + ipar] * A_i.transpose();
+									rhs_grad = cov_grad_mats_obs_neighbors[ind_first_par + ipar] - product;
+									solution = chol_fact_between_neighbors.solve(rhs_grad);
+									A_i_grad = solution.transpose();
+									for (int inn = 0; inn < num_nn; ++inn) {
+										B_grad_cluster_i[ind_first_par + ipar].coeffRef(i, nearest_neighbors_cluster_i[i][inn]) = -A_i_grad(0, inn);
+									}
+									product.noalias() = A_i_grad * cov_mat_obs_neighbors;
+									product_2.noalias() = A_i * cov_grad_mats_obs_neighbors[ind_first_par + ipar];
+									if (ipar == 0 || !var_on_diag) {
+										D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) -= (product(0, 0) + product_2(0, 0));//add to derivative of diagonal elements for marginal variance
+									}
+									else {
+										D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) = -(product(0, 0) + product_2(0, 0));//don't add to existing values when derivative of diagonal is zero for other parameters such as range
+									}
+									if (gp_approx == "full_scale_vecchia") {
+										D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) -= sigma_ip_inv_cross_cov_T_cluster_i.col(i).dot(2 * sigma_cross_cov_gradT[ipar].col(i) -
+											sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(i));
+									}
+								}
+							}
+						}
+						if (calc_gradient_nugget && estimate_cov_par_index[0] > 0) {
+							for (int inn = 0; inn < num_nn; ++inn) {
+								B_grad_cluster_i[num_par_gp - 1].coeffRef(i, nearest_neighbors_cluster_i[i][inn]) = -A_i_grad_sigma2(0, inn);
+							}
+							product.noalias() = A_i_grad_sigma2 * cov_mat_obs_neighbors;
+							D_grad_cluster_i[num_par_gp - 1].coeffRef(i, i) -= product(0, 0);
+						}
+					}//end calc_gradient
+				}//end if i > 0;
+				if (i == 0 && calc_gradient) {
+					if (gp_approx == "full_scale_vecchia") {
+						for (int j = 0; j < num_gp_total; ++j) {
+							int ind_first_par = j * num_par_comp;
+							for (int ipar = 0; ipar < num_par_comp; ++ipar) {
+								if (!(exclude_marg_var_grad && ipar == 0) && estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
 									D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) -= sigma_ip_inv_cross_cov_T_cluster_i.col(i).dot(2 * sigma_cross_cov_gradT[ipar].col(i) -
 										sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(i));
 								}
 							}
 						}
 					}
-					if (calc_gradient_nugget && estimate_cov_par_index[0] > 0) {
-						for (int inn = 0; inn < num_nn; ++inn) {
-							B_grad_cluster_i[num_par_gp - 1].coeffRef(i, nearest_neighbors_cluster_i[i][inn]) = -A_i_grad_sigma2(0, inn);
-						}
-						D_grad_cluster_i[num_par_gp - 1].coeffRef(i, i) -= (A_i_grad_sigma2 * cov_mat_obs_neighbors)(0, 0);
-					}
-				}//end calc_gradient
-			}//end if i > 0;
-			if (i == 0 && calc_gradient) {
-				if (gp_approx == "full_scale_vecchia") {
-					for (int j = 0; j < num_gp_total; ++j) {
-						int ind_first_par = j * num_par_comp;
-						for (int ipar = 0; ipar < num_par_comp; ++ipar) {
-							if (!(exclude_marg_var_grad && ipar == 0) && estimate_cov_par_index[ind_first_par + ipar + nugget_offset_ind_est] > 0) {
-								D_grad_cluster_i[ind_first_par + ipar].coeffRef(i, i) -= sigma_ip_inv_cross_cov_T_cluster_i.col(i).dot(2 * sigma_cross_cov_gradT[ipar].col(i) -
-									sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar].col(i));
-							}
-						}
-					}
 				}
-			}
-		}//end loop over data i
+			}//end loop over data i
+		}
 		if (calc_cov_factor) {
 			// 'D_inv_cluster_i' still contains D here, it is inverted below after checking it
 			const bool has_zero_D = (D_inv_cluster_i.diagonal().array() == 0.).any();
@@ -2001,103 +2015,116 @@ namespace GPBoost {
 		if (!var_on_diag) {
 			CHECK(!distances_saved);
 		}
-#pragma omp parallel for schedule(static)
-		for (int i = 0; i < num_re_pred_cli; ++i) {
-			int num_nn = (int)nearest_neighbors_cluster_i[i].size();
+#pragma omp parallel
+		{
+			// workspaces of a thread, which keep their memory from one point to the next, except for the covariance matrices,
+			//	which 'CalculateCovMat()' allocates anew
 			den_mat_t cov_mat_obs_neighbors, cov_mat_between_neighbors;
 			den_mat_t cov_grad_dummy; //not used, just as mock argument for functions below
-			den_mat_t coords_i, coords_nn_i;
-			for (int j = 0; j < num_gp_total; ++j) {
-				std::vector<int> calc_grad_index_dummy;
-				if (j == 0) {
-					if (!distances_saved) {
-						std::vector<int> ind{ num_re_cli + i };
-						coords_i = coords_all(ind, Eigen::all);
-						coords_nn_i = coords_all(nearest_neighbors_cluster_i[i], Eigen::all);
-					}
-					re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-						cov_mat_obs_neighbors, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);//write on matrices directly for first GP component
-					re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-						cov_mat_between_neighbors, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
-					// Residual process of full-scale Vecchia approximation
-					if (gp_approx == "full_scale_vecchia") {
-						std::vector<int> ind_pred{ i };
-						// Cross-covariance neighbors and inducing points
-						den_mat_t sigma_ip_inv_cross_cov_neighbors(chol_ip_cross_cov_obs.rows(), num_nn);
-						for (int inn = 0; inn < num_nn; ++inn) {
-							if (nearest_neighbors_cluster_i[i][inn] < num_re_cli) {//nearest neighbor belongs to observed data
-								sigma_ip_inv_cross_cov_neighbors.col(inn) = chol_ip_cross_cov_obs.col(nearest_neighbors_cluster_i[i][inn]);
-							}
-							else {
-								sigma_ip_inv_cross_cov_neighbors.col(inn) = chol_ip_cross_cov_pred.col(nearest_neighbors_cluster_i[i][inn] - num_re_cli);
-							}
+			const std::vector<int> calc_grad_index_dummy;
+			den_mat_t coords_i, coords_nn_i, A_i, solution, product;
+			vec_t coords_i_vec;
+			std::vector<int> ind_i(1);
+			Eigen::LLT<den_mat_t> chol_fact_between_neighbors;
+			den_mat_t cov_mat_obs_neighbors_j, cov_mat_between_neighbors_j;
+			den_mat_t sigma_ip_inv_cross_cov_neighbors;
+			std::vector<int> ind_pred(1);
+#pragma omp for schedule(static)
+			for (int i = 0; i < num_re_pred_cli; ++i) {
+				int num_nn = (int)nearest_neighbors_cluster_i[i].size();
+				for (int j = 0; j < num_gp_total; ++j) {
+					if (j == 0) {
+						if (!distances_saved) {
+							ind_i[0] = num_re_cli + i;
+							coords_i = coords_all(ind_i, Eigen::all);
+							coords_nn_i = coords_all(nearest_neighbors_cluster_i[i], Eigen::all);
 						}
-						cov_mat_obs_neighbors -= sigma_ip_inv_cross_cov_neighbors.transpose() * chol_ip_cross_cov_pred(Eigen::all, ind_pred);
-						cov_mat_between_neighbors -= sigma_ip_inv_cross_cov_neighbors.transpose() * sigma_ip_inv_cross_cov_neighbors;
+						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+							cov_mat_obs_neighbors, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);//write on matrices directly for first GP component
+						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+							cov_mat_between_neighbors, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
+						// Residual process of full-scale Vecchia approximation
+						if (gp_approx == "full_scale_vecchia") {
+							ind_pred[0] = i;
+							// Cross-covariance neighbors and inducing points
+							sigma_ip_inv_cross_cov_neighbors.resize(chol_ip_cross_cov_obs.rows(), num_nn);
+							for (int inn = 0; inn < num_nn; ++inn) {
+								if (nearest_neighbors_cluster_i[i][inn] < num_re_cli) {//nearest neighbor belongs to observed data
+									sigma_ip_inv_cross_cov_neighbors.col(inn) = chol_ip_cross_cov_obs.col(nearest_neighbors_cluster_i[i][inn]);
+								}
+								else {
+									sigma_ip_inv_cross_cov_neighbors.col(inn) = chol_ip_cross_cov_pred.col(nearest_neighbors_cluster_i[i][inn] - num_re_cli);
+								}
+							}
+							product.noalias() = sigma_ip_inv_cross_cov_neighbors.transpose() * chol_ip_cross_cov_pred(Eigen::all, ind_pred);
+							cov_mat_obs_neighbors -= product;
+							product.noalias() = sigma_ip_inv_cross_cov_neighbors.transpose() * sigma_ip_inv_cross_cov_neighbors;
+							cov_mat_between_neighbors -= product;
+						}
+					}//end if j == 0
+					else {//random coefficient GPs
+						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+							cov_mat_obs_neighbors_j, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);
+						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+							cov_mat_between_neighbors_j, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
+						//multiply by coefficient matrix
+						cov_mat_obs_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();
+						cov_mat_between_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
+						cov_mat_obs_neighbors += cov_mat_obs_neighbors_j;
+						cov_mat_between_neighbors += cov_mat_between_neighbors_j;
 					}
-				}//end if j == 0
-				else {//random coefficient GPs
-					den_mat_t cov_mat_obs_neighbors_j;
-					den_mat_t cov_mat_between_neighbors_j;
-					re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-						cov_mat_obs_neighbors_j, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);
-					re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-						cov_mat_between_neighbors_j, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
-					//multiply by coefficient matrix
-					cov_mat_obs_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();
-					cov_mat_between_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
-					cov_mat_obs_neighbors += cov_mat_obs_neighbors_j;
-					cov_mat_between_neighbors += cov_mat_between_neighbors_j;
-				}
-			}//end loop over components j
-			//Calculate matrices A and D as well as their derivatives
-			//1. add first summand of matrix D (ZCZ^T_{ii})
-			for (int j = 0; j < num_gp_total; ++j) {
-				double d_comp_j;
-				if (var_on_diag) {
-					d_comp_j = re_comps_vecchia[j]->GetMarginalVariance();
-				}
-				else {
-					vec_t coords_i_vec = coords_all.row(num_re_cli + i);
-					d_comp_j = re_comps_vecchia[j]->CalculateCovarianceOneEntry(coords_i_vec, coords_i_vec);
-				}				
-				if (j > 0) {//random coefficient
-					d_comp_j *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
-				}
-				Dp[i] += d_comp_j;
-			}
-			if (gp_approx == "full_scale_vecchia") {
-				Dp[i] -= chol_ip_cross_cov_pred.col(i).array().square().sum();
-			}
-			//2. remaining terms
-			if (gauss_likelihood) {
-				for (int ii = 0; ii < num_nn; ++ii) {
-					if (weights != nullptr && nearest_neighbors_cluster_i[i][ii] < num_re_cli) {
-						cov_mat_between_neighbors(ii, ii) += 1. / weights[nearest_neighbors_cluster_i[i][ii]];
+				}//end loop over components j
+				//Calculate matrices A and D as well as their derivatives
+				//1. add first summand of matrix D (ZCZ^T_{ii})
+				for (int j = 0; j < num_gp_total; ++j) {
+					double d_comp_j;
+					if (var_on_diag) {
+						d_comp_j = re_comps_vecchia[j]->GetMarginalVariance();
 					}
 					else {
-						cov_mat_between_neighbors(ii, ii) += 1.;//add nugget effect
+						coords_i_vec = coords_all.row(num_re_cli + i);
+						d_comp_j = re_comps_vecchia[j]->CalculateCovarianceOneEntry(coords_i_vec, coords_i_vec);
 					}
+					if (j > 0) {//random coefficient
+						d_comp_j *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
+					}
+					Dp[i] += d_comp_j;
 				}
-				//Note: we add the nugget effect variance irrespective of 'predict_response' since (i) this is numerically more stable and 
-				//	(ii) otherwise we would have to add it only for the neighbors in the observed training data if predict_response == false
-				//	If predict_response == false, the nugget variance is simply subtracted from the predictive covariance matrix later again.
-			}
-			else {
-				cov_mat_between_neighbors.diagonal().array() *= JITTER_MULT_VECCHIA;//Avoid numerical problems when there is no nugget effect
-			}
-			den_mat_t A_i(1, num_nn);//dim = 1 x nn
-			A_i = (cov_mat_between_neighbors.llt().solve(cov_mat_obs_neighbors)).transpose();
-			for (int inn = 0; inn < num_nn; ++inn) {
-				if (nearest_neighbors_cluster_i[i][inn] < num_re_cli) {//nearest neighbor belongs to observed data
-					Bpo.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+				if (gp_approx == "full_scale_vecchia") {
+					Dp[i] -= chol_ip_cross_cov_pred.col(i).array().square().sum();
+				}
+				//2. remaining terms
+				if (gauss_likelihood) {
+					for (int ii = 0; ii < num_nn; ++ii) {
+						if (weights != nullptr && nearest_neighbors_cluster_i[i][ii] < num_re_cli) {
+							cov_mat_between_neighbors(ii, ii) += 1. / weights[nearest_neighbors_cluster_i[i][ii]];
+						}
+						else {
+							cov_mat_between_neighbors(ii, ii) += 1.;//add nugget effect
+						}
+					}
+					//Note: we add the nugget effect variance irrespective of 'predict_response' since (i) this is numerically more stable and
+					//	(ii) otherwise we would have to add it only for the neighbors in the observed training data if predict_response == false
+					//	If predict_response == false, the nugget variance is simply subtracted from the predictive covariance matrix later again.
 				}
 				else {
-					Bp.coeffRef(i, nearest_neighbors_cluster_i[i][inn] - num_re_cli) -= A_i(0, inn);
+					cov_mat_between_neighbors.diagonal().array() *= JITTER_MULT_VECCHIA;//Avoid numerical problems when there is no nugget effect
 				}
-			}
-			Dp[i] -= (A_i * cov_mat_obs_neighbors)(0, 0);
-		}//end loop over data i
+				chol_fact_between_neighbors.compute(cov_mat_between_neighbors);
+				solution = chol_fact_between_neighbors.solve(cov_mat_obs_neighbors);
+				A_i = solution.transpose();
+				for (int inn = 0; inn < num_nn; ++inn) {
+					if (nearest_neighbors_cluster_i[i][inn] < num_re_cli) {//nearest neighbor belongs to observed data
+						Bpo.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+					}
+					else {
+						Bp.coeffRef(i, nearest_neighbors_cluster_i[i][inn] - num_re_cli) -= A_i(0, inn);
+					}
+				}
+				product.noalias() = A_i * cov_mat_obs_neighbors;
+				Dp[i] -= product(0, 0);
+			}//end loop over data i
+		}
 		// row-major
 		sp_mat_rm_t Bpo_rm = sp_mat_rm_t(Bpo);
 		sp_mat_rm_t Bp_rm = sp_mat_rm_t(Bp);
@@ -2384,102 +2411,112 @@ namespace GPBoost {
 		if (!var_on_diag) {
 			CHECK(!distances_saved);
 		}
-#pragma omp parallel for schedule(static)
-		for (int i = 0; i < num_data_tot; ++i) {
-			int num_nn = (int)nearest_neighbors_cluster_i[i].size();
-			//define covariance and gradient matrices
+#pragma omp parallel
+		{
+			// workspaces of a thread, which keep their memory from one point to the next, except for the covariance matrices,
+			//	which 'CalculateCovMat()' allocates anew
 			den_mat_t cov_mat_obs_neighbors, cov_mat_between_neighbors;
 			den_mat_t cov_grad_dummy; //not used, just as mock argument for functions below
-			den_mat_t coords_i, coords_nn_i;
-			if (i > 0) {
-				for (int j = 0; j < num_gp_total; ++j) {
-					std::vector<int> calc_grad_index_dummy;
-					if (j == 0) {
-						if (!distances_saved) {
-							std::vector<int> ind{ i };
-							coords_i = coords_all(ind, Eigen::all);
-							coords_nn_i = coords_all(nearest_neighbors_cluster_i[i], Eigen::all);
+			const std::vector<int> calc_grad_index_dummy;
+			den_mat_t coords_i, coords_nn_i, A_i, solution, product;
+			vec_t coords_i_vec;
+			std::vector<int> ind_i(1);
+			Eigen::LLT<den_mat_t> chol_fact_between_neighbors;
+			den_mat_t cov_mat_obs_neighbors_j, cov_mat_between_neighbors_j;
+#pragma omp for schedule(static)
+			for (int i = 0; i < num_data_tot; ++i) {
+				int num_nn = (int)nearest_neighbors_cluster_i[i].size();
+				//define covariance and gradient matrices
+				if (i > 0) {
+					for (int j = 0; j < num_gp_total; ++j) {
+						if (j == 0) {
+							if (!distances_saved) {
+								ind_i[0] = i;
+								coords_i = coords_all(ind_i, Eigen::all);
+								coords_nn_i = coords_all(nearest_neighbors_cluster_i[i], Eigen::all);
+							}
+							re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+								cov_mat_obs_neighbors, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);//write on matrices directly for first GP component
+							re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+								cov_mat_between_neighbors, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
 						}
-						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-							cov_mat_obs_neighbors, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);//write on matrices directly for first GP component
-						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-							cov_mat_between_neighbors, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
-					}
-					else {//random coefficient GPs
-						den_mat_t cov_mat_obs_neighbors_j;
-						den_mat_t cov_mat_between_neighbors_j;
-						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-							cov_mat_obs_neighbors_j, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);
-						re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-							cov_mat_between_neighbors_j, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
-						//multiply by coefficient matrix
-						cov_mat_obs_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();
-						cov_mat_between_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
-						cov_mat_obs_neighbors += cov_mat_obs_neighbors_j;
-						cov_mat_between_neighbors += cov_mat_between_neighbors_j;
-					}
-				}//end loop over components j
-			}
-			//Calculate matrices A and D as well as their derivatives
-			//1. add first summand of matrix D (ZCZ^T_{ii})
-			for (int j = 0; j < num_gp_total; ++j) {
-				double d_comp_j;
-				if (var_on_diag) {
-					d_comp_j = re_comps_vecchia[j]->GetMarginalVariance();
+						else {//random coefficient GPs
+							re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+								cov_mat_obs_neighbors_j, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);
+							re_comps_vecchia[j]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+								cov_mat_between_neighbors_j, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
+							//multiply by coefficient matrix
+							cov_mat_obs_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 0, num_nn, 1)).array();
+							cov_mat_between_neighbors_j.array() *= (z_outer_z_obs_neighbors_cluster_i[i][j - 1].block(1, 1, num_nn, num_nn)).array();
+							cov_mat_obs_neighbors += cov_mat_obs_neighbors_j;
+							cov_mat_between_neighbors += cov_mat_between_neighbors_j;
+						}
+					}//end loop over components j
 				}
-				else {
-					vec_t coords_i_vec = coords_all.row(i);
-					d_comp_j = re_comps_vecchia[j]->CalculateCovarianceOneEntry(coords_i_vec, coords_i_vec);
-				}
-				if (j > 0) {//random coefficient
-					d_comp_j *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
-				}
-				if (i < num_data_pred_cli) {
-					Dp_inv[i] += d_comp_j;
-				}
-				else {
-					Do_inv[i - num_data_pred_cli] += d_comp_j;
-				}
-			}
-			//2. remaining terms
-			if (i > 0) {
-				for (int ii = 0; ii < num_nn; ++ii) {
-					if (weights != nullptr && nearest_neighbors_cluster_i[i][ii] >= num_data_pred_cli) {
-						cov_mat_between_neighbors(ii, ii) += 1. / weights[nearest_neighbors_cluster_i[i][ii] - num_data_pred_cli];
+				//Calculate matrices A and D as well as their derivatives
+				//1. add first summand of matrix D (ZCZ^T_{ii})
+				for (int j = 0; j < num_gp_total; ++j) {
+					double d_comp_j;
+					if (var_on_diag) {
+						d_comp_j = re_comps_vecchia[j]->GetMarginalVariance();
 					}
 					else {
-						cov_mat_between_neighbors(ii, ii) += 1.;//add nugget effect
+						coords_i_vec = coords_all.row(i);
+						d_comp_j = re_comps_vecchia[j]->CalculateCovarianceOneEntry(coords_i_vec, coords_i_vec);
 					}
-				}
-				den_mat_t A_i(1, num_nn);//dim = 1 x nn
-				A_i = (cov_mat_between_neighbors.llt().solve(cov_mat_obs_neighbors)).transpose();
-				for (int inn = 0; inn < num_nn; ++inn) {
+					if (j > 0) {//random coefficient
+						d_comp_j *= z_outer_z_obs_neighbors_cluster_i[i][j - 1](0, 0);
+					}
 					if (i < num_data_pred_cli) {
-						Bp.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+						Dp_inv[i] += d_comp_j;
 					}
 					else {
-						if (nearest_neighbors_cluster_i[i][inn] < num_data_pred_cli) {//nearest neighbor belongs to predicted data
-							Bop.coeffRef(i - num_data_pred_cli, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+						Do_inv[i - num_data_pred_cli] += d_comp_j;
+					}
+				}
+				//2. remaining terms
+				if (i > 0) {
+					for (int ii = 0; ii < num_nn; ++ii) {
+						if (weights != nullptr && nearest_neighbors_cluster_i[i][ii] >= num_data_pred_cli) {
+							cov_mat_between_neighbors(ii, ii) += 1. / weights[nearest_neighbors_cluster_i[i][ii] - num_data_pred_cli];
 						}
 						else {
-							Bo.coeffRef(i - num_data_pred_cli, nearest_neighbors_cluster_i[i][inn] - num_data_pred_cli) -= A_i(0, inn);
+							cov_mat_between_neighbors(ii, ii) += 1.;//add nugget effect
 						}
+					}
+					chol_fact_between_neighbors.compute(cov_mat_between_neighbors);
+					solution = chol_fact_between_neighbors.solve(cov_mat_obs_neighbors);
+					A_i = solution.transpose();
+					for (int inn = 0; inn < num_nn; ++inn) {
+						if (i < num_data_pred_cli) {
+							Bp.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+						}
+						else {
+							if (nearest_neighbors_cluster_i[i][inn] < num_data_pred_cli) {//nearest neighbor belongs to predicted data
+								Bop.coeffRef(i - num_data_pred_cli, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+							}
+							else {
+								Bo.coeffRef(i - num_data_pred_cli, nearest_neighbors_cluster_i[i][inn] - num_data_pred_cli) -= A_i(0, inn);
+							}
+						}
+					}
+					if (i < num_data_pred_cli) {
+						product.noalias() = A_i * cov_mat_obs_neighbors;
+						Dp_inv[i] -= product(0, 0);
+					}
+					else {
+						product.noalias() = A_i * cov_mat_obs_neighbors;
+						Do_inv[i - num_data_pred_cli] -= product(0, 0);
 					}
 				}
 				if (i < num_data_pred_cli) {
-					Dp_inv[i] -= (A_i * cov_mat_obs_neighbors)(0, 0);
+					Dp_inv[i] = 1 / Dp_inv[i];
 				}
 				else {
-					Do_inv[i - num_data_pred_cli] -= (A_i * cov_mat_obs_neighbors)(0, 0);
+					Do_inv[i - num_data_pred_cli] = 1 / Do_inv[i - num_data_pred_cli];
 				}
-			}
-			if (i < num_data_pred_cli) {
-				Dp_inv[i] = 1 / Dp_inv[i];
-			}
-			else {
-				Do_inv[i - num_data_pred_cli] = 1 / Do_inv[i - num_data_pred_cli];
-			}
-		}//end loop over data i
+			}//end loop over data i
+		}
 		sp_mat_t cond_prec = Bp.transpose() * Dp_inv.asDiagonal() * Bp + Bop.transpose() * Do_inv.asDiagonal() * Bop;
 		chol_cholmod_sp_mat_t CholFact;
 		CholFact.compute(cond_prec);
@@ -2632,45 +2669,55 @@ namespace GPBoost {
 		if (!var_on_diag) {
 			CHECK(!distances_saved);
 		}
-#pragma omp parallel for schedule(static)
-		for (int i = 0; i < num_coord_unique; ++i) {
-			int num_nn = (int)nearest_neighbors_cluster_i[i].size();
-			//define covariance and gradient matrices
+#pragma omp parallel
+		{
+			// workspaces of a thread, which keep their memory from one point to the next, except for the covariance matrices,
+			//	which 'CalculateCovMat()' allocates anew
 			den_mat_t cov_mat_obs_neighbors, cov_mat_between_neighbors;
 			den_mat_t cov_grad_dummy; //not used, just as mock argument for functions below
-			den_mat_t coords_i, coords_nn_i;
-			std::vector<int> calc_grad_index_dummy;
-			if (i > 0) {
-				if (!distances_saved) {
-					std::vector<int> ind{ i };
-					coords_i = coords_all_unique(ind, Eigen::all);
-					coords_nn_i = coords_all_unique(nearest_neighbors_cluster_i[i], Eigen::all);
+			const std::vector<int> calc_grad_index_dummy;
+			den_mat_t coords_i, coords_nn_i, A_i, solution, product;
+			vec_t coords_i_vec;
+			std::vector<int> ind_i(1);
+			Eigen::LLT<den_mat_t> chol_fact_between_neighbors;
+#pragma omp for schedule(static)
+			for (int i = 0; i < num_coord_unique; ++i) {
+				int num_nn = (int)nearest_neighbors_cluster_i[i].size();
+				//define covariance and gradient matrices
+				if (i > 0) {
+					if (!distances_saved) {
+						ind_i[0] = i;
+						coords_i = coords_all_unique(ind_i, Eigen::all);
+						coords_nn_i = coords_all_unique(nearest_neighbors_cluster_i[i], Eigen::all);
+					}
+					re_comps_vecchia[0]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
+						cov_mat_obs_neighbors, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);//write on matrices directly for first GP component
+					re_comps_vecchia[0]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
+						cov_mat_between_neighbors, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
 				}
-				re_comps_vecchia[0]->CalcSigmaAndSigmaGradVecchia(dist_obs_neighbors_cluster_i[i], coords_i, coords_nn_i,
-					cov_mat_obs_neighbors, &cov_grad_dummy, false, true, 1., false, calc_grad_index_dummy);//write on matrices directly for first GP component
-				re_comps_vecchia[0]->CalcSigmaAndSigmaGradVecchia(dist_between_neighbors_cluster_i[i], coords_nn_i, coords_nn_i,
-					cov_mat_between_neighbors, &cov_grad_dummy, false, true, 1., true, calc_grad_index_dummy);
-			}
-			//Calculate matrices A and D as well as their derivatives
-			//1. add first summand of matrix D (ZCZ^T_{ii})
-			if (var_on_diag) {
-				D[i] = re_comps_vecchia[0]->GetMarginalVariance();
-			}
-			else {
-				vec_t coords_i_vec = coords_all_unique.row(i);
-				D[i] = re_comps_vecchia[0]->CalculateCovarianceOneEntry(coords_i_vec, coords_i_vec);
-			}
-			//2. remaining terms
-			if (i > 0) {
-				den_mat_t A_i(1, num_nn);//dim = 1 x nn
-				cov_mat_between_neighbors.diagonal().array() *= JITTER_MULT_VECCHIA;//Avoid numerical problems when there is no nugget effect
-				A_i = (cov_mat_between_neighbors.llt().solve(cov_mat_obs_neighbors)).transpose();
-				for (int inn = 0; inn < num_nn; ++inn) {
-					B.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+				//Calculate matrices A and D as well as their derivatives
+				//1. add first summand of matrix D (ZCZ^T_{ii})
+				if (var_on_diag) {
+					D[i] = re_comps_vecchia[0]->GetMarginalVariance();
 				}
-				D[i] -= (A_i * cov_mat_obs_neighbors)(0, 0);
-			}
-		}//end loop over data i
+				else {
+					coords_i_vec = coords_all_unique.row(i);
+					D[i] = re_comps_vecchia[0]->CalculateCovarianceOneEntry(coords_i_vec, coords_i_vec);
+				}
+				//2. remaining terms
+				if (i > 0) {
+					cov_mat_between_neighbors.diagonal().array() *= JITTER_MULT_VECCHIA;//Avoid numerical problems when there is no nugget effect
+					chol_fact_between_neighbors.compute(cov_mat_between_neighbors);
+					solution = chol_fact_between_neighbors.solve(cov_mat_obs_neighbors);
+					A_i = solution.transpose();
+					for (int inn = 0; inn < num_nn; ++inn) {
+						B.coeffRef(i, nearest_neighbors_cluster_i[i][inn]) -= A_i(0, inn);
+					}
+					product.noalias() = A_i * cov_mat_obs_neighbors;
+					D[i] -= product(0, 0);
+				}
+			}//end loop over data i
+		}
 		vec_t D_inv = D.cwiseInverse();
 		//Calculate inverse of covariance matrix for observed data using the Woodbury identity
 		sp_mat_t Z_o_T_R_inv = Z_o.transpose() * R_inv_obs;
