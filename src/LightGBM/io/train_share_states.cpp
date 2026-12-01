@@ -69,7 +69,8 @@ void MultiValBinWrapper::HistMerge(std::vector<hist_t,
   if (is_use_subcol_) {
     dst = hist_buf->data() + hist_buf->size() - 2 * static_cast<size_t>(num_bin_aligned_);
   }
-  #pragma omp parallel for schedule(static, 1) num_threads(num_threads_)
+  #pragma omp parallel for schedule(static, 1) num_threads(num_threads_) \
+    if (OMPIsWorthParallelizing(static_cast<int64_t>(num_bin_) * n_data_block_))
   for (int t = 0; t < n_bin_block; ++t) {
     const int start = t * bin_block_size;
     const int end = std::min(start + bin_block_size, num_bin_);

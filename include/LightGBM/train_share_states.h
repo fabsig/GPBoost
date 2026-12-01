@@ -61,7 +61,8 @@ class MultiValBinWrapper {
                                         &n_data_block_, &data_block_size_);
       ResizeHistBuf(hist_buf, cur_multi_val_bin, origin_hist_data);
       OMP_INIT_EX();
-      #pragma omp parallel for schedule(static) num_threads(num_threads_)
+      #pragma omp parallel for schedule(static) num_threads(num_threads_) \
+        if (OMPIsWorthParallelizing(static_cast<int64_t>(num_data * cur_multi_val_bin->num_element_per_row())))
       for (int block_id = 0; block_id < n_data_block_; ++block_id) {
         OMP_LOOP_EX_BEGIN();
         data_size_t start = block_id * data_block_size_;

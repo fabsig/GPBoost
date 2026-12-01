@@ -1191,7 +1191,7 @@ void Dataset::ConstructHistogramsInner(
   if (num_used_dense_group > 0) {
     if (USE_INDICES) {
       if (USE_HESSIAN) {
-#pragma omp parallel for schedule(static, 512) if (num_data >= 1024)
+#pragma omp parallel for schedule(static, 512) if (num_data >= 1024 && OMPIsWorthParallelizing(num_data))
         for (data_size_t i = 0; i < num_data; ++i) {
           ordered_gradients[i] = gradients[data_indices[i]];
           ordered_hessians[i] = hessians[data_indices[i]];
@@ -1199,7 +1199,7 @@ void Dataset::ConstructHistogramsInner(
         ptr_ordered_grad = ordered_gradients;
         ptr_ordered_hess = ordered_hessians;
       } else {
-#pragma omp parallel for schedule(static, 512) if (num_data >= 1024)
+#pragma omp parallel for schedule(static, 512) if (num_data >= 1024 && OMPIsWorthParallelizing(num_data))
         for (data_size_t i = 0; i < num_data; ++i) {
           ordered_gradients[i] = gradients[data_indices[i]];
         }
@@ -1207,7 +1207,8 @@ void Dataset::ConstructHistogramsInner(
       }
     }
     OMP_INIT_EX();
-#pragma omp parallel for schedule(static) num_threads(share_state->num_threads)
+#pragma omp parallel for schedule(static) num_threads(share_state->num_threads) \
+  if (OMPIsWorthParallelizing(static_cast<int64_t>(num_data) * num_used_dense_group))
     for (int gi = 0; gi < num_used_dense_group; ++gi) {
       OMP_LOOP_EX_BEGIN();
       int group = used_dense_group[gi];

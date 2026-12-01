@@ -4,6 +4,9 @@
  */
 #ifndef LIGHTGBM_OPENMP_WRAPPER_H_
 #define LIGHTGBM_OPENMP_WRAPPER_H_
+
+#include <cstdint>
+
 #ifdef _OPENMP
 
 #include <LightGBM/utils/log.h>
@@ -100,6 +103,21 @@ class ThreadExceptionHelper {
 
 #endif
 
-
+/*!
+ * \brief Whether a parallel region of the tree learner is worth opening for a given amount of work, e.g., the number
+ *        of data points times the number of features. With the OpenMP runtime of MinGW (libgomp on winpthreads), a
+ *        parallel region with six threads costs about 40 microseconds, compared to about one with MSVC and with GCC on
+ *        Linux, and no environment variable of OpenMP changes this. With MinGW, a region with less work than 16,384
+ *        such units, i.e., a few tens of microseconds, therefore runs in a single thread. Other compilers always open
+ *        the region
+ */
+inline bool OMPIsWorthParallelizing(int64_t work) {
+#if defined(__MINGW32__)
+  return work >= 16384;
+#else
+  (void)work;
+  return true;
+#endif
+}
 
 #endif /* LIGHTGBM_OPENMP_WRAPPER_H_ */
