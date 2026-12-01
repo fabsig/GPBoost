@@ -298,6 +298,16 @@ test_that("the tree-boosting uses the default number of threads of the session",
   dataset <- gpb.Dataset(X, label = y, params = list(num_threads = 1L, verbose = -1L))
   capture.output(dataset$construct(), file = "NUL")
   expect_equal(gpb.get.num.threads(), 1L)
+  # A booster keeps the number of threads with which it has been created, since the tree learner allocates
+  # buffers per thread (e.g., for linear trees) that a larger default of the session would exceed
+  gpb.set.default.num.threads(1L)
+  params_linear <- list(objective = "regression", linear_tree = TRUE, verbose = -1L)
+  dataset_linear <- gpb.Dataset(X, label = y, params = params_linear)
+  capture.output(bst <- gpboost:::Booster$new(params = params_linear, train_set = dataset_linear),
+                 file = "NUL")
+  gpb.set.default.num.threads(2L)
+  capture.output(bst$update(), file = "NUL")
+  expect_equal(gpb.get.num.threads(), 1L)
 
 })
 

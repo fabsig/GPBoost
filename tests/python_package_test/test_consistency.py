@@ -12,7 +12,9 @@ class FileLoader:
         directory = os.path.join(os.path.dirname(os.path.realpath(__file__)), directory)
         self.directory = directory
         self.prefix = prefix
-        self.params = {'gpu_use_dp': True}
+        # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every
+        # training, and the two can give different trees
+        self.params = {'gpu_use_dp': True, 'force_col_wise': True}
         with open(os.path.join(directory, config_file), 'r') as f:
             for line in f.readlines():
                 line = line.strip()
@@ -119,9 +121,7 @@ def test_lambdarank():
     X_test, _, X_test_fn = fd.load_dataset('.test', is_sparse=True)
     group_train = fd.load_field('.train.query')
     gpb_train = gpb.Dataset(X_train, y_train, group=group_train)
-    params = dict(fd.params)
-    params['force_col_wise'] = True
-    gbm = gpb.GPBoostRanker(**params)
+    gbm = gpb.GPBoostRanker(**fd.params)
     gbm.fit(X_train, y_train, group=group_train)
     sk_pred = gbm.predict(X_test)
     fd.train_predict_check(gpb_train, X_test, X_test_fn, sk_pred)

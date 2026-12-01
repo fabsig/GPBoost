@@ -495,21 +495,24 @@ def test_pandas_categorical():
     X[cat_cols_actual] = X[cat_cols_actual].astype('category')
     X_test[cat_cols_actual] = X_test[cat_cols_actual].astype('category')
     cat_values = [X[col].cat.categories.tolist() for col in cat_cols_to_store]
-    gbm0 = gpb.sklearn.GPBoostClassifier(n_estimators=10).fit(X, y)
+    # The histogram algorithm is otherwise chosen by timing, separately for every training, and the two
+    # algorithms can give different trees
+    params = {'n_estimators': 10, 'force_col_wise': True}
+    gbm0 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y)
     pred0 = gbm0.predict(X_test, raw_score=True)
     pred_prob = gbm0.predict_proba(X_test)[:, 1]
-    gbm1 = gpb.sklearn.GPBoostClassifier(n_estimators=10).fit(X, pd.Series(y), categorical_feature=[0])
+    gbm1 = gpb.sklearn.GPBoostClassifier(**params).fit(X, pd.Series(y), categorical_feature=[0])
     pred1 = gbm1.predict(X_test, raw_score=True)
-    gbm2 = gpb.sklearn.GPBoostClassifier(n_estimators=10).fit(X, y, categorical_feature=['A'])
+    gbm2 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y, categorical_feature=['A'])
     pred2 = gbm2.predict(X_test, raw_score=True)
-    gbm3 = gpb.sklearn.GPBoostClassifier(n_estimators=10).fit(X, y, categorical_feature=['A', 'B', 'C', 'D'])
+    gbm3 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y, categorical_feature=['A', 'B', 'C', 'D'])
     pred3 = gbm3.predict(X_test, raw_score=True)
     gbm3.booster_.save_model('categorical.model')
     gbm4 = gpb.Booster(model_file='categorical.model')
     pred4 = gbm4.predict(X_test)
-    gbm5 = gpb.sklearn.GPBoostClassifier(n_estimators=10).fit(X, y, categorical_feature=['A', 'B', 'C', 'D', 'E'])
+    gbm5 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y, categorical_feature=['A', 'B', 'C', 'D', 'E'])
     pred5 = gbm5.predict(X_test, raw_score=True)
-    gbm6 = gpb.sklearn.GPBoostClassifier(n_estimators=10).fit(X, y, categorical_feature=[])
+    gbm6 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y, categorical_feature=[])
     pred6 = gbm6.predict(X_test, raw_score=True)
     with pytest.raises(AssertionError):
         np.testing.assert_allclose(pred0, pred1)

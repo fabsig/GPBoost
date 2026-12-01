@@ -166,19 +166,25 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 		}
 
 		/*!
-		* \brief Sets the number of threads of the boosting. In the GPBoost algorithm, a number of threads that is
-		*		specified only for the boosting or only for the GPModel is used for both of them, since alternating
-		*		numbers of threads are very slow with some OpenMP runtimes (e.g., libgomp)
+		* \brief Determines the number of threads of the boosting and sets it. In the GPBoost algorithm, a number of
+		*		threads that is specified only for the boosting or only for the GPModel is used for both of them, since
+		*		alternating numbers of threads are very slow with some OpenMP runtimes (e.g., libgomp). The number is
+		*		determined only when the booster is created and when 'num_threads' is reset: the tree learner allocates
+		*		buffers per thread (e.g., for linear trees), so a later change of the default of the session must not
+		*		change it
 		*/
 		void SetNumThreads() {
-			int num_threads = config_.num_threads;
+			num_threads_ = config_.num_threads;
 			if (re_model_ != nullptr) {
-				re_model_->SetNumThreadsBoosting(num_threads);
-				if (num_threads <= 0) {
-					num_threads = re_model_->GetNumParallelThreads();
+				re_model_->SetNumThreadsBoosting(config_.num_threads);
+				if (num_threads_ <= 0) {
+					num_threads_ = re_model_->GetNumParallelThreads();
 				}
 			}
-			GPBoost::SetNumParallelThreadsBoosting(num_threads);
+			if (num_threads_ <= 0) {
+				num_threads_ = GPBoost::DefaultNumParallelThreads();
+			}
+			GPBoost::SetNumParallelThreads(num_threads_);
 		}
 
 		// Some checks for GPBoost algorithm:
@@ -418,7 +424,9 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 			config_.Set(param);
 
-			SetNumThreads();
+			if (param.count("num_threads") > 0) {
+				SetNumThreads();
+			}
 
 			if (param.count("objective")) {
 				// create objective function
@@ -456,7 +464,7 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 		bool TrainOneIter() {
 			UNIQUE_LOCK(mutex_)
 				// A data set that has been constructed since the last iteration has set its own number of threads
-				SetNumThreads();
+				GPBoost::SetNumParallelThreadsBoosting(num_threads_);
 			return boosting_->TrainOneIter(nullptr, nullptr);
 		}
 
@@ -473,7 +481,7 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 		bool TrainOneIter(const score_t* gradients, const score_t* hessians) {
 			UNIQUE_LOCK(mutex_)
-				SetNumThreads();
+				GPBoost::SetNumParallelThreadsBoosting(num_threads_);
 			return boosting_->TrainOneIter(gradients, hessians);
 		}
 
@@ -961,6 +969,8 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 		std::unique_ptr<ObjectiveFunction> objective_fun_;
 		/*! \brief GPModel of the GPBoost algorithm, or nullptr if there is none */
 		REModel* re_model_ = nullptr;
+		/*! \brief Number of threads of the boosting, see 'SetNumThreads()' */
+		int num_threads_ = 0;
 		/*! \brief mutex for threading safe call */
 		mutable yamc::alternate::shared_mutex mutex_;
 	};
