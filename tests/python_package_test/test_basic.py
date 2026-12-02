@@ -183,8 +183,11 @@ def test_add_features_same_booster_behaviour(tmp_path):
         y = np.random.random(100)
         d1.set_label(y)
         d.set_label(y)
-        b1 = gpb.Booster(train_set=d1)
-        b = gpb.Booster(train_set=d)
+        # The histogram algorithm is otherwise chosen by timing, separately for every training, and the two
+        # algorithms can give different trees
+        params = {'force_col_wise': True}
+        b1 = gpb.Booster(params=params, train_set=d1)
+        b = gpb.Booster(params=params, train_set=d)
         for k in range(10):
             b.update()
             b1.update()
