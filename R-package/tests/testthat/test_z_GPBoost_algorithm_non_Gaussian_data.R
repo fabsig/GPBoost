@@ -467,7 +467,13 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
         record_results <- gpb.get.eval.result(bst, "test", "binary_error")
         expect_lt(abs(min(record_results)-0.241), tolerance_loc_1)
         if(inv_method=="iterative") expect_iter <- 18 else expect_iter <- 16
-        expect_equal(which.min(record_results), expect_iter)
+        # The validation error changes in steps, so its minimum is reached a few iterations later on another
+        #   platform (18 instead of 16 on macOS)
+        if (USE_STRICT_TOLERANCES) {
+          expect_equal(which.min(record_results), expect_iter)
+        } else {
+          expect_lte(abs(which.min(record_results) - expect_iter), 2)
+        }
         # Compare to when ignoring random effects part
         bst <- gpb.train(data = dtrain, nrounds=100, valids=valids,
                          learning_rate=0.1, objective = "binary", verbose = 0,
