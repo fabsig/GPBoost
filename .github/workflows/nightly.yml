@@ -83,6 +83,20 @@ jobs:
         run: |
           pytest -q tests/python_package_test
 
+      # the native stack traces of a crash, which macOS writes to a report a few seconds after the crash
+      - name: Wait for the crash reports (macOS)
+        if: failure() && runner.os == 'macOS'
+        run: sleep 30
+
+      - name: Upload the crash reports (macOS)
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-crash-reports-python
+          path: ~/Library/Logs/DiagnosticReports
+          if-no-files-found: ignore
+          retention-days: 7
+
   r-tests-slow:
     name: R tests including the slow extras, without OpenBLAS
     if: github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost'
@@ -270,4 +284,18 @@ jobs:
         with:
           name: gpboost-Rcheck-macos
           path: check/gpboost.Rcheck
+          retention-days: 7
+
+      # the native stack traces of a crash, which macOS writes to a report a few seconds after the crash
+      - name: Wait for the crash reports (macOS)
+        if: failure() && runner.os == 'macOS'
+        run: sleep 30
+
+      - name: Upload the crash reports (macOS)
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-crash-reports-r
+          path: ~/Library/Logs/DiagnosticReports
+          if-no-files-found: ignore
           retention-days: 7

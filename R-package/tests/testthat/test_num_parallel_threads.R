@@ -47,11 +47,25 @@ test_that("the default number of threads is the number of physical performance c
 
 })
 
+# True if the library has been built with OpenMP. Without OpenMP, 'omp_set_num_threads()' is a stub
+# that does nothing and 'omp_get_max_threads()' always reports one thread, so a number of threads that
+# is set and read back again distinguishes the two builds. Note that this reads and writes the number
+# of threads of the process, which is restored before returning
+.gpb_has_openmp <- function() {
+  num_threads_before <- gpb.get.num.threads()
+  on.exit(gpb.set.num.threads(num_threads_before), add = TRUE)
+  gpb.set.num.threads(2L)
+  return(gpb.get.num.threads() == 2L)
+}
+
 # Avoid that long tests get executed on CRAN
 if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   test_that("'num_parallel_threads' of a model does not change the number of threads of other models ", {
 
+    if (!.gpb_has_openmp()) {
+      skip("the number of threads can only be changed with OpenMP")
+    }
     num_threads_before <- gpb.get.num.threads()
     expect_gte(num_threads_before, 1L)
     # This test changes the number of threads of the entire process, which has to be restored for the test
@@ -229,17 +243,6 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     return(NA_integer_)
   }
   suppressWarnings(as.integer(utils::tail(output, 1L)))
-}
-
-# True if the library has been built with OpenMP. Without OpenMP, 'omp_set_num_threads()' is a stub
-# that does nothing and 'omp_get_max_threads()' always reports one thread, so a number of threads that
-# is set and read back again distinguishes the two builds. Note that this reads and writes the number
-# of threads of the process, which is restored before returning
-.gpb_has_openmp <- function() {
-  num_threads_before <- gpb.get.num.threads()
-  on.exit(gpb.set.num.threads(num_threads_before), add = TRUE)
-  gpb.set.num.threads(2L)
-  return(gpb.get.num.threads() == 2L)
 }
 
 # A test that expects a message not to appear cannot tell a process that has not written the message
