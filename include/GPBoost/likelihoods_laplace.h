@@ -1393,18 +1393,9 @@ namespace GPBoost {
 						SigmaI_plus_W.diagonal().array() += information_ll_.array();
 					}
 					SigmaI_plus_W.makeCompressed();
-					//Calculation of the Cholesky factor is the bottleneck
-					if (!chol_fact_pattern_analyzed_) {
-						GPB_PHASE_TIMER("sparse_chol_analyze");
-						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
-						chol_fact_pattern_analyzed_ = true;
-					}
 					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
-					{
-						GPB_PHASE_TIMER("sparse_chol_factorize");
-						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
-					}
-					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
+					//Calculation of the Cholesky factor is the bottleneck
+					if (!FactorizeSigmaIPlusWVecchia(SigmaI_plus_W)) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + W failed in the mode update. ",
 							approx_marginal_ll, has_NA_or_Inf);
 						break;
@@ -1412,7 +1403,7 @@ namespace GPBoost {
 				}
 				//Log::REInfo("SigmaI_plus_W: number non zeros = %d", (int)SigmaI_plus_W.nonZeros());//only for debugging
 				//Log::REInfo("chol_fact_SigmaI_plus_ZtWZ: Number non zeros = %d", (int)((sp_mat_t)chol_fact_SigmaI_plus_ZtWZ_vecchia_.matrixL()).nonZeros());//only for debugging
-				mode_update = chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(rhs);
+				mode_update = SolveSigmaIPlusWVecchia(SigmaI_plus_W, rhs);
 			} // end Cholesky
 			// Backtracking line search
 			double grad_dot_direction = 0.;//for Armijo check
@@ -1632,29 +1623,25 @@ namespace GPBoost {
 						SigmaI_plus_W.diagonal().array() += information_ll_.array();
 					}
 					SigmaI_plus_W.makeCompressed();
-					if (!chol_fact_pattern_analyzed_) {
-						GPB_PHASE_TIMER("sparse_chol_analyze");
-						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
-						chol_fact_pattern_analyzed_ = true;
-					}
 					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
-					{
-						GPB_PHASE_TIMER("sparse_chol_factorize");
-						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
-					}
-					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
+					if (!FactorizeSigmaIPlusWVecchia(SigmaI_plus_W)) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, " (determinant) Cholesky factorization failed because the matrix is "
 							"not positive definite or contains non-finite values ", approx_marginal_ll, has_NA_or_Inf);
 					}
 				}
 				if (!has_NA_or_Inf) {
-					approx_marginal_ll += -LogDetCholFactor(chol_fact_SigmaI_plus_ZtWZ_vecchia_);
+					approx_marginal_ll += -LogDetCholFactSigmaIPlusWVecchia(SigmaI_plus_W);
 					for (int igp = 0; igp < num_sets_re_; ++igp) {
 						approx_marginal_ll += 0.5 * D_inv[igp].diagonal().array().log().sum();
 					}
 				}
 			}
 		}
+#ifdef USE_CUDSS
+		if (chol_fact_vecchia_on_gpu_only_) {
+			SigmaI_plus_W_vecchia_.swap(SigmaI_plus_W);
+		}
+#endif
 		FinalizeModeFinding(it);
 		//Log::REInfo("FindModePostRandEffCalcMLLVecchia: finished after %d iterations ", it);//for debugging
 		//Log::REInfo("mode_[0:1,(last-1):last] = %g, %g, %g, %g, LogLikelihood = %g", mode_[0], mode_[1], mode_[dim_mode_ - 2], mode_[dim_mode_-1], LogLikelihood(y_data, y_data_int, location_par_ptr));//for debugging
@@ -4298,6 +4285,7 @@ namespace GPBoost {
 			}
 		}
 		CHECK(mode_has_been_calculated_);
+		CholFactSigmaIPlusWVecchiaOnCPU();
 		// Initialize variables
 		vec_t location_par;//location parameter = mode of random effects + fixed effects
 		double* location_par_ptr;
@@ -6288,6 +6276,7 @@ namespace GPBoost {
 			pred_mean = -Bp.triangularView<Eigen::UpLoType::UnitLower>().solve(Bpo_mode);
 		}
 		if (calc_pred_cov || calc_pred_var || sample_posterior) {
+			CholFactSigmaIPlusWVecchiaOnCPU();
 			if (use_variance_correction_for_prediction_) {
 				CHECK(num_sets_re_ == 1);
 				diag_information_variance_correction_for_prediction_ = true;
@@ -6851,6 +6840,7 @@ namespace GPBoost {
 		CHECK(rand_vec_sim_post_.cols() == num_rand_vec_sim_post_);
 		CHECK(rand_vec_sim_post_.rows() == dim_mode_);
 		if (matrix_inversion_method_ == "cholesky") {
+			CholFactSigmaIPlusWVecchiaOnCPU();
 			TriangularSolveGivenCholesky<chol_cholmod_sp_mat_t, sp_mat_t, den_mat_t, den_mat_t>(chol_fact_SigmaI_plus_ZtWZ_vecchia_, rand_vec_I_sim_post_, rand_vec_sim_post_, true);
 		}
 		else if (matrix_inversion_method_ == "iterative") {
@@ -7373,6 +7363,7 @@ namespace GPBoost {
 			if (information_has_negative_values) SetNegativeVarianceEstimatesToZero(pred_var, "CalcVarLaplaceApproxVecchia");
 		} //end Version Simulation
 		else {
+			CholFactSigmaIPlusWVecchiaOnCPU();
 			pred_var = SparseInverseEntries(chol_fact_SigmaI_plus_ZtWZ_vecchia_.CholFactMatrix(),
 				chol_fact_SigmaI_plus_ZtWZ_vecchia_.permutationP().indices()).Diagonal();
 		}

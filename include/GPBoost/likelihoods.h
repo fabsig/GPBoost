@@ -200,6 +200,7 @@
 #include <GPBoost/utils.h>
 #include <GPBoost/CG_utils.h>
 #include <GPBoost/CG_utils_gpu.h>
+#include <GPBoost/cuda_sparse_cholesky.h>
 #include <GPBoost/phase_timer.h>
 #include <GPBoost/operator_export.h>
 #include <GPBoost/tweedie_utils.h>
@@ -1783,8 +1784,7 @@ namespace GPBoost {
 			}
 			likelihood_type_ = likelihood;
 			CacheLikelihoodTypeDerivedQuantities();
-			chol_fact_pattern_analyzed_ = false;
-			chol_fact_mode_jacobian_pattern_analyzed_ = false;
+			SetCholFactPatternAnalyzedFalse();
 			DetermineWhetherToCapChangeModeNewton();
 		}
 
@@ -1836,6 +1836,11 @@ namespace GPBoost {
 		void SetCholFactPatternAnalyzedFalse() {
 			chol_fact_pattern_analyzed_ = false;
 			chol_fact_mode_jacobian_pattern_analyzed_ = false;
+#ifdef USE_CUDSS
+			chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Release();
+			chol_fact_vecchia_on_gpu_only_ = false;
+			SigmaI_plus_W_vecchia_ = sp_mat_t();
+#endif
 		}
 
 		/*!
@@ -1972,6 +1977,145 @@ namespace GPBoost {
 				}
 			}
 		}
+
+		/*!
+		* \brief Cholesky factorization of Sigma^-1 + W in the mode finding of the Vecchia-Laplace approximation: on the GPU if
+		*		the GPU is used and GPBoost has been built with cuDSS, otherwise on the CPU in chol_fact_SigmaI_plus_ZtWZ_vecchia_.
+		*		A factor on the GPU serves the solves and the log-determinant of the mode finding; the calculations after the mode
+		*		finding factorize the matrix on the CPU when they need the factor, see 'CholFactSigmaIPlusWVecchiaOnCPU()'
+		* \return False if the matrix is not positive definite
+		*/
+		bool FactorizeSigmaIPlusWVecchia(const sp_mat_t& SigmaI_plus_W) {
+#ifdef USE_CUDSS
+			chol_fact_vecchia_on_gpu_only_ = FactorizeSigmaIPlusWVecchiaGPU(SigmaI_plus_W);
+			if (chol_fact_vecchia_on_gpu_only_) {
+				return true;
+			}
+#endif
+			return FactorizeSigmaIPlusWVecchiaCPU(SigmaI_plus_W);
+		}
+
+		/*! \brief Cholesky factorization of Sigma^-1 + W on the CPU in chol_fact_SigmaI_plus_ZtWZ_vecchia_ */
+		bool FactorizeSigmaIPlusWVecchiaCPU(const sp_mat_t& SigmaI_plus_W) {
+			if (!chol_fact_pattern_analyzed_) {
+				GPB_PHASE_TIMER("sparse_chol_analyze");
+				chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
+				chol_fact_pattern_analyzed_ = true;
+			}
+			GPB_PHASE_TIMER("sparse_chol_factorize");
+			chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+			return chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() == Eigen::Success;
+		}
+
+		/*! \brief (Sigma^-1 + W)^-1 rhs with the factor of the last call of 'FactorizeSigmaIPlusWVecchia()' for SigmaI_plus_W */
+		vec_t SolveSigmaIPlusWVecchia(const sp_mat_t& SigmaI_plus_W,
+			const vec_t& rhs) {
+#ifdef USE_CUDSS
+			if (chol_fact_vecchia_on_gpu_only_) {
+				vec_t solution(rhs.size());
+				if (chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Solve(rhs.data(), solution.data())) {
+					return solution;
+				}
+				FactorizeSigmaIPlusWVecchiaCPUAfterGPUFailure(SigmaI_plus_W);
+			}
+#endif
+			return chol_fact_SigmaI_plus_ZtWZ_vecchia_.solve(rhs);
+		}
+
+		/*!
+		* \brief Logarithm of the determinant of the Cholesky factor of the last call of 'FactorizeSigmaIPlusWVecchia()' for
+		*		SigmaI_plus_W, i.e., half the log-determinant of Sigma^-1 + W
+		*/
+		double LogDetCholFactSigmaIPlusWVecchia(const sp_mat_t& SigmaI_plus_W) {
+#ifdef USE_CUDSS
+			if (chol_fact_vecchia_on_gpu_only_) {
+				double log_det_L;
+				if (chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.LogDeterminantL(log_det_L)) {
+					return log_det_L;
+				}
+				FactorizeSigmaIPlusWVecchiaCPUAfterGPUFailure(SigmaI_plus_W);
+			}
+#endif
+			return LogDetCholFactor(chol_fact_SigmaI_plus_ZtWZ_vecchia_);
+		}
+
+		/*!
+		* \brief Factorizes Sigma^-1 + W of the last mode finding on the CPU if it has been factorized only on the GPU; called by
+		*		the calculations after the mode finding that use chol_fact_SigmaI_plus_ZtWZ_vecchia_
+		*/
+		void CholFactSigmaIPlusWVecchiaOnCPU() {
+#ifdef USE_CUDSS
+			if (chol_fact_vecchia_on_gpu_only_) {
+				FactorizeSigmaIPlusWVecchiaCPU(SigmaI_plus_W_vecchia_);
+				CheckCholeskyFactorization(chol_fact_SigmaI_plus_ZtWZ_vecchia_, "CholFactSigmaIPlusWVecchiaOnCPU");
+				chol_fact_vecchia_on_gpu_only_ = false;
+				SigmaI_plus_W_vecchia_ = sp_mat_t();
+			}
+#endif
+		}
+
+#ifdef USE_CUDSS
+		/*!
+		* \brief Cholesky factorization of Sigma^-1 + W on the GPU with cuDSS. The pattern is analyzed in the first call after
+		*		'SetCholFactPatternAnalyzedFalse()'
+		* \return False if the GPU is not used or fails, or if the matrix is not positive definite; the CPU then factorizes it
+		*/
+		bool FactorizeSigmaIPlusWVecchiaGPU(const sp_mat_t& SigmaI_plus_W) {
+			if (!use_gpu_ || chol_vecchia_gpu_failed_ || omp_in_parallel() || !SparseCholeskyDevice::Available()) {
+				return false;
+			}
+			// The lower triangle in CSR format consists of the entries of each column of the symmetric matrix up to the diagonal
+			const int n = (int)SigmaI_plus_W.rows();
+			const int* outer = SigmaI_plus_W.outerIndexPtr();
+			const int* inner = SigmaI_plus_W.innerIndexPtr();
+			std::vector<int>& row_ptr = chol_vecchia_gpu_lower_row_ptr_;
+			if (!chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Analyzed()) {
+				GPB_PHASE_TIMER("gpu_sparse_chol_analyze");
+				row_ptr.assign(n + 1, 0);
+				for (int i = 0; i < n; ++i) {
+					const int* diagonal = std::lower_bound(inner + outer[i], inner + outer[i + 1], i);
+					CHECK(diagonal != inner + outer[i + 1] && *diagonal == i);
+					row_ptr[i + 1] = row_ptr[i] + (int)(diagonal - (inner + outer[i])) + 1;
+				}
+				std::vector<int> col_idx(row_ptr[n]);
+				for (int i = 0; i < n; ++i) {
+					std::copy(inner + outer[i], inner + outer[i] + (row_ptr[i + 1] - row_ptr[i]), col_idx.data() + row_ptr[i]);
+				}
+				if (!chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Analyze(n, row_ptr.data(), col_idx.data(), row_ptr[n])) {
+					DisableGPUCholFactVecchia();
+					return false;
+				}
+			}
+			std::vector<double> values(row_ptr[n]);
+			const double* all_values = SigmaI_plus_W.valuePtr();
+#pragma omp parallel for schedule(static)
+			for (int i = 0; i < n; ++i) {
+				std::copy(all_values + outer[i], all_values + outer[i] + (row_ptr[i + 1] - row_ptr[i]), values.data() + row_ptr[i]);
+			}
+			GPB_PHASE_TIMER("gpu_sparse_chol_factorize");
+			bool positive_definite;
+			if (!chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Factorize(values.data(), positive_definite)) {
+				DisableGPUCholFactVecchia();
+				return false;
+			}
+			return positive_definite;
+		}
+
+		/*! \brief After a failure of the GPU, Sigma^-1 + W is factorized on the CPU, also in all later factorizations */
+		void DisableGPUCholFactVecchia() {
+			Log::REDebug("The sparse Cholesky factorization on the GPU has failed; it is computed on the CPU from now on");
+			chol_vecchia_gpu_failed_ = true;
+			chol_fact_vecchia_on_gpu_only_ = false;
+			chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Release();
+		}
+
+		/*! \brief Factorization of Sigma^-1 + W on the CPU when the factor on the GPU cannot be used */
+		void FactorizeSigmaIPlusWVecchiaCPUAfterGPUFailure(const sp_mat_t& SigmaI_plus_W) {
+			DisableGPUCholFactVecchia();
+			FactorizeSigmaIPlusWVecchiaCPU(SigmaI_plus_W);
+			CheckCholeskyFactorization(chol_fact_SigmaI_plus_ZtWZ_vecchia_, "FactorizeSigmaIPlusWVecchiaCPUAfterGPUFailure");
+		}
+#endif
 
 		/*!
 		* \brief Solve (Sigma^-1 + W) u = rhs as CGVecchiaLaplaceVec() with the operators B_rm_, B_t_D_inv_rm_, and D_inv_plus_W_B_rm_
@@ -9654,6 +9798,18 @@ namespace GPBoost {
 #ifdef USE_CUDA_GP
 		/*! \brief Copies of the operators of the conjugate gradient algorithms on the GPU (B_rm_, B_t_D_inv_rm_, and D_inv_plus_W_B_rm_, or SigmaI_plus_ZtWZ_rm_ and its preconditioner) and their work space there */
 		CGDevice cg_device_;
+#endif
+#ifdef USE_CUDSS
+		/*! \brief Cholesky factor of Sigma^-1 + W of the Vecchia-Laplace approximation on the GPU, see 'FactorizeSigmaIPlusWVecchia()' */
+		SparseCholeskyDevice chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_;
+		/*! \brief Row pointers of the lower triangle of Sigma^-1 + W in CSR format for the factorization on the GPU */
+		std::vector<int> chol_vecchia_gpu_lower_row_ptr_;
+		/*! \brief If true, the last factorization of Sigma^-1 + W exists only on the GPU, and SigmaI_plus_W_vecchia_ is its matrix after the mode finding */
+		bool chol_fact_vecchia_on_gpu_only_ = false;
+		/*! \brief Sigma^-1 + W of the last factorization on the GPU, for its factorization on the CPU when a calculation after the mode finding needs it */
+		sp_mat_t SigmaI_plus_W_vecchia_;
+		/*! \brief If true, the GPU has failed, and Sigma^-1 + W is factorized on the CPU */
+		bool chol_vecchia_gpu_failed_ = false;
 #endif
 
 		//ITERATIVE MATRIX INVERSION + RANDOM EFFECTS
