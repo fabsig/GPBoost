@@ -35,7 +35,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     return(sim / mod_lcg)
   }
 
-  # Exact Gaussian process: large enough that OpenBLAS uses several threads for the Cholesky factorization
+  # Exact Gaussian process: large enough that OpenBLAS and MKL use several threads for the Cholesky factorization
   # and the inverse, see include/GPBoost/blas_backend.h
   n <- 900
   n_pred <- 50

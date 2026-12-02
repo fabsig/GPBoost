@@ -41,7 +41,7 @@ namespace GPBoost {
 
 	/*!
 	* \brief Solve L X = B or L^T X = B for a dense lower triangular L and a dense right-hand side B with several
-	*		columns. OpenBLAS is used if one is registered, see blas_backend.h
+	*		columns. The BLAS library is used if one is registered, see blas_backend.h
 	* \param L Lower triangular matrix
 	* \param[in,out] B Right-hand side, which is overwritten by the solution X
 	* \param transpose If true, L^T X = B is solved
@@ -50,7 +50,7 @@ namespace GPBoost {
 
 	/*!
 	* \brief Calculate the inverse (L L^T)^-1 of a dense matrix given its lower triangular Cholesky factor L.
-	*		OpenBLAS is used if one is registered, see blas_backend.h
+	*		The BLAS library is used if one is registered, see blas_backend.h
 	* \param L Lower triangular Cholesky factor. Its strictly upper triangle is not used
 	* \param[out] inverse (L L^T)^-1
 	*/
@@ -114,9 +114,9 @@ namespace GPBoost {
 
 	/*!
 	* \brief Calculate C = A^T diag(d) B for dense matrices A and B with many more rows than columns (e.g., cross-covariance
-	*		matrices of n data points and k inducing points). OpenBLAS is used if one is registered, see blas_backend.h.
-	*		Otherwise, the products of blocks of rows are calculated in parallel and added in a fixed order, so the result
-	*		does not depend on the number of threads
+	*		matrices of n data points and k inducing points). The BLAS library is used if one is registered, see
+	*		blas_backend.h. Otherwise, the products of blocks of rows are calculated in parallel and added in a fixed
+	*		order, so the result does not depend on the number of threads
 	* \param A Matrix with as many rows as B
 	* \param d Diagonal of the weight matrix, nullptr for the identity
 	* \param B Matrix

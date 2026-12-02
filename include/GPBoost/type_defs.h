@@ -61,8 +61,8 @@ namespace GPBoost {
 
 	/*!
 	* \brief Cholesky factorization of a dense matrix that is used like Eigen::LLT<den_mat_t, Eigen::Lower>. It
-	*		uses OpenBLAS if one is registered, see blas_backend.h, and otherwise GPBoost's own parallel tiled algorithm
-	*		for large matrices and Eigen for small ones
+	*		uses the BLAS library if one is registered, see blas_backend.h, and otherwise GPBoost's own parallel
+	*		tiled algorithm for large matrices and Eigen for small ones
 	*/
 	class DenseLLT : public Eigen::LLT<den_mat_t, Eigen::Lower> {
 		typedef Eigen::LLT<den_mat_t, Eigen::Lower> Base;
