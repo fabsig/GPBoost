@@ -253,7 +253,8 @@ namespace GPBoost {
 	*		first entry of every column)
 	* \param[out] Z_lower Lower triangle of (L L^T)^(-1) on the sparsity pattern of L
 	* \param max_num_rows_dense The entries of the inverse that a supernode needs are gathered into dense matrices in panels of
-	*		rows with at most max_num_rows_dense^2 entries per panel
+	*		rows. For the supernodes whose products run in parallel, the panel at the top of the tree and the panels of all
+	*		threads below it together have at most about max_num_rows_dense^2 entries
 	*/
 	void SelectedInversionCholesky(const sp_mat_t& L, sp_mat_t& Z_lower, int max_num_rows_dense = 4096);
 
@@ -413,6 +414,20 @@ namespace GPBoost {
 		}
 		return false;
 	}//end CholeskyHasPermutation
+
+	/*!
+	* \brief Log-determinant of the Cholesky factor L of a factorization P A P^T = L L^T, i.e., log|L| = log|A| / 2, without
+	*		copying L. A CHOLMOD factor is read in CHOLMOD's format, which avoids the conversion in 'CholFactMatrix()'
+	* \param chol Cholesky factorization
+	* \return Sum of the logarithms of the diagonal entries of L
+	*/
+	inline double LogDetCholFactor(const chol_den_mat_t& chol) {
+		return chol.matrixLLT().diagonal().array().log().sum();
+	}
+	template <typename T_mat>
+	double LogDetCholFactor(const Eigen::CholmodAutoLLT<T_mat, Eigen::Lower>& chol) {
+		return chol.logDeterminantL();
+	}
 
 	/*!
 	* \brief Apply permutation matrix of a Cholesky factor (if it exists)

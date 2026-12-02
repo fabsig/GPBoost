@@ -25,8 +25,9 @@
 // other SuiteSparse packages that GPBoost does not bundle.
 //
 // The double precision kernels call OpenBLAS instead of Eigen if GPBoost uses
-// one, see GPBoost/blas_backend.h. Otherwise, large Cholesky factorizations
-// (potrf) use GPBoost's parallel tiled algorithm.
+// one, see GPBoost/blas_backend.h. Otherwise, large products (gemm, syrk),
+// triangular solves (trsm), and Cholesky factorizations (potrf) use GPBoost's
+// parallel tiled routines.
 
 #ifdef GPB_SUITESPARSE_INTERNAL_BLAS
 
@@ -43,6 +44,12 @@
 namespace {
 
 	typedef SUITESPARSE_BLAS_INT blas_int;
+
+	// Double precision gemm, syrk, and trsm with fewer multiplications are
+	// calculated in one piece with Eigen, which uses a single thread for them;
+	// larger ones with GPBoost's tiled routines, whose number of threads grows
+	// with the number of operations
+	const double MIN_MULTIPLICATIONS_TILED = 1e5;
 
 	// BLAS matrices are column-major with a leading dimension
 	template <typename T>
@@ -376,6 +383,10 @@ extern "C" {
 		if (GPBoost::UseBLAS()) {
 			GPBoost::DgemmBLAS(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
 		}
+		else if ((double)(*m) * (*n) * (*k) >= MIN_MULTIPLICATIONS_TILED) {
+			GPBoost::GemmBuiltin(Upper_(transa) != 'N', Upper_(transb) != 'N', *m, *n, *k, *alpha, A, *lda, B, *ldb,
+				*beta, C, *ldc);
+		}
 		else {
 			Gemm<double>(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
 		}
@@ -422,6 +433,9 @@ extern "C" {
 		if (GPBoost::UseBLAS()) {
 			GPBoost::DsyrkBLAS(uplo, trans, n, k, alpha, A, lda, beta, C, ldc);
 		}
+		else if (Upper_(uplo) == 'L' && Upper_(trans) == 'N' && (double)(*n) * (*n) * (*k) >= MIN_MULTIPLICATIONS_TILED) {
+			GPBoost::SyrkLowerBuiltin(*n, *k, *alpha, A, *lda, *beta, C, *ldc);
+		}
 		else {
 			Syrk<double>(uplo, trans, n, k, alpha, A, lda, beta, C, ldc);
 		}
@@ -444,6 +458,10 @@ extern "C" {
 		const double* A, const blas_int* lda, double* B, const blas_int* ldb) NOTHROW {
 		if (GPBoost::UseBLAS()) {
 			GPBoost::DtrsmBLAS(side, uplo, transa, diag, m, n, alpha, A, lda, B, ldb);
+		}
+		else if (Upper_(side) == 'R' && Upper_(uplo) == 'L' && Upper_(transa) != 'N' && Upper_(diag) == 'N' &&
+			(double)(*m) * (*n) * (*n) >= MIN_MULTIPLICATIONS_TILED) {
+			GPBoost::TrsmRightLowerTransposeBuiltin(*m, *n, *alpha, A, *lda, B, *ldb);
 		}
 		else {
 			Trsm<double>(side, uplo, transa, diag, m, n, alpha, A, lda, B, ldb);

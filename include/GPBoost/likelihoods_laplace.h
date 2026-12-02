@@ -177,7 +177,7 @@ namespace GPBoost {
 				}
 			}
 			if (!has_NA_or_Inf) {
-				approx_marginal_ll -= ((T_mat)chol_fact_Id_plus_Wsqrt_Sigma_Wsqrt_.matrixL()).diagonal().array().log().sum();
+				approx_marginal_ll -= LogDetCholFactor(chol_fact_Id_plus_Wsqrt_Sigma_Wsqrt_);
 				mode_has_been_calculated_ = true;
 				na_or_inf_during_last_call_to_find_mode_ = false;
 			}
@@ -621,7 +621,7 @@ namespace GPBoost {
 					}
 				}
 				if (!has_NA_or_Inf) {
-					approx_marginal_ll += -((sp_mat_t)chol_fact_SigmaI_plus_ZtWZ_grouped_.matrixL()).diagonal().array().log().sum() + 0.5 * SigmaI.diagonal().array().log().sum();
+					approx_marginal_ll += -LogDetCholFactor(chol_fact_SigmaI_plus_ZtWZ_grouped_) + 0.5 * SigmaI.diagonal().array().log().sum();
 					if (has_vecchia_gp) {
 						approx_marginal_ll += 0.5 * D_inv.diagonal().array().log().sum();
 					}
@@ -1205,9 +1205,9 @@ namespace GPBoost {
 					}
 				}
 				if (!has_NA_or_Inf) {
-					approx_marginal_ll += -((sp_mat_t)chol_fact_SigmaI_plus_ZtWZ_vecchia_.matrixL()).diagonal().array().log().sum() + 0.5 * D_inv.diagonal().array().log().sum();
-					approx_marginal_ll += ((den_mat_t)chol_fact_sigma_ip.matrixL()).diagonal().array().log().sum();
-					approx_marginal_ll -= ((den_mat_t)chol_fact_sigma_woodbury_woodbury_.matrixL()).diagonal().array().log().sum();
+					approx_marginal_ll += -LogDetCholFactor(chol_fact_SigmaI_plus_ZtWZ_vecchia_) + 0.5 * D_inv.diagonal().array().log().sum();
+					approx_marginal_ll += LogDetCholFactor(chol_fact_sigma_ip);
+					approx_marginal_ll -= LogDetCholFactor(chol_fact_sigma_woodbury_woodbury_);
 				}
 			}
 		}
@@ -1598,7 +1598,7 @@ namespace GPBoost {
 					}
 				}
 				if (!has_NA_or_Inf) {
-					approx_marginal_ll += -((sp_mat_t)chol_fact_SigmaI_plus_ZtWZ_vecchia_.matrixL()).diagonal().array().log().sum();
+					approx_marginal_ll += -LogDetCholFactor(chol_fact_SigmaI_plus_ZtWZ_vecchia_);
 					for (int igp = 0; igp < num_sets_re_; ++igp) {
 						approx_marginal_ll += 0.5 * D_inv[igp].diagonal().array().log().sum();
 					}
@@ -1811,8 +1811,8 @@ namespace GPBoost {
 				D_plus_WI_inv_diag = (fitc_resid_diag + information_ll_.cwiseInverse()).cwiseInverse();
 			}
 			if (!has_NA_or_Inf) {
-				approx_marginal_ll -= ((den_mat_t)chol_fact_dense_Newton_.matrixL()).diagonal().array().log().sum();
-				approx_marginal_ll += ((den_mat_t)chol_fact_sigma_ip.matrixL()).diagonal().array().log().sum();
+				approx_marginal_ll -= LogDetCholFactor(chol_fact_dense_Newton_);
+				approx_marginal_ll += LogDetCholFactor(chol_fact_sigma_ip);
 				approx_marginal_ll += 0.5 * D_plus_WI_inv_diag.array().log().sum();
 				approx_marginal_ll -= 0.5 * information_ll_.array().log().sum();
 			}
@@ -7277,18 +7277,18 @@ namespace GPBoost {
 		}
 		if (!has_NA_or_Inf) {
 			if (cg_preconditioner_type_ == "fitc") {
-				log_det_Sigma_W_plus_I -= 2. * (((den_mat_t)chol_fact_sigma_ip_preconditioner.matrixL()).diagonal().array().log().sum());
+				log_det_Sigma_W_plus_I -= 2. * LogDetCholFactor(chol_fact_sigma_ip_preconditioner);
 				log_det_Sigma_W_plus_I += information_ll_.array().log().sum();
-				log_det_Sigma_W_plus_I += 2. * ((den_mat_t)chol_fact_woodbury_preconditioner_.matrixL()).diagonal().array().log().sum();
+				log_det_Sigma_W_plus_I += 2. * LogDetCholFactor(chol_fact_woodbury_preconditioner_);
 				log_det_Sigma_W_plus_I += diagonal_approx_preconditioner_.array().log().sum();
 			}
 			else {
-				log_det_Sigma_W_plus_I -= 2. * (((den_mat_t)chol_fact_sigma_ip.matrixL()).diagonal().array().log().sum()) + D_inv_rm_.diagonal().array().log().sum();
+				log_det_Sigma_W_plus_I -= 2. * LogDetCholFactor(chol_fact_sigma_ip) + D_inv_rm_.diagonal().array().log().sum();
 				if (cg_preconditioner_type_ == "vifdu") {
-					log_det_Sigma_W_plus_I += W_D_inv.array().log().sum() + 2. * ((den_mat_t)chol_fact_sigma_woodbury_woodbury.matrixL()).diagonal().array().log().sum();
+					log_det_Sigma_W_plus_I += W_D_inv.array().log().sum() + 2. * LogDetCholFactor(chol_fact_sigma_woodbury_woodbury);
 				}
 				else {
-					log_det_Sigma_W_plus_I += 2. * ((den_mat_t)chol_fact_sigma_woodbury.matrixL()).diagonal().array().log().sum();
+					log_det_Sigma_W_plus_I += 2. * LogDetCholFactor(chol_fact_sigma_woodbury);
 				}
 			}
 		}
@@ -7504,12 +7504,12 @@ namespace GPBoost {
 				log_det_Sigma_W_plus_I = ldet_PI_WI_plus_Sigma + information_ll_.array().log().sum();
 				if (cg_preconditioner_type_ == "pivoted_cholesky") {
 					// log|P| = log|I_k + Sigma_L_k^T W Sigma_L_k| + log|W^(-1)| + log|I_k|, log|I_k| = 0
-					log_det_Sigma_W_plus_I += 2 * ((den_mat_t)chol_fact_I_k_plus_Sigma_L_kt_W_Sigma_L_k_vecchia_.matrixL()).diagonal().array().log().sum() - information_ll_.array().log().sum();
+					log_det_Sigma_W_plus_I += 2 * LogDetCholFactor(chol_fact_I_k_plus_Sigma_L_kt_W_Sigma_L_k_vecchia_) - information_ll_.array().log().sum();
 				}
 				else if (cg_preconditioner_type_ == "fitc") {
 					// log|P| = log|Woodburry| - log|Sigma_m| - log|D^-1|
-					log_det_Sigma_W_plus_I += 2. * ((den_mat_t)chol_fact_woodbury_preconditioner_.matrixL()).diagonal().array().log().sum() -
-						2. * (((den_mat_t)chol_fact_sigma_ip_.matrixL()).diagonal().array().log().sum()) -
+					log_det_Sigma_W_plus_I += 2. * LogDetCholFactor(chol_fact_woodbury_preconditioner_) -
+						2. * LogDetCholFactor(chol_fact_sigma_ip_) -
 						diagonal_approx_inv_preconditioner_.array().log().sum();
 				}
 				else if (cg_preconditioner_type_ == "vecchia_response") {

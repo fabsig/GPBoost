@@ -108,6 +108,49 @@ namespace GPBoost {
 	int CholeskyBuiltin(double* A, int n, int lda);
 
 	/*!
+	* \brief Size of the tiles of 'GemmBuiltin()' and 'SyrkLowerBuiltin()' and of the blocks of rows of
+	*		'TrsmRightLowerTransposeBuiltin()'. The tiles do not depend on the number of threads, and neither do the results
+	*/
+	const int BUILTIN_TILE_SIZE = 128;
+
+	/*!
+	* \brief C = alpha op(A) op(B) + beta C with GPBoost's own code for column-major matrices, where op(X) is X or X^T (BLAS
+	*		dgemm). A large product is calculated for tiles of C of a fixed size, each with Eigen's sequential kernel, in
+	*		parallel with a number of threads that grows with the number of operations: Eigen's own parallelization starts
+	*		many threads also for products of medium size, which then costs more than it saves. The result does not depend
+	*		on the number of threads
+	* \param transpose_A If true, op(A) = A^T
+	* \param transpose_B If true, op(B) = B^T
+	* \param m Number of rows of op(A) and C
+	* \param n Number of columns of op(B) and C
+	* \param k Number of columns of op(A) and rows of op(B)
+	* \param alpha Factor of the product
+	* \param A Matrix A
+	* \param lda Leading dimension of A
+	* \param B Matrix B
+	* \param ldb Leading dimension of B
+	* \param beta Factor of C
+	* \param[in,out] C Matrix C
+	* \param ldc Leading dimension of C
+	*/
+	void GemmBuiltin(bool transpose_A, bool transpose_B, int m, int n, int k, double alpha, const double* A, int lda,
+		const double* B, int ldb, double beta, double* C, int ldc);
+
+	/*!
+	* \brief C = alpha A A^T + beta C for the lower triangle of an n x n matrix C and an n x k matrix A with GPBoost's own
+	*		code (BLAS dsyrk with uplo = 'L' and trans = 'N'). A large product is calculated in parallel for tiles of C, see
+	*		'GemmBuiltin'. The strictly upper triangle of C is neither read nor changed
+	*/
+	void SyrkLowerBuiltin(int n, int k, double alpha, const double* A, int lda, double beta, double* C, int ldc);
+
+	/*!
+	* \brief Solve X L^T = alpha B for a lower triangular n x n matrix L and an m x n matrix B, which is overwritten by X,
+	*		with GPBoost's own code (BLAS dtrsm with side = 'R', uplo = 'L', transa = 'T', and diag = 'N'). A large system is
+	*		solved in parallel for blocks of rows of B, see 'GemmBuiltin'
+	*/
+	void TrsmRightLowerTransposeBuiltin(int m, int n, double alpha, const double* L, int ldl, double* B, int ldb);
+
+	/*!
 	* \brief Inverse (L L^T)^-1 given the lower triangular Cholesky factor L with OpenBLAS (dpotri). Use only if
 	*		'UseBLAS()' is true
 	* \param[in,out] A Column-major n x n matrix with L in its lower triangle, which is overwritten by the lower

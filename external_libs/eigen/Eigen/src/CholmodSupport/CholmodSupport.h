@@ -359,15 +359,22 @@ class CholmodBase : public SparseSolverBase<Derived>
       eigen_assert(m_factorizationIsOk && "The decomposition is not in a valid state, you must first call either compute() or analyzePattern()/factorize()");
       if(!m_CholFactMatrixIsOk)
       {
-        // cholmod_factor_to_sparse needs a simplicial, packed and monotonic
-        // factor and modifies the one it is handed, so convert a copy
-        cholmod_factor* L_copy = internal::cm_copy_factor<StorageIndex>(*m_cholmodFactor, m_cholmod);
-        internal::cm_change_factor<StorageIndex>(CHOLMOD_REAL, 1 /*to_ll*/, 0 /*to_super*/,
-                                                 1 /*to_packed*/, 1 /*to_monotonic*/, L_copy, m_cholmod);
-        cholmod_sparse* L_sparse = internal::cm_factor_to_sparse<StorageIndex>(*L_copy, m_cholmod);
-        m_CholFactMatrix = viewAsEigen<Scalar,ColMajor,StorageIndex>(*L_sparse);
-        internal::cm_free_sparse<StorageIndex>(L_sparse, m_cholmod);
-        internal::cm_free_factor<StorageIndex>(L_copy, m_cholmod);
+        if(m_cholmodFactor->is_super)
+        {
+          supernodalFactorToEigen(m_CholFactMatrix);
+        }
+        else
+        {
+          // cholmod_factor_to_sparse needs a simplicial, packed and monotonic
+          // factor and modifies the one it is handed, so convert a copy
+          cholmod_factor* L_copy = internal::cm_copy_factor<StorageIndex>(*m_cholmodFactor, m_cholmod);
+          internal::cm_change_factor<StorageIndex>(CHOLMOD_REAL, 1 /*to_ll*/, 0 /*to_super*/,
+                                                   1 /*to_packed*/, 1 /*to_monotonic*/, L_copy, m_cholmod);
+          cholmod_sparse* L_sparse = internal::cm_factor_to_sparse<StorageIndex>(*L_copy, m_cholmod);
+          m_CholFactMatrix = viewAsEigen<Scalar,ColMajor,StorageIndex>(*L_sparse);
+          internal::cm_free_sparse<StorageIndex>(L_sparse, m_cholmod);
+          internal::cm_free_factor<StorageIndex>(L_copy, m_cholmod);
+        }
         m_CholFactMatrixIsOk = true;
       }
       return m_CholFactMatrix;
@@ -530,11 +537,99 @@ class CholmodBase : public SparseSolverBase<Derived>
       return logDet;
     };
 
+    //ChangedForGPBoost
+    /** \returns log det(L) = log det(A) / 2 for an LL^T factorization, read from CHOLMOD's factor without the
+      * conversion of CholFactMatrix(). Unlike in logDeterminant(), the logarithms are added in the order of the
+      * columns, so the result equals CholFactMatrix().diagonal().array().log().sum() exactly */
+    RealScalar logDeterminantL() const
+    {
+      using std::log;
+      using numext::real;
+      eigen_assert(m_factorizationIsOk && "The decomposition is not in a valid state, you must first call either compute() or analyzePattern()/factorize()");
+      eigen_assert(m_cholmodFactor->is_ll && "logDeterminantL() needs an LL^T factorization");
+      RealScalar log_det = 0;
+      const Scalar* x = static_cast<const Scalar*>(m_cholmodFactor->x);
+      if (m_cholmodFactor->is_super)
+      {
+        // supernode k is a dense column-major block with pi[k + 1] - pi[k] rows that starts at x + px[k]
+        const StorageIndex* super = static_cast<const StorageIndex*>(m_cholmodFactor->super);
+        const StorageIndex* pi = static_cast<const StorageIndex*>(m_cholmodFactor->pi);
+        const StorageIndex* px = static_cast<const StorageIndex*>(m_cholmodFactor->px);
+        const Index num_supernodes = m_cholmodFactor->nsuper;
+        for (Index k = 0; k < num_supernodes; ++k)
+        {
+          const Index num_cols = super[k + 1] - super[k];
+          const Index num_rows = pi[k + 1] - pi[k];
+          for (Index j = 0; j < num_cols; ++j)
+            log_det += log(real(x[px[k] + j * (num_rows + 1)]));
+        }
+      }
+      else
+      {
+        // the diagonal entry is the first one of every column
+        const StorageIndex* p = static_cast<const StorageIndex*>(m_cholmodFactor->p);
+        const Index size = m_cholmodFactor->n;
+        for (Index k = 0; k < size; ++k)
+          log_det += log(real(x[p[k]]));
+      }
+      return log_det;
+    }
+
     template<typename Stream>
     void dumpMemory(Stream& /*s*/)
     {}
 
   protected:
+    //ChangedForGPBoost
+    /** Writes a supernodal factor into a column-major sparse matrix. Supernode k is a dense column-major block with
+      * the rows s[pi[k]], ..., s[pi[k + 1] - 1] that starts at x + px[k], and its column j holds the entries of the
+      * rows from row j on. The columns are copied in parallel over the supernodes, which gives the same matrix as
+      * CHOLMOD's conversion to a simplicial factor, but without its copies of the factor */
+    void supernodalFactorToEigen(SparseMatrix<Scalar,ColMajor,StorageIndex>& L) const
+    {
+      const cholmod_factor& factor = *m_cholmodFactor;
+      const int n = (int)factor.n;
+      const int num_supernodes = (int)factor.nsuper;
+      const StorageIndex* super = static_cast<const StorageIndex*>(factor.super);
+      const StorageIndex* pi = static_cast<const StorageIndex*>(factor.pi);
+      const StorageIndex* px = static_cast<const StorageIndex*>(factor.px);
+      const StorageIndex* s = static_cast<const StorageIndex*>(factor.s);
+      const Scalar* x = static_cast<const Scalar*>(factor.x);
+      L.resize(n, n);
+      StorageIndex* col_ptr = L.outerIndexPtr();
+      col_ptr[0] = 0;
+      for(int k = 0; k < num_supernodes; ++k)
+      {
+        const StorageIndex num_rows = pi[k + 1] - pi[k];
+        for(StorageIndex j = super[k]; j < super[k + 1]; ++j)
+          col_ptr[j + 1] = col_ptr[j] + num_rows - (j - super[k]);
+      }
+      L.resizeNonZeros(col_ptr[n]);
+      StorageIndex* row_idx = L.innerIndexPtr();
+      Scalar* values = L.valuePtr();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+      for(int k = 0; k < num_supernodes; ++k)
+      {
+        const Index num_rows = pi[k + 1] - pi[k];
+        for(Index p = 0; p < super[k + 1] - super[k]; ++p)
+        {
+          const Index first = col_ptr[super[k] + p];
+          std::copy(s + pi[k] + p, s + pi[k + 1], row_idx + first);
+          std::copy(x + px[k] + p * (num_rows + 1), x + px[k] + (p + 1) * num_rows, values + first);
+        }
+      }
+    }
+
+    //ChangedForGPBoost
+    void supernodalFactorToEigen(SparseMatrix<Scalar,RowMajor,StorageIndex>& L) const
+    {
+      SparseMatrix<Scalar,ColMajor,StorageIndex> L_col_major;
+      supernodalFactorToEigen(L_col_major);
+      L = L_col_major;
+    }
+
     mutable cholmod_common m_cholmod;
     cholmod_factor* m_cholmodFactor;
     double m_shiftOffset[2];

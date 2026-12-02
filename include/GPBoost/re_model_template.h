@@ -2707,12 +2707,7 @@ namespace GPBoost {
 					sigma_resid_inv_cross_cov_T = chol_fact_resid_[cluster_i].solve((*cross_cov));
 					sigma_resid = GetForCluster(re_comps_resid_, cluster_i, 0)[j]->GetZSigmaZt();
 					// sigma_resid^-1 with sparsity pattern of sigma_resid
-					T_mat Identity(num_data_per_cluster_[cluster_i], num_data_per_cluster_[cluster_i]);
-					Identity.setIdentity();
-					T_mat chol_fact_resid_inv;
-					TriangularSolveGivenCholesky<T_chol, T_mat, T_mat, T_mat>(chol_fact_resid_[cluster_i], Identity, chol_fact_resid_inv, false);
-					CalcLtLGivenSparsityPattern<T_mat>(chol_fact_resid_inv, (*sigma_resid), true);
-					chol_fact_resid_inv.resize(0, 0);
+					CalcInverseOnSparsityPattern<T_chol, T_mat>(chol_fact_resid_[cluster_i], *sigma_resid);
 				}
 				else if (matrix_inversion_method_ == "iterative") {
 					if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_vecchia") {
@@ -3468,12 +3463,12 @@ namespace GPBoost {
 				else {
 					if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
 						if (matrix_inversion_method_ == "cholesky") {//Cholesky
-							log_det_Psi_ -= 2. * (((den_mat_t)GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).matrixL()).diagonal().array().log().sum());
-							log_det_Psi_ += 2. * (((den_mat_t)chol_fact_sigma_woodbury_[cluster_i].matrixL()).diagonal().array().log().sum());
+							log_det_Psi_ -= 2. * LogDetCholFactor(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0));
+							log_det_Psi_ += 2. * LogDetCholFactor(chol_fact_sigma_woodbury_[cluster_i]);
 							////alternative way for calculating determinants with Woodbury (does not solve numerical stability issue, 05.06.2024)
 							//log_det_Psi_ += 2. * (((den_mat_t)chol_fact_sigma_woodbury_stable_[cluster_i].matrixL()).diagonal().array().log().sum());
 							if (gp_approx_ == "full_scale_tapering") {
-								log_det_Psi_ += 2. * (((T_mat)chol_fact_resid_[cluster_i].matrixL()).diagonal().array().log().sum());
+								log_det_Psi_ += 2. * LogDetCholFactor(chol_fact_resid_[cluster_i]);
 							}
 							else if (gp_approx_ == "full_scale_vecchia") {
 								log_det_Psi_ -= D_inv_rm_[cluster_i][0].diagonal().array().log().sum();
@@ -3545,8 +3540,8 @@ namespace GPBoost {
 							log_det_Psi_ += log_det_Psi_stoch;
 							// Correction for Preconditioner (necessary if using preconditioner)
 							if (cg_preconditioner_type_ == "fitc") {
-								log_det_Psi_ -= 2. * (((den_mat_t)GetForCluster(chol_fact_sigma_ip_preconditioner_, cluster_i, 0).matrixL()).diagonal().array().log().sum());
-								log_det_Psi_ += 2. * (((den_mat_t)chol_fact_woodbury_preconditioner_[cluster_i].matrixL()).diagonal().array().log().sum());
+								log_det_Psi_ -= 2. * LogDetCholFactor(GetForCluster(chol_fact_sigma_ip_preconditioner_, cluster_i, 0));
+								log_det_Psi_ += 2. * LogDetCholFactor(chol_fact_woodbury_preconditioner_[cluster_i]);
 								log_det_Psi_ -= diagonal_approx_inv_preconditioner_[cluster_i].array().log().sum();
 							}
 						}//end Conjugate Gradient
@@ -3563,7 +3558,7 @@ namespace GPBoost {
 							else {
 								log_det_Psi_ += LogDetR(cluster_i);
 								if (matrix_inversion_method_ == "cholesky") {
-									log_det_Psi_ += (2. * chol_facts_[cluster_i].CholFactMatrix().diagonal().array().log().sum());
+									log_det_Psi_ += 2. * LogDetCholFactor(chol_facts_[cluster_i]);
 								}//end cholesky
 								else if (matrix_inversion_method_ == "iterative") {
 									// Sample probe vectors
@@ -3658,7 +3653,7 @@ namespace GPBoost {
 							}
 						}
 						else {
-							log_det_Psi_ += (2. * chol_facts_[cluster_i].CholFactMatrix().diagonal().array().log().sum());
+							log_det_Psi_ += 2. * LogDetCholFactor(chol_facts_[cluster_i]);
 						}
 					}
 				}//end not "vecchia"
@@ -7692,7 +7687,8 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Caclulate Psi^(-1) if sparse matrices are used
+		* \brief Caclulate Psi^(-1) if sparse matrices are used. Models with the Woodbury identity use
+		*		'CalcGradPars_Only_Grouped_REs_Woodbury_GaussLikelihood_Cluster_i' and 'CalcFisherInformation_Only_Grouped_REs_Woodbury' instead
 		* \param psi_inv[out] Inverse covariance matrix
 		* \param cluster_i Cluster index for which Psi^(-1) is calculated
 		* \param only_at_non_zeroes_of_psi If true, psi_inv is calculated only at non-zero entries of psi, e.g., since it is used for calculating gradients afterwards
@@ -7702,39 +7698,17 @@ namespace GPBoost {
 			if (gp_approx_ == "vecchia" || gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
 				Log::REFatal("'CalcPsiInv': this is not implemented for the approximation '%s' ", gp_approx_.c_str());
 			}
-			if (use_woodbury_identity_) {
-				sp_mat_t MInvSqrtZt;
-				sp_mat_t ZtRInv = Zt_[cluster_i];
-				if (has_weights_ && gauss_likelihood_) {
-					ZtRInv = Zt_[cluster_i] * weights_[cluster_i].asDiagonal();
-				}
-				if (num_re_group_total_ == 1 && num_comps_total_ == 1) {//only one random effect -> ZtZ_ is diagonal
-					MInvSqrtZt = sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array().inverse().matrix().asDiagonal() * ZtRInv;
+			CHECK(!use_woodbury_identity_);
+			if (only_at_non_zeros_of_psi) {
+				//find out sparsity pattern where psi_inv is needed for gradient
+				if (num_re_group_total_ == 0) {
+					std::shared_ptr<T_mat> psi = GetForCluster(re_comps_, cluster_i, 0)[0]->GetZSigmaZt();
+					psi_inv = *psi;
 				}
 				else {
-					T_mat L_inv;
-					if (CholeskyHasPermutation<T_chol>(chol_facts_[cluster_i])) {
-						TriangularSolve<T_mat, T_mat, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), P_Id_[cluster_i], L_inv, false);
-					}
-					else {
-						TriangularSolve<T_mat, T_mat, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), Id_[cluster_i], L_inv, false);
-					}
-					MInvSqrtZt = L_inv * ZtRInv;
+					CalcZSigmaZt(psi_inv, cluster_i);
 				}
-				if (only_at_non_zeros_of_psi) {
-					CalcZSigmaZt(psi_inv, cluster_i);//find out sparsity pattern where psi_inv is needed for gradient
-					CalcLtLGivenSparsityPattern<T_mat>(MInvSqrtZt, psi_inv, true);
-					psi_inv *= -1.;
-				}
-				else {
-					psi_inv = -MInvSqrtZt.transpose() * MInvSqrtZt;//this is slow since n can be large (O(n^2*m)) (but its usually not run, only when calculating the Fisher information)
-				}
-				if (has_weights_ && gauss_likelihood_) {
-					psi_inv.diagonal().array() += weights_[cluster_i].array();
-				}
-				else {
-					psi_inv.diagonal().array() += 1.0;
-				}
+				CalcInverseOnSparsityPattern<T_chol, T_mat>(chol_facts_[cluster_i], psi_inv);
 			}
 			else {
 				T_mat L_inv;
@@ -7744,20 +7718,7 @@ namespace GPBoost {
 				else {
 					TriangularSolve<T_mat, T_mat, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), Id_[cluster_i], L_inv, false);
 				}
-				if (only_at_non_zeros_of_psi) {
-					//find out sparsity pattern where psi_inv is needed for gradient
-					if (num_re_group_total_ == 0) {
-						std::shared_ptr<T_mat> psi = GetForCluster(re_comps_, cluster_i, 0)[0]->GetZSigmaZt();
-						psi_inv = *psi;
-					}
-					else {
-						CalcZSigmaZt(psi_inv, cluster_i);
-					}
-					CalcLtLGivenSparsityPattern<T_mat>(L_inv, psi_inv, true);
-				}
-				else {
-					psi_inv = L_inv.transpose() * L_inv;//Note: this is the computational bottleneck for large data when psi=ZSigmaZt and its Cholesky factor is sparse (but its usually not run, only when calculating the Fisher information)
-				}
+				psi_inv = L_inv.transpose() * L_inv;//Note: this is the computational bottleneck for large data when psi=ZSigmaZt and its Cholesky factor is sparse (but its usually not run, only when calculating the Fisher information)
 			}
 		}// end CalcPsiInv for sparse matrices
 		template <class T_aux = T_mat, typename std::enable_if <std::is_same<den_mat_t, T_aux>::value>::type* = nullptr >
@@ -7765,29 +7726,8 @@ namespace GPBoost {
 			if (gp_approx_ == "vecchia" || gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
 				Log::REFatal("'CalcPsiInv': this is not implemented for the approximation '%s' ", gp_approx_.c_str());
 			}
-			if (use_woodbury_identity_) {//typically currently not called as use_woodbury_identity_ is only true for grouped REs only i.e. sparse matrices
-				den_mat_t MInvSqrtZt;
-				den_mat_t ZtRInv = Zt_[cluster_i];
-				if (has_weights_ && gauss_likelihood_) {
-					ZtRInv = Zt_[cluster_i] * weights_[cluster_i].asDiagonal();
-				}
-				if (num_re_group_total_ == 1 && num_comps_total_ == 1) {//only one random effect -> ZtZ_ is diagonal
-					MInvSqrtZt = sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array().inverse().matrix().asDiagonal() * ZtRInv;
-				}
-				else {
-					TriangularSolve<den_mat_t, den_mat_t, den_mat_t>(chol_facts_[cluster_i].CholFactMatrix(), ZtRInv, MInvSqrtZt, false);
-				}
-				psi_inv = -MInvSqrtZt.transpose() * MInvSqrtZt;
-				if (has_weights_ && gauss_likelihood_) {
-					psi_inv.diagonal().array() += weights_[cluster_i].array();
-				}
-				else {
-					psi_inv.diagonal().array() += 1.0;
-				}
-			}
-			else {
-				CalcInverseGivenCholeskyFactor(chol_facts_[cluster_i].CholFactMatrix(), psi_inv);
-			}
+			CHECK(!use_woodbury_identity_);
+			CalcInverseGivenCholeskyFactor(chol_facts_[cluster_i].CholFactMatrix(), psi_inv);
 		}// end CalcPsiInv for dense matrices
 
 		/*!
