@@ -106,7 +106,7 @@ namespace GPBoost {
 		/*!
 		* \brief Solve A X = B. Contrary to Eigen::LLT::solve(), this returns the solution and not an expression. A
 		*		right-hand side with several columns is solved with 'TriangularSolveInPlace', i.e., in parallel or with
-		*		OpenBLAS, whereas Eigen solves it in a single thread
+		*		the BLAS library, whereas Eigen solves it in a single thread
 		*/
 		template <typename Rhs>
 		typename Rhs::PlainObject solve(const Eigen::MatrixBase<Rhs>& B) const {

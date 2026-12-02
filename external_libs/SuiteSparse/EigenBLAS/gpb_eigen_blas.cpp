@@ -24,10 +24,10 @@
 // remaining BLAS/LAPACK routines declared by SuiteSparse_config.h belong to
 // other SuiteSparse packages that GPBoost does not bundle.
 //
-// The double precision kernels call OpenBLAS instead of Eigen if GPBoost uses
-// one, see GPBoost/blas_backend.h. Otherwise, large products (gemm, syrk),
-// triangular solves (trsm), and Cholesky factorizations (potrf) use GPBoost's
-// parallel tiled routines.
+// The double precision kernels call the BLAS library that GPBoost uses, if
+// any (OpenBLAS, MKL, or Accelerate), see GPBoost/blas_backend.h. Otherwise,
+// large products (gemm, syrk), triangular solves (trsm), and Cholesky
+// factorizations (potrf) use GPBoost's parallel tiled routines.
 
 #ifdef GPB_SUITESPARSE_INTERNAL_BLAS
 

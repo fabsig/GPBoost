@@ -67,12 +67,17 @@ jobs:
         run: |
           python -m pip install ./python-package
 
-      # see the same check in the CI workflow. On macOS, scipy can use Apple's Accelerate instead of
-      # OpenBLAS, and GPBoost then uses its own code
+      # see the same check in the CI workflow. On macOS, GPBoost uses Apple's Accelerate, which is
+      # also the library of the scipy wheels for macOS 14 and later, so that the tests run with it
       - name: Check that GPBoost uses the OpenBLAS library of scipy (Windows)
         if: runner.os == 'Windows'
         run: |
           python -c "import gpboost; blas = gpboost.get_blas(); print('BLAS:', blas); assert blas.startswith('OpenBLAS'), blas"
+
+      - name: Check that GPBoost uses Apple's Accelerate (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python -c "import gpboost; blas = gpboost.get_blas(); print('BLAS:', blas); assert blas == 'Accelerate', blas"
 
       - name: Run Python tests
         run: |

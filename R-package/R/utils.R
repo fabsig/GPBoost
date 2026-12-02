@@ -487,18 +487,20 @@ gpb.suppress.num.threads.message <- function() {
 #' @title Get the BLAS library used for dense matrix calculations
 #' @description Returns the BLAS and LAPACK library that GPBoost uses for dense Cholesky
 #'              factorizations, inverses, and triangular solves, and for the dense parts of sparse
-#'              Cholesky factorizations. This is OpenBLAS if R uses OpenBLAS as its BLAS library or if the
-#'              package has been built with OpenBLAS (as on Windows if Rtools provides OpenBLAS), and
-#'              GPBoost's own code based on Eigen otherwise.
+#'              Cholesky factorizations. This is OpenBLAS or Intel MKL if R uses it as its BLAS library,
+#'              OpenBLAS if the package has been built with it (as on Windows if Rtools provides
+#'              OpenBLAS), Apple's Accelerate on macOS 13.3 or later, and GPBoost's own code based on
+#'              Eigen otherwise.
 #'
-#'              OpenBLAS is considerably faster for large dense matrices, e.g., for Gaussian processes
-#'              without approximation, and for Cholesky factorizations of sparse matrices with dense
-#'              parts, e.g., for Vecchia approximations with non-Gaussian likelihoods and for crossed
-#'              grouped random effects. OpenBLAS uses the number of threads of GPBoost, see
-#'              \code{\link{gpb.set.num.threads}}, and it is not used in calculations that GPBoost itself
-#'              runs in parallel.
+#'              Such a library is considerably faster for large dense matrices, e.g., for Gaussian
+#'              processes without approximation, and for Cholesky factorizations of sparse matrices with
+#'              dense parts, e.g., for Vecchia approximations with non-Gaussian likelihoods and for crossed
+#'              grouped random effects. OpenBLAS and MKL use the number of threads of GPBoost, see
+#'              \code{\link{gpb.set.num.threads}}, whereas Accelerate chooses its number of threads
+#'              itself. The library is not used in calculations that GPBoost itself runs in parallel.
 #' @return A \code{character} of length one: the configuration of OpenBLAS as reported by OpenBLAS
-#'         (version, build options, and CPU type), or \code{"builtin"} if GPBoost uses its own code
+#'         (version, build options, and CPU type), the version of MKL, or \code{"Accelerate"}, and
+#'         \code{"builtin"} if GPBoost uses its own code
 #' @author Fabio Sigrist
 #' @examples
 #' gpb.get.blas()
@@ -508,12 +510,13 @@ gpb.get.blas <- function() {
   return(.Call(GPB_GetBLAS_R))
 }
 
-#' @title Set whether OpenBLAS is used for dense matrix calculations
-#' @description Sets whether GPBoost uses OpenBLAS, if it is available, or its own code for dense matrix
-#'              calculations, see \code{\link{gpb.get.blas}}. The two give slightly different results due
-#'              to rounding, and the results of OpenBLAS can also differ slightly between types of CPUs.
-#' @param blas A \code{character}: \code{"auto"} uses OpenBLAS if it is available, which is the
-#'             default when the package is loaded, and \code{"builtin"} uses GPBoost's own code
+#' @title Set whether a BLAS library is used for dense matrix calculations
+#' @description Sets whether GPBoost uses a BLAS library (OpenBLAS, MKL, or Accelerate), if one is
+#'              available, or its own code for dense matrix calculations, see \code{\link{gpb.get.blas}}.
+#'              The two give slightly different results due to rounding, and the results of a BLAS
+#'              library can also differ slightly between types of CPUs.
+#' @param blas A \code{character}: \code{"auto"} uses the BLAS library if one is available, which is
+#'             the default when the package is loaded, and \code{"builtin"} uses GPBoost's own code
 #' @return This function does not return anything
 #' @author Fabio Sigrist
 #' @examples
@@ -532,12 +535,13 @@ gpb.set.blas <- function(blas) {
   return(invisible(NULL))
 }
 
-# Uses OpenBLAS if R uses it, unless the package links OpenBLAS itself. On Debian and Ubuntu, the BLAS library
-# of OpenBLAS that R reports contains only the BLAS routines, and the complete OpenBLAS library is R's LAPACK library.
-# With FlexiBLAS (e.g., on Fedora and RHEL), R reports the name of the BLAS backend instead of a file, and the
-# OpenBLAS library of the backend is found among the files that are mapped into the process on Linux. Files of
-# FlexiBLAS itself and the OpenBLAS libraries of numpy and scipy (e.g., loaded with reticulate) are not candidates,
-# and if several candidates remain, GPBoost's own code is used, since it is unclear which one R uses
+# Uses OpenBLAS or MKL if R uses it, unless the package links OpenBLAS itself, and Accelerate on macOS otherwise.
+# On Debian and Ubuntu, the BLAS library of OpenBLAS that R reports contains only the BLAS routines, and the complete
+# OpenBLAS library is R's LAPACK library. With FlexiBLAS (e.g., on Fedora and RHEL), R reports the name of the BLAS
+# backend instead of a file, and the OpenBLAS library of the backend is found among the files that are mapped into the
+# process on Linux. Files of FlexiBLAS itself and the OpenBLAS libraries of numpy and scipy (e.g., loaded with
+# reticulate) are not candidates, and if several candidates remain, GPBoost's own code is used, since it is unclear
+# which one R uses
 .onLoad <- function(libname, pkgname) {
   if (gpb.get.blas() == "builtin") {
     if (.Platform$OS.type == "windows") {
@@ -555,10 +559,13 @@ gpb.set.blas <- function(blas) {
           blas_libraries <- c(blas_libraries, openblas_files)
         }
       }
+      if (Sys.info()[["sysname"]] == "Darwin") {
+        blas_libraries <- c(blas_libraries, "/System/Library/Frameworks/Accelerate.framework/Accelerate")
+      }
     }
     for (blas_library in blas_libraries[nzchar(blas_libraries)]) {
       .Call(
-        GPB_LoadOpenBLAS_R
+        GPB_LoadBLAS_R
         , enc2utf8(blas_library)
       )
       if (gpb.get.blas() != "builtin") {

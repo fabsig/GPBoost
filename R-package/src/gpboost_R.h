@@ -1011,16 +1011,16 @@ GPBOOST_C_EXPORT SEXP GPB_SetDefaultNumParallelThreads_R(
 GPBOOST_C_EXPORT SEXP GPB_SuppressAutoNumParallelThreadsMessage_R();
 
 /*!
-* \brief Use an OpenBLAS library for dense matrix calculations, see 'GPB_LoadOpenBLAS'
+* \brief Use a BLAS library for dense matrix calculations, see 'GPB_LoadBLAS'
 * \param library_path Path of the shared library file (UTF-8)
 * \return R NULL value
 */
-GPBOOST_C_EXPORT SEXP GPB_LoadOpenBLAS_R(
+GPBOOST_C_EXPORT SEXP GPB_LoadBLAS_R(
 	SEXP library_path
 );
 
 /*!
-* \brief Set whether a registered OpenBLAS library is used for dense matrix calculations
+* \brief Set whether a registered BLAS library is used for dense matrix calculations
 * \param blas "auto" or "builtin"
 * \return R NULL value
 */

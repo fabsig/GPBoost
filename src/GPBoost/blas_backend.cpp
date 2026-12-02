@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -32,15 +34,25 @@ namespace GPBoost {
 
 	namespace {
 
-		// All routines are nullptr as long as no OpenBLAS library is registered
-		OpenBLASFunctions openblas;
-		std::string openblas_config;
-		int openblas_parallel = 0;
+		// Routines of the registered library (OpenBLAS, MKL, or Accelerate). All are nullptr as long as none is registered,
+		//	and the functions for the threads of OpenBLAS also if another library is registered
+		OpenBLASFunctions blas;
+		std::string blas_description;
+		int blas_threading = 0;
 		std::atomic<bool> blas_switched_off(false);
 
-		// Values of openblas_get_parallel()
+		// Values of 'blas_threading', see 'CallWithThreads()': the ones of openblas_get_parallel() for OpenBLAS
+		//	(0 = sequential, 1 = own threads, 2 = OpenMP), and MKL with a number of threads for each calling thread.
+		//	Accelerate chooses its threads itself (0)
 		const int OPENBLAS_PTHREADS = 1;
 		const int OPENBLAS_OPENMP = 2;
+		const int MKL_THREADS_PER_CALLER = 3;
+
+		// MKL_Set_Num_Threads_Local() of a registered MKL
+		int (*mkl_set_num_threads_local)(int) = nullptr;
+
+		// Interface of MKL with 64-bit integers, a flag in the value of MKL_Set_Interface_Layer()
+		const int MKL_INTERFACE_ILP64 = 1;
 
 		// Calls of OpenBLAS with its own threads that are running (from several threads of the process), and the number of
 		//	threads of OpenBLAS before the first of them, which the last of them restores
@@ -48,7 +60,7 @@ namespace GPBoost {
 		int num_running_calls = 0;
 		int num_threads_outside_calls = 0;
 
-		// Calls with fewer floating point operations use a single thread of OpenBLAS, since starting more threads
+		// Calls with fewer floating point operations use a single thread of OpenBLAS or MKL, since starting more threads
 		// costs more than they gain. For the Cholesky factorization, the break-even point is at about n = 800 on
 		// a laptop with six performance cores, both for OpenBLAS with its own threads and with OpenMP
 		const double MIN_FLOPS_MULTIPLE_THREADS = 1.5e8;
@@ -61,8 +73,8 @@ namespace GPBoost {
 		bool InParallelRegion() {
 #ifdef _OPENMP
 #if _OPENMP >= 200805
-			// also an inactive region (a single thread) counts, so that whether OpenBLAS is used does not depend on
-			// the number of threads
+			// also an inactive region (a single thread) counts, so that whether the BLAS library is used does not depend
+			// on the number of threads
 			return omp_get_level() > 0;
 #else
 			return omp_in_parallel() != 0;
@@ -133,48 +145,78 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Calls an OpenBLAS routine with a single thread or with the number of threads of OpenMP, depending on
-		*		the number of floating point operations
+		* \brief Calls a routine of the registered library with a single thread or with the number of threads of OpenMP,
+		*		depending on the number of floating point operations. Accelerate uses its own choice
 		*/
 		template <typename Call>
 		void CallWithThreads(double flops, const Call& call) {
 			const int num_threads = flops < MIN_FLOPS_MULTIPLE_THREADS ? 1 : omp_get_max_threads();
-			if (openblas_parallel == OPENBLAS_PTHREADS) {
+			if (blas_threading == OPENBLAS_PTHREADS) {
 				// OpenBLAS's own threads: their number is a setting of the whole process. It is restored afterwards, so that
 				// other users of the library in the process (e.g., scipy) are not affected, also by concurrent calls
 				{
 					std::lock_guard<std::mutex> lock(openblas_threads_mutex);
 					if (num_running_calls == 0) {
-						num_threads_outside_calls = openblas.get_num_threads();
+						num_threads_outside_calls = blas.get_num_threads();
 					}
 					++num_running_calls;
-					if (openblas.get_num_threads() != num_threads) {
-						openblas.set_num_threads(num_threads);
+					if (blas.get_num_threads() != num_threads) {
+						blas.set_num_threads(num_threads);
 					}
 				}
 				call();
 				std::lock_guard<std::mutex> lock(openblas_threads_mutex);
 				--num_running_calls;
-				if (num_running_calls == 0 && openblas.get_num_threads() != num_threads_outside_calls) {
-					openblas.set_num_threads(num_threads_outside_calls);
+				if (num_running_calls == 0 && blas.get_num_threads() != num_threads_outside_calls) {
+					blas.set_num_threads(num_threads_outside_calls);
 				}
 			}
-			else if (openblas_parallel == OPENBLAS_OPENMP && num_threads < omp_get_max_threads()) {
+			else if (blas_threading == OPENBLAS_OPENMP && num_threads < omp_get_max_threads()) {
 				// OpenBLAS with OpenMP uses the number of threads of OpenMP (if it uses the same OpenMP runtime as GPBoost)
 				ParallelThreadsScope single_thread(num_threads);
 				call();
+			}
+			else if (blas_threading == MKL_THREADS_PER_CALLER) {
+				// the number of threads of MKL for calls from this thread only; the previous value 0 means MKL's default
+				const int num_threads_before = mkl_set_num_threads_local(num_threads);
+				call();
+				mkl_set_num_threads_local(num_threads_before);
 			}
 			else {
 				call();
 			}
 		}
 
-		bool IsComplete(const OpenBLASFunctions& functions) {
+		bool HasRoutines(const OpenBLASFunctions& functions) {
 			return functions.dgemm != nullptr && functions.dgemv != nullptr && functions.dsyrk != nullptr &&
 				functions.dtrsm != nullptr && functions.dtrsv != nullptr && functions.dpotrf != nullptr &&
-				functions.dpotri != nullptr && functions.get_parallel != nullptr &&
-				functions.get_num_threads != nullptr && functions.set_num_threads != nullptr &&
-				functions.get_config != nullptr;
+				functions.dpotri != nullptr;
+		}
+
+		bool IsComplete(const OpenBLASFunctions& functions) {
+			return HasRoutines(functions) && functions.get_parallel != nullptr && functions.get_num_threads != nullptr &&
+				functions.set_num_threads != nullptr && functions.get_config != nullptr;
+		}
+
+		void RegisterLibrary(const OpenBLASFunctions& functions, const std::string& description, int threading) {
+			blas = functions;
+			blas_description = description;
+			blas_threading = threading;
+		}
+
+		/*!
+		* \brief True if MKL_INTERFACE_LAYER chooses the interface of MKL with 64-bit integers (e.g., "ILP64" or "GNU,ILP64")
+		*/
+		bool EnvironmentChoosesMKLILP64() {
+			const char* layer = std::getenv("MKL_INTERFACE_LAYER");
+			if (layer == nullptr) {
+				return false;
+			}
+			std::string layer_upper(layer);
+			for (char& c : layer_upper) {
+				c = (char)std::toupper((unsigned char)c);
+			}
+			return layer_upper.find("ILP64") != std::string::npos;
 		}
 
 #if defined(_WIN32)
@@ -221,31 +263,93 @@ namespace GPBoost {
 		}
 #endif
 
+		/*!
+		* \brief Finds the BLAS and LAPACK routines whose names are the ones of the Fortran interface (e.g., dgemm) with
+		*		a prefix and a suffix (e.g., the trailing underscore)
+		*/
+		void FindRoutines(LibraryHandle library, const std::string& prefix, const std::string& suffix,
+			OpenBLASFunctions& functions) {
+			FindSymbol(library, prefix + "dgemm" + suffix, functions.dgemm);
+			FindSymbol(library, prefix + "dgemv" + suffix, functions.dgemv);
+			FindSymbol(library, prefix + "dsyrk" + suffix, functions.dsyrk);
+			FindSymbol(library, prefix + "dtrsm" + suffix, functions.dtrsm);
+			FindSymbol(library, prefix + "dtrsv" + suffix, functions.dtrsv);
+			FindSymbol(library, prefix + "dpotrf" + suffix, functions.dpotrf);
+			FindSymbol(library, prefix + "dpotri" + suffix, functions.dpotri);
+		}
+
+		bool RegisterOpenBLAS(LibraryHandle library) {
+			for (const std::string prefix : { "", "scipy_" }) {
+				OpenBLASFunctions functions;
+				FindRoutines(library, prefix, "_", functions);
+				FindSymbol(library, prefix + "openblas_get_parallel", functions.get_parallel);
+				FindSymbol(library, prefix + "openblas_get_num_threads", functions.get_num_threads);
+				FindSymbol(library, prefix + "openblas_set_num_threads", functions.set_num_threads);
+				FindSymbol(library, prefix + "openblas_get_config", functions.get_config);
+				if (IsComplete(functions) && std::strstr(functions.get_config(), "USE64BITINT") == nullptr) {
+					SetOpenBLAS(functions);
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool RegisterMKL(LibraryHandle library) {
+			OpenBLASFunctions functions;
+			FindRoutines(library, "", "_", functions);
+			int (*set_num_threads_local)(int) = nullptr;
+			int (*set_interface_layer)(int) = nullptr;
+			void (*get_version_string)(char*, int) = nullptr;
+			FindSymbol(library, "MKL_Set_Num_Threads_Local", set_num_threads_local);
+			FindSymbol(library, "MKL_Set_Interface_Layer", set_interface_layer);
+			FindSymbol(library, "MKL_Get_Version_String", get_version_string);
+			if (!HasRoutines(functions) || set_num_threads_local == nullptr || set_interface_layer == nullptr ||
+				get_version_string == nullptr) {
+				return false;
+			}
+			// An invalid value returns the interface without changing it, or -1 if no routine of MKL has been called yet.
+			//	The first call then uses the interface given by MKL_INTERFACE_LAYER, with 32-bit integers by default
+			const int interface_layer = set_interface_layer(-1);
+			bool uses_64bit_integers;
+			if (interface_layer >= 0) {
+				uses_64bit_integers = (interface_layer & MKL_INTERFACE_ILP64) != 0;
+			}
+			else {
+				uses_64bit_integers = EnvironmentChoosesMKLILP64();
+			}
+			if (uses_64bit_integers) {
+				return false;
+			}
+			// MKL documents a buffer of at least 198 characters
+			char version[256];
+			get_version_string(version, (int)sizeof(version));
+			mkl_set_num_threads_local = set_num_threads_local;
+			RegisterLibrary(functions, version, MKL_THREADS_PER_CALLER);
+			return true;
+		}
+
+		bool RegisterAccelerate(LibraryHandle library) {
+			// the current BLAS and LAPACK of Accelerate with 32-bit integers (macOS 13.3 and later). Their names have the
+			//	suffix $NEWLAPACK, which no other library uses. The routines without suffix are an old LAPACK version
+			OpenBLASFunctions functions;
+			FindRoutines(library, "", "$NEWLAPACK", functions);
+			if (!HasRoutines(functions)) {
+				return false;
+			}
+			RegisterLibrary(functions, "Accelerate", 0);
+			return true;
+		}
+
 	}  // namespace
 
-	bool LoadOpenBLAS(const std::string& library_path) {
+	bool LoadBLAS(const std::string& library_path) {
 		LibraryHandle library = OpenLibrary(library_path);
 		if (library == nullptr) {
 			return false;
 		}
-		for (const std::string prefix : { "", "scipy_" }) {
-			OpenBLASFunctions functions;
-			FindSymbol(library, prefix + "dgemm_", functions.dgemm);
-			FindSymbol(library, prefix + "dgemv_", functions.dgemv);
-			FindSymbol(library, prefix + "dsyrk_", functions.dsyrk);
-			FindSymbol(library, prefix + "dtrsm_", functions.dtrsm);
-			FindSymbol(library, prefix + "dtrsv_", functions.dtrsv);
-			FindSymbol(library, prefix + "dpotrf_", functions.dpotrf);
-			FindSymbol(library, prefix + "dpotri_", functions.dpotri);
-			FindSymbol(library, prefix + "openblas_get_parallel", functions.get_parallel);
-			FindSymbol(library, prefix + "openblas_get_num_threads", functions.get_num_threads);
-			FindSymbol(library, prefix + "openblas_set_num_threads", functions.set_num_threads);
-			FindSymbol(library, prefix + "openblas_get_config", functions.get_config);
-			if (IsComplete(functions) && std::strstr(functions.get_config(), "USE64BITINT") == nullptr) {
-				SetOpenBLAS(functions);
-				// the library stays loaded for the rest of the process
-				return true;
-			}
+		if (RegisterOpenBLAS(library) || RegisterMKL(library) || RegisterAccelerate(library)) {
+			// the library stays loaded for the rest of the process
+			return true;
 		}
 		CloseLibrary(library);
 		return false;
@@ -253,9 +357,7 @@ namespace GPBoost {
 
 	void SetOpenBLAS(const OpenBLASFunctions& functions) {
 		CHECK(IsComplete(functions));
-		openblas = functions;
-		openblas_config = functions.get_config();
-		openblas_parallel = functions.get_parallel();
+		RegisterLibrary(functions, functions.get_config(), functions.get_parallel());
 	}
 
 	void SetBLAS(const std::string& blas) {
@@ -271,14 +373,14 @@ namespace GPBoost {
 	}
 
 	std::string GetBLAS() {
-		if (openblas.dpotrf == nullptr || blas_switched_off) {
+		if (blas.dpotrf == nullptr || blas_switched_off) {
 			return "builtin";
 		}
-		return openblas_config;
+		return blas_description;
 	}
 
 	bool UseBLAS() {
-		return openblas.dpotrf != nullptr && !blas_switched_off && !InParallelRegion();
+		return blas.dpotrf != nullptr && !blas_switched_off && !InParallelRegion();
 	}
 
 	bool UseTiledCholesky(int n) {
@@ -422,7 +524,7 @@ namespace GPBoost {
 		const int lda = std::max(n, 1);
 		int info = 0;
 		CallWithThreads((double)n * n * n / 3., [&]() {
-			openblas.dpotrf("L", &n, A, &lda, &info, 1);
+			blas.dpotrf("L", &n, A, &lda, &info, 1);
 		});
 		CHECK(info >= 0);
 		return info == 0;
@@ -432,7 +534,7 @@ namespace GPBoost {
 		const int lda = std::max(n, 1);
 		int info = 0;
 		CallWithThreads(2. * n * n * n / 3., [&]() {
-			openblas.dpotri("L", &n, A, &lda, &info, 1);
+			blas.dpotri("L", &n, A, &lda, &info, 1);
 		});
 		CHECK(info >= 0);
 		return info == 0;
@@ -443,7 +545,7 @@ namespace GPBoost {
 		const double one = 1.;
 		const char* transa = transpose ? "T" : "N";
 		CallWithThreads((double)n * n * num_cols, [&]() {
-			openblas.dtrsm("L", "L", transa, "N", &n, &num_cols, &one, L, &lda, B, &lda, 1, 1, 1, 1);
+			blas.dtrsm("L", "L", transa, "N", &n, &num_cols, &one, L, &lda, B, &lda, 1, 1, 1, 1);
 		});
 	}
 
@@ -451,21 +553,21 @@ namespace GPBoost {
 		const double* alpha, const double* A, const int* lda, const double* B, const int* ldb,
 		const double* beta, double* C, const int* ldc) {
 		CallWithThreads(2. * (*m) * (*n) * (*k), [&]() {
-			openblas.dgemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, 1, 1);
+			blas.dgemm(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, 1, 1);
 		});
 	}
 
 	void DgemvBLAS(const char* trans, const int* m, const int* n, const double* alpha, const double* A,
 		const int* lda, const double* x, const int* incx, const double* beta, double* y, const int* incy) {
 		CallWithThreads(2. * (*m) * (*n), [&]() {
-			openblas.dgemv(trans, m, n, alpha, A, lda, x, incx, beta, y, incy, 1);
+			blas.dgemv(trans, m, n, alpha, A, lda, x, incx, beta, y, incy, 1);
 		});
 	}
 
 	void DsyrkBLAS(const char* uplo, const char* trans, const int* n, const int* k, const double* alpha,
 		const double* A, const int* lda, const double* beta, double* C, const int* ldc) {
 		CallWithThreads((double)(*n) * (*n) * (*k), [&]() {
-			openblas.dsyrk(uplo, trans, n, k, alpha, A, lda, beta, C, ldc, 1, 1);
+			blas.dsyrk(uplo, trans, n, k, alpha, A, lda, beta, C, ldc, 1, 1);
 		});
 	}
 
@@ -475,20 +577,20 @@ namespace GPBoost {
 		const bool left = (*side == 'L' || *side == 'l');
 		const double flops = left ? (double)(*m) * (*m) * (*n) : (double)(*m) * (*n) * (*n);
 		CallWithThreads(flops, [&]() {
-			openblas.dtrsm(side, uplo, transa, diag, m, n, alpha, A, lda, B, ldb, 1, 1, 1, 1);
+			blas.dtrsm(side, uplo, transa, diag, m, n, alpha, A, lda, B, ldb, 1, 1, 1, 1);
 		});
 	}
 
 	void DtrsvBLAS(const char* uplo, const char* trans, const char* diag, const int* n, const double* A,
 		const int* lda, double* x, const int* incx) {
 		CallWithThreads((double)(*n) * (*n), [&]() {
-			openblas.dtrsv(uplo, trans, diag, n, A, lda, x, incx, 1, 1, 1);
+			blas.dtrsv(uplo, trans, diag, n, A, lda, x, incx, 1, 1, 1);
 		});
 	}
 
 	void DpotrfBLAS(const char* uplo, const int* n, double* A, const int* lda, int* info) {
 		CallWithThreads((double)(*n) * (*n) * (*n) / 3., [&]() {
-			openblas.dpotrf(uplo, n, A, lda, info, 1);
+			blas.dpotrf(uplo, n, A, lda, info, 1);
 		});
 	}
 

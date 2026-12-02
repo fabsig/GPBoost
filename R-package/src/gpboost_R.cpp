@@ -1226,11 +1226,11 @@ SEXP GPB_SuppressAutoNumParallelThreadsMessage_R() {
 	return R_NilValue;
 }
 
-SEXP GPB_LoadOpenBLAS_R(SEXP library_path) {
+SEXP GPB_LoadBLAS_R(SEXP library_path) {
 	const char* library_path_ptr = Rf_translateCharUTF8(Rf_asChar(library_path));
 	int success;
 	R_API_BEGIN();
-	CHECK_CALL(GPB_LoadOpenBLAS(library_path_ptr, &success));
+	CHECK_CALL(GPB_LoadBLAS(library_path_ptr, &success));
 	R_API_END();
 	return R_NilValue;
 }
@@ -1626,7 +1626,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"GPB_GetMaxNumParallelThreads_R"   , (DL_FUNC)&GPB_GetMaxNumParallelThreads_R   , 1},
   {"GPB_SetDefaultNumParallelThreads_R", (DL_FUNC)&GPB_SetDefaultNumParallelThreads_R, 1},
   {"GPB_SuppressAutoNumParallelThreadsMessage_R", (DL_FUNC)&GPB_SuppressAutoNumParallelThreadsMessage_R, 0},
-  {"GPB_LoadOpenBLAS_R"               , (DL_FUNC)&GPB_LoadOpenBLAS_R               , 1},
+  {"GPB_LoadBLAS_R"                   , (DL_FUNC)&GPB_LoadBLAS_R                   , 1},
   {"GPB_SetBLAS_R"                    , (DL_FUNC)&GPB_SetBLAS_R                    , 1},
   {"GPB_GetBLAS_R"                    , (DL_FUNC)&GPB_GetBLAS_R                    , 0},
   {"GPB_SetPredictionData_R"          , (DL_FUNC)&GPB_SetPredictionData_R          , 16},

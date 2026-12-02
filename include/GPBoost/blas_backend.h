@@ -9,10 +9,11 @@
 #ifndef GPB_BLAS_BACKEND_H_
 #define GPB_BLAS_BACKEND_H_
 
-// Optional use of an OpenBLAS library for dense Cholesky factorizations, inverses, and triangular solves, and for
-// the dense kernels of the supernodal factorization of the bundled CHOLMOD. GPBoost does not link a BLAS library:
-// the R and Python packages register an OpenBLAS that is already loaded in their process or that the package
-// links statically, and GPBoost's own code (Eigen) is used if there is none.
+// Optional use of an optimized BLAS and LAPACK library (OpenBLAS, Intel MKL, or Apple's Accelerate) for dense
+// Cholesky factorizations, inverses, and triangular solves, and for the dense kernels of the supernodal factorization
+// of the bundled CHOLMOD. GPBoost does not link a BLAS library: the R and Python packages register a library that is
+// already loaded in their process, Accelerate on macOS, or an OpenBLAS that the package links statically, and
+// GPBoost's own code (Eigen) is used if there is none.
 
 #include <cstddef>
 #include <string>
@@ -48,13 +49,14 @@ namespace GPBoost {
 	};
 
 	/*!
-	* \brief Use the OpenBLAS library in a shared library file. Nothing changes if the file cannot be loaded, is not
-	*		OpenBLAS, or uses 64-bit integers. The symbols of OpenBLAS may have the prefix 'scipy_', as in the
-	*		OpenBLAS of the Python package scipy
+	* \brief Use the BLAS and LAPACK library in a shared library file: OpenBLAS, whose symbols may have the prefix
+	*		'scipy_' as in the OpenBLAS of the Python package scipy, Intel MKL (its single dynamic library mkl_rt), or
+	*		Apple's Accelerate (macOS 13.3 or later). Nothing changes if the file cannot be loaded, is none of them, or
+	*		uses 64-bit integers
 	* \param library_path Path of the shared library (UTF-8)
 	* \return True if the library is used from now on
 	*/
-	bool LoadOpenBLAS(const std::string& library_path);
+	bool LoadBLAS(const std::string& library_path);
 
 	/*!
 	* \brief Use an OpenBLAS library that is linked into GPBoost
@@ -63,25 +65,25 @@ namespace GPBoost {
 	void SetOpenBLAS(const OpenBLASFunctions& functions);
 
 	/*!
-	* \brief Set whether a registered OpenBLAS library is used ("auto") or GPBoost's own code ("builtin")
+	* \brief Set whether a registered BLAS library is used ("auto") or GPBoost's own code ("builtin")
 	*/
 	void SetBLAS(const std::string& blas);
 
 	/*!
-	* \brief Description of the BLAS library that is used, i.e., the configuration of OpenBLAS, or "builtin" if
-	*		GPBoost uses its own code
+	* \brief Description of the BLAS library that is used: the configuration of OpenBLAS, the version of Intel MKL, or
+	*		"Accelerate", and "builtin" if GPBoost uses its own code
 	*/
 	std::string GetBLAS();
 
 	/*!
-	* \brief True if the calling thread uses OpenBLAS: one has been registered, it has not been switched off, and
-	*		the thread is not in a parallel region of OpenMP. In parallel regions, GPBoost's own code is used, since
-	*		the threads of OpenBLAS would compete with the ones of the region
+	* \brief True if the calling thread uses the registered BLAS library: one has been registered, it has not been
+	*		switched off, and the thread is not in a parallel region of OpenMP. In parallel regions, GPBoost's own code is
+	*		used, since the threads of the library would compete with the ones of the region
 	*/
 	bool UseBLAS();
 
 	/*!
-	* \brief Cholesky factorization A = L L^T with OpenBLAS (dpotrf). Use only if 'UseBLAS()' is true
+	* \brief Cholesky factorization A = L L^T with the registered BLAS library (dpotrf). Use only if 'UseBLAS()' is true
 	* \param[in,out] A Column-major n x n matrix whose lower triangle is overwritten by L. Its strictly upper
 	*		triangle is neither read nor changed
 	* \param n Dimension
@@ -151,8 +153,8 @@ namespace GPBoost {
 	void TrsmRightLowerTransposeBuiltin(int m, int n, double alpha, const double* L, int ldl, double* B, int ldb);
 
 	/*!
-	* \brief Inverse (L L^T)^-1 given the lower triangular Cholesky factor L with OpenBLAS (dpotri). Use only if
-	*		'UseBLAS()' is true
+	* \brief Inverse (L L^T)^-1 given the lower triangular Cholesky factor L with the registered BLAS library (dpotri).
+	*		Use only if 'UseBLAS()' is true
 	* \param[in,out] A Column-major n x n matrix with L in its lower triangle, which is overwritten by the lower
 	*		triangle of the inverse. Its strictly upper triangle is neither read nor changed
 	* \param n Dimension
@@ -161,8 +163,8 @@ namespace GPBoost {
 	bool CholeskyInverseBLAS(double* A, int n);
 
 	/*!
-	* \brief Solve L X = B or L^T X = B with OpenBLAS (dtrsm) for a lower triangular L. Use only if 'UseBLAS()' is
-	*		true
+	* \brief Solve L X = B or L^T X = B with the registered BLAS library (dtrsm) for a lower triangular L. Use only if
+	*		'UseBLAS()' is true
 	* \param L Column-major n x n matrix with L in its lower triangle
 	* \param n Dimension
 	* \param[in,out] B Column-major n x num_cols right-hand side, which is overwritten by the solution X

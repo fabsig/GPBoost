@@ -2,21 +2,22 @@
 % Please edit documentation in R/utils.R
 \name{gpb.set.blas}
 \alias{gpb.set.blas}
-\title{Set whether OpenBLAS is used for dense matrix calculations}
+\title{Set whether a BLAS library is used for dense matrix calculations}
 \usage{
 gpb.set.blas(blas)
 }
 \arguments{
-\item{blas}{A \code{character}: \code{"auto"} uses OpenBLAS if it is available, which is the
-default when the package is loaded, and \code{"builtin"} uses GPBoost's own code}
+\item{blas}{A \code{character}: \code{"auto"} uses the BLAS library if one is available, which is
+the default when the package is loaded, and \code{"builtin"} uses GPBoost's own code}
 }
 \value{
 This function does not return anything
 }
 \description{
-Sets whether GPBoost uses OpenBLAS, if it is available, or its own code for dense matrix
-             calculations, see \code{\link{gpb.get.blas}}. The two give slightly different results due
-             to rounding, and the results of OpenBLAS can also differ slightly between types of CPUs.
+Sets whether GPBoost uses a BLAS library (OpenBLAS, MKL, or Accelerate), if one is
+             available, or its own code for dense matrix calculations, see \code{\link{gpb.get.blas}}.
+             The two give slightly different results due to rounding, and the results of a BLAS
+             library can also differ slightly between types of CPUs.
 }
 \examples{
 gpb.set.blas("builtin")

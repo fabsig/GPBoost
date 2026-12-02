@@ -1,6 +1,6 @@
 context("blas")
 
-# Restores whether OpenBLAS is used as it was before a test, also if an expectation fails
+# Restores whether the BLAS library is used as it was before a test, also if an expectation fails
 restore_blas <- function(blas_before) {
   if (blas_before == "builtin") {
     gpb.set.blas("builtin")
@@ -17,7 +17,7 @@ test_that("the BLAS library can be queried and switched off", {
   gpb.set.blas("builtin")
   expect_equal(gpb.get.blas(), "builtin")
   gpb.set.blas("auto")
-  expect_match(gpb.get.blas(), "^(builtin$|OpenBLAS)")
+  expect_match(gpb.get.blas(), "^(builtin$|OpenBLAS|Intel|Accelerate$)")
   expect_error(gpb.set.blas("openblas"))
   expect_error(gpb.set.blas(1))
 
@@ -47,7 +47,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   Sigma <- Sigma_all[1:n, 1:n] + diag(cov_pars[1], n)
   y <- as.vector(t(chol(Sigma)) %*% qnorm(sim_rand_unif(n = n, init_c = 0.817)))
 
-  test_that("OpenBLAS and GPBoost's own code give the same results for an exact Gaussian process", {
+  test_that("The BLAS library and GPBoost's own code give the same results for an exact Gaussian process", {
 
     blas_before <- gpb.get.blas()
     on.exit(restore_blas(blas_before), add = TRUE)
@@ -80,7 +80,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   })
 
-  test_that("OpenBLAS and GPBoost's own code give the same results for sparse Cholesky factorizations", {
+  test_that("The BLAS library and GPBoost's own code give the same results for sparse Cholesky factorizations", {
 
     blas_before <- gpb.get.blas()
     on.exit(restore_blas(blas_before), add = TRUE)

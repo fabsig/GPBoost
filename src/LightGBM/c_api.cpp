@@ -3006,10 +3006,10 @@ int GPB_SuppressAutoNumParallelThreadsMessage() {
 	API_END();
 }
 
-int GPB_LoadOpenBLAS(const char* library_path,
+int GPB_LoadBLAS(const char* library_path,
 	int* success) {
 	API_BEGIN();
-	success[0] = GPBoost::LoadOpenBLAS(std::string(library_path)) ? 1 : 0;
+	success[0] = GPBoost::LoadBLAS(std::string(library_path)) ? 1 : 0;
 	API_END();
 }
 

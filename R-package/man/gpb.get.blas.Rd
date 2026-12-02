@@ -8,21 +8,23 @@ gpb.get.blas()
 }
 \value{
 A \code{character} of length one: the configuration of OpenBLAS as reported by OpenBLAS
-        (version, build options, and CPU type), or \code{"builtin"} if GPBoost uses its own code
+        (version, build options, and CPU type), the version of MKL, or \code{"Accelerate"}, and
+        \code{"builtin"} if GPBoost uses its own code
 }
 \description{
 Returns the BLAS and LAPACK library that GPBoost uses for dense Cholesky
              factorizations, inverses, and triangular solves, and for the dense parts of sparse
-             Cholesky factorizations. This is OpenBLAS if R uses OpenBLAS as its BLAS library or if the
-             package has been built with OpenBLAS (as on Windows if Rtools provides OpenBLAS), and
-             GPBoost's own code based on Eigen otherwise.
+             Cholesky factorizations. This is OpenBLAS or Intel MKL if R uses it as its BLAS library,
+             OpenBLAS if the package has been built with it (as on Windows if Rtools provides
+             OpenBLAS), Apple's Accelerate on macOS 13.3 or later, and GPBoost's own code based on
+             Eigen otherwise.
 
-             OpenBLAS is considerably faster for large dense matrices, e.g., for Gaussian processes
-             without approximation, and for Cholesky factorizations of sparse matrices with dense
-             parts, e.g., for Vecchia approximations with non-Gaussian likelihoods and for crossed
-             grouped random effects. OpenBLAS uses the number of threads of GPBoost, see
-             \code{\link{gpb.set.num.threads}}, and it is not used in calculations that GPBoost itself
-             runs in parallel.
+             Such a library is considerably faster for large dense matrices, e.g., for Gaussian
+             processes without approximation, and for Cholesky factorizations of sparse matrices with
+             dense parts, e.g., for Vecchia approximations with non-Gaussian likelihoods and for crossed
+             grouped random effects. OpenBLAS and MKL use the number of threads of GPBoost, see
+             \code{\link{gpb.set.num.threads}}, whereas Accelerate chooses its number of threads
+             itself. The library is not used in calculations that GPBoost itself runs in parallel.
 }
 \examples{
 gpb.get.blas()
