@@ -15,10 +15,9 @@ Returns the number of threads that OMP currently uses for parallelization, i.e.
              \code{omp_get_max_threads()}. Note that a team of threads can be smaller than this if
              the OpenMP runtime limits it, in particular through the limit of the contention group
              (\code{OMP_THREAD_LIMIT}).
-             Note that models for which the number of threads has been specified via the
-             \code{num_parallel_threads} argument of \code{\link{GPModel}} are not affected by
-             this number: such models set (and reset) the number of threads themselves whenever
-             they do calculations.
+             Note that this is not necessarily the number of threads that a \code{\link{GPModel}}
+             or the tree-boosting uses: they set the number of threads themselves, see
+             \code{\link{gpb.set.num.threads}}.
 }
 \examples{
 num_threads <- gpb.get.num.threads()

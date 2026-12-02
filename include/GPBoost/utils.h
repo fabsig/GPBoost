@@ -172,6 +172,23 @@ namespace GPBoost {
 	}
 
 	/*!
+	* \brief Sets the number of threads that OMP uses for the boosting part of the library. As in LightGBM, it is not
+	*		restored afterwards
+	* \param num_threads The parameter 'num_threads' of the boosting. If it is not positive,
+	*		'DefaultNumParallelThreads()' is used, i.e., the number of threads of a 'GPModel' for which no number of
+	*		threads is specified, so that both parts of the GPBoost algorithm use the same number of threads by
+	*		default: alternating numbers of threads are very slow with some OpenMP runtimes (e.g., libgomp)
+	*/
+	inline void SetNumParallelThreadsBoosting(int num_threads) {
+		if (num_threads > 0) {
+			SetNumParallelThreads(num_threads);
+		}
+		else {
+			SetNumParallelThreads(DefaultNumParallelThreads());
+		}
+	}
+
+	/*!
 	* \brief Sets the number of threads used by OMP and Eigen and restores the previously used numbers of threads when
 	*		the object goes out of scope again.
 	*		Both 'omp_set_num_threads()' and 'Eigen::setNbThreads()' change the number of threads of the entire process

@@ -72,6 +72,66 @@ namespace GPBoost {
 #endif
 		}
 
+		typedef Eigen::Map<den_mat_t, 0, Eigen::OuterStride<>> MapMat;
+		typedef Eigen::Map<const den_mat_t, 0, Eigen::OuterStride<>> ConstMapMat;
+
+		// Smallest number of floating point operations per thread of these routines: starting a thread costs more than it
+		//	saves for less
+		const double MIN_FLOPS_PER_THREAD_BUILTIN = 4e6;
+
+		/*! \brief Number of threads for a parallel loop over 'num_tasks' tasks with 'flops' floating point operations in total */
+		int NumThreadsBuiltin(double flops, int num_tasks) {
+			if (InParallelRegion()) {
+				return 1;
+			}
+			const double num_threads = std::min({ (double)omp_get_max_threads(), (double)num_tasks, flops / MIN_FLOPS_PER_THREAD_BUILTIN });
+			return std::max(1, (int)num_threads);
+		}
+
+		/*!
+		* \brief C += alpha op(A) op(B) for an m x n matrix C with Eigen's sequential kernel. A product of Eigen expressions
+		*		would start threads itself outside of a parallel region. A column-major matrix is the transpose of the
+		*		row-major matrix with the same data
+		*/
+		template <int StorageOrderA, int StorageOrderB>
+		void GemmSequential(int m, int n, int k, double alpha, const double* A, int lda, const double* B, int ldb,
+			double* C, int ldc) {
+			Eigen::internal::gemm_blocking_space<Eigen::ColMajor, double, double, Eigen::Dynamic, Eigen::Dynamic, Eigen::Dynamic>
+				blocking(m, n, k, 1, true);
+			Eigen::internal::general_matrix_matrix_product<Eigen::Index, double, StorageOrderA, false, double, StorageOrderB, false,
+				Eigen::ColMajor, 1>::run(m, n, k, A, lda, B, ldb, C, 1, ldc, alpha, blocking);
+		}
+		void GemmSequential(bool transpose_A, bool transpose_B, int m, int n, int k, double alpha, const double* A, int lda,
+			const double* B, int ldb, double* C, int ldc) {
+			if (transpose_A) {
+				if (transpose_B) {
+					GemmSequential<Eigen::RowMajor, Eigen::RowMajor>(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+				}
+				else {
+					GemmSequential<Eigen::RowMajor, Eigen::ColMajor>(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+				}
+			}
+			else {
+				if (transpose_B) {
+					GemmSequential<Eigen::ColMajor, Eigen::RowMajor>(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+				}
+				else {
+					GemmSequential<Eigen::ColMajor, Eigen::ColMajor>(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+				}
+			}
+		}
+
+		/*! \brief C = beta C for an m x n matrix C */
+		void ScaleMatrix(int m, int n, double beta, double* C, int ldc) {
+			MapMat C_map(C, m, n, Eigen::OuterStride<>(ldc));
+			if (beta == 0.) {
+				C_map.setZero();
+			}
+			else if (beta != 1.) {
+				C_map *= beta;
+			}
+		}
+
 		/*!
 		* \brief Calls an OpenBLAS routine with a single thread or with the number of threads of OpenMP, depending on
 		*		the number of floating point operations
@@ -226,7 +286,6 @@ namespace GPBoost {
 	}
 
 	int CholeskyBuiltin(double* A, int n, int lda) {
-		typedef Eigen::Map<den_mat_t, 0, Eigen::OuterStride<>> MapMat;
 		if (!UseTiledCholesky(n)) {
 			MapMat A_map(A, n, n, Eigen::OuterStride<>(lda));
 			return (int)Eigen::internal::llt_inplace<double, Eigen::Lower>::blocked(A_map);
@@ -273,6 +332,89 @@ namespace GPBoost {
 			}
 		}
 		return -1;
+	}
+
+	void GemmBuiltin(bool transpose_A, bool transpose_B, int m, int n, int k, double alpha, const double* A, int lda,
+		const double* B, int ldb, double beta, double* C, int ldc) {
+		const int num_tile_rows = (m + BUILTIN_TILE_SIZE - 1) / BUILTIN_TILE_SIZE;
+		const int num_tile_cols = (n + BUILTIN_TILE_SIZE - 1) / BUILTIN_TILE_SIZE;
+		const int num_tiles = num_tile_rows * num_tile_cols;
+		const int num_threads = NumThreadsBuiltin(2. * m * n * k, num_tiles);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+		for (int tile = 0; tile < num_tiles; ++tile) {
+			const int first_row = (tile % num_tile_rows) * BUILTIN_TILE_SIZE;
+			const int first_col = (tile / num_tile_rows) * BUILTIN_TILE_SIZE;
+			const int rows = std::min(BUILTIN_TILE_SIZE, m - first_row);
+			const int cols = std::min(BUILTIN_TILE_SIZE, n - first_col);
+			double* C_tile = C + (size_t)first_col * ldc + first_row;
+			ScaleMatrix(rows, cols, beta, C_tile, ldc);
+			if (k > 0 && alpha != 0.) {
+				// the rows of op(A) and the columns of op(B) of the tile
+				const double* A_tile = transpose_A ? A + (size_t)first_row * lda : A + first_row;
+				const double* B_tile = transpose_B ? B + first_col : B + (size_t)first_col * ldb;
+				GemmSequential(transpose_A, transpose_B, rows, cols, k, alpha, A_tile, lda, B_tile, ldb, C_tile, ldc);
+			}
+		}
+	}
+
+	void SyrkLowerBuiltin(int n, int k, double alpha, const double* A, int lda, double beta, double* C, int ldc) {
+		const int num_tile_rows = (n + BUILTIN_TILE_SIZE - 1) / BUILTIN_TILE_SIZE;
+		// the tiles (i, j) with j <= i, enumerated row by row
+		const int num_tiles = num_tile_rows * (num_tile_rows + 1) / 2;
+		const int num_threads = NumThreadsBuiltin((double)n * n * k, num_tiles);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+		for (int tile = 0; tile < num_tiles; ++tile) {
+			int i = 0;
+			int j = tile;
+			while (j > i) {
+				j -= i + 1;
+				++i;
+			}
+			const int first_row = i * BUILTIN_TILE_SIZE;
+			const int first_col = j * BUILTIN_TILE_SIZE;
+			const int rows = std::min(BUILTIN_TILE_SIZE, n - first_row);
+			const int cols = std::min(BUILTIN_TILE_SIZE, n - first_col);
+			double* C_tile = C + (size_t)first_col * ldc + first_row;
+			if (i == j) {
+				MapMat C_diag(C_tile, rows, rows, Eigen::OuterStride<>(ldc));
+				if (beta == 0.) {
+					C_diag.triangularView<Eigen::Lower>().setZero();
+				}
+				else if (beta != 1.) {
+					C_diag.triangularView<Eigen::Lower>() *= beta;
+				}
+				if (k > 0 && alpha != 0.) {
+					const ConstMapMat A_rows(A + first_row, rows, k, Eigen::OuterStride<>(lda));
+					C_diag.selfadjointView<Eigen::Lower>().rankUpdate(A_rows, alpha);
+				}
+			}
+			else {
+				ScaleMatrix(rows, cols, beta, C_tile, ldc);
+				if (k > 0 && alpha != 0.) {
+					GemmSequential(false, true, rows, cols, k, alpha, A + first_row, lda, A + first_col, lda, C_tile, ldc);
+				}
+			}
+		}
+	}
+
+	void TrsmRightLowerTransposeBuiltin(int m, int n, double alpha, const double* L, int ldl, double* B, int ldb) {
+		const ConstMapMat L_map(L, n, n, Eigen::OuterStride<>(ldl));
+		const int num_blocks = (m + BUILTIN_TILE_SIZE - 1) / BUILTIN_TILE_SIZE;
+		const int num_threads = NumThreadsBuiltin((double)m * n * n, num_blocks);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+		for (int b = 0; b < num_blocks; ++b) {
+			const int first_row = b * BUILTIN_TILE_SIZE;
+			MapMat B_block(B + first_row, std::min(BUILTIN_TILE_SIZE, m - first_row), n, Eigen::OuterStride<>(ldb));
+			if (alpha == 0.) {
+				B_block.setZero();
+			}
+			else {
+				if (alpha != 1.) {
+					B_block *= alpha;
+				}
+				L_map.triangularView<Eigen::Lower>().transpose().solveInPlace<Eigen::OnTheRight>(B_block);
+			}
+		}
 	}
 
 	bool CholeskyBLAS(double* A, int n) {

@@ -134,9 +134,8 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 			}
 			auto param = Config::Str2Map(parameters);
 			config_.Set(param);
-			if (config_.num_threads > 0) {
-				GPBoost::SetNumParallelThreads(config_.num_threads);
-			}
+			re_model_ = re_model;
+			SetNumThreads();
 			// create boosting
 			if (config_.input_model.size() > 0) {
 				Log::Warning("Continued train from model is not supported for c_api,\n"
@@ -164,6 +163,28 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 		}
 
 		~Booster() {
+		}
+
+		/*!
+		* \brief Determines the number of threads of the boosting and sets it. In the GPBoost algorithm, a number of
+		*		threads that is specified only for the boosting or only for the GPModel is used for both of them, since
+		*		alternating numbers of threads are very slow with some OpenMP runtimes (e.g., libgomp). The number is
+		*		determined only when the booster is created and when 'num_threads' is reset: the tree learner allocates
+		*		buffers per thread (e.g., for linear trees), so a later change of the default of the session must not
+		*		change it
+		*/
+		void SetNumThreads() {
+			num_threads_ = config_.num_threads;
+			if (re_model_ != nullptr) {
+				re_model_->SetNumThreadsBoosting(config_.num_threads);
+				if (num_threads_ <= 0) {
+					num_threads_ = re_model_->GetNumParallelThreads();
+				}
+			}
+			if (num_threads_ <= 0) {
+				num_threads_ = GPBoost::DefaultNumParallelThreads();
+			}
+			GPBoost::SetNumParallelThreads(num_threads_);
 		}
 
 		// Some checks for GPBoost algorithm:
@@ -403,8 +424,8 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 			config_.Set(param);
 
-			if (config_.num_threads > 0) {
-				GPBoost::SetNumParallelThreads(config_.num_threads);
+			if (param.count("num_threads") > 0) {
+				SetNumThreads();
 			}
 
 			if (param.count("objective")) {
@@ -442,7 +463,9 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 		bool TrainOneIter() {
 			UNIQUE_LOCK(mutex_)
-				return boosting_->TrainOneIter(nullptr, nullptr);
+				// A data set that has been constructed since the last iteration has set its own number of threads
+				GPBoost::SetNumParallelThreadsBoosting(num_threads_);
+			return boosting_->TrainOneIter(nullptr, nullptr);
 		}
 
 		void Refit(const int32_t* leaf_preds, int32_t nrow, int32_t ncol) {
@@ -458,7 +481,8 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 		bool TrainOneIter(const score_t* gradients, const score_t* hessians) {
 			UNIQUE_LOCK(mutex_)
-				return boosting_->TrainOneIter(gradients, hessians);
+				GPBoost::SetNumParallelThreadsBoosting(num_threads_);
+			return boosting_->TrainOneIter(gradients, hessians);
 		}
 
 		void RollbackOneIter() {
@@ -943,6 +967,10 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 		std::vector<std::vector<std::unique_ptr<Metric>>> valid_metrics_;
 		/*! \brief Training objective function */
 		std::unique_ptr<ObjectiveFunction> objective_fun_;
+		/*! \brief GPModel of the GPBoost algorithm, or nullptr if there is none */
+		REModel* re_model_ = nullptr;
+		/*! \brief Number of threads of the boosting, see 'SetNumThreads()' */
+		int num_threads_ = 0;
 		/*! \brief mutex for threading safe call */
 		mutable yamc::alternate::shared_mutex mutex_;
 	};
@@ -1022,9 +1050,7 @@ int LGBM_DatasetCreateFromFile(const char* filename,
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	DatasetLoader loader(config, nullptr, 1, filename);
 	if (reference == nullptr) {
 		if (Network::num_machines() == 1) {
@@ -1054,9 +1080,7 @@ int LGBM_DatasetCreateFromSampledColumn(double** sample_data,
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	DatasetLoader loader(config, nullptr, 1, nullptr);
 	*out = loader.ConstructFromSampleData(sample_data, sample_indices, ncol, num_per_col,
 		num_sample_row,
@@ -1170,9 +1194,7 @@ int LGBM_DatasetCreateFromMats(int32_t nmat,
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	std::unique_ptr<Dataset> ret;
 	int32_t total_nrow = 0;
 	for (int j = 0; j < nmat; ++j) {
@@ -1266,9 +1288,7 @@ int LGBM_DatasetCreateFromCSR(const void* indptr,
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	std::unique_ptr<Dataset> ret;
 	auto get_row_fun = RowFunctionFromCSR<int>(indptr, indptr_type, indices, data, data_type, nindptr, nelem);
 	int32_t nrow = static_cast<int32_t>(nindptr - 1);
@@ -1338,9 +1358,7 @@ int LGBM_DatasetCreateFromCSRFunc(void* get_row_funptr,
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	std::unique_ptr<Dataset> ret;
 	int32_t nrow = num_rows;
 	if (reference == nullptr) {
@@ -1413,9 +1431,7 @@ int LGBM_DatasetCreateFromCSC(const void* col_ptr,
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	std::unique_ptr<Dataset> ret;
 	int32_t nrow = static_cast<int32_t>(num_row);
 	if (reference == nullptr) {
@@ -1498,9 +1514,7 @@ int LGBM_DatasetGetSubset(
 	auto param = Config::Str2Map(parameters);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	auto full_dataset = reinterpret_cast<const Dataset*>(handle);
 	CHECK_GT(num_used_row_indices, 0);
 	const int32_t lower = 0;
@@ -1938,9 +1952,7 @@ int LGBM_BoosterPredictForFile(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
 	ref_booster->Predict(start_iteration, num_iteration, predict_type, data_filename, data_has_header,
 		config, result_filename);
@@ -2017,9 +2029,7 @@ int LGBM_BoosterPredictForCSR(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
 	auto get_row_fun = RowFunctionFromCSR<int>(indptr, indptr_type, indices, data, data_type, nindptr, nelem);
 	int nrow = static_cast<int>(nindptr - 1);
@@ -2051,9 +2061,7 @@ int LGBM_BoosterPredictSparseOutput(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	if (matrix_type == C_API_MATRIX_TYPE_CSR) {
 		if (num_col_or_row <= 0) {
 			Log::Fatal("The number of columns should be greater than zero.");
@@ -2146,9 +2154,7 @@ int LGBM_BoosterPredictForCSRSingleRow(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
 	auto get_row_fun = RowFunctionFromCSR<int>(indptr, indptr_type, indices, data, data_type, nindptr, nelem);
 	ref_booster->SetSingleRowPredictor(start_iteration, num_iteration, predict_type, config);
@@ -2179,9 +2185,7 @@ int LGBM_BoosterPredictForCSRSingleRowFastInit(BoosterHandle handle,
 		data_type,
 		static_cast<int32_t>(num_col)));
 
-	if (fastConfig_ptr->config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(fastConfig_ptr->config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(fastConfig_ptr->config.num_threads);
 
 	fastConfig_ptr->booster->SetSingleRowPredictor(start_iteration, num_iteration, predict_type, fastConfig_ptr->config);
 
@@ -2227,9 +2231,7 @@ int LGBM_BoosterPredictForCSC(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	int num_threads = OMP_NUM_THREADS();
 	int ncol = static_cast<int>(ncol_ptr - 1);
 	std::vector<std::vector<CSC_RowIterator>> iterators(num_threads, std::vector<CSC_RowIterator>());
@@ -2272,9 +2274,7 @@ int LGBM_BoosterPredictForMat(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
 	auto get_row_fun = RowPairFunctionFromDenseMatric(data, nrow, ncol, data_type, is_row_major);
 	ref_booster->Predict(start_iteration, num_iteration, predict_type, nrow, ncol, get_row_fun,
@@ -2297,9 +2297,7 @@ int LGBM_BoosterPredictForMatSingleRow(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
 	auto get_row_fun = RowPairFunctionFromDenseMatric(data, 1, ncol, data_type, is_row_major);
 	ref_booster->SetSingleRowPredictor(start_iteration, num_iteration, predict_type, config);
@@ -2323,9 +2321,7 @@ int LGBM_BoosterPredictForMatSingleRowFastInit(BoosterHandle handle,
 		data_type,
 		ncol));
 
-	if (fastConfig_ptr->config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(fastConfig_ptr->config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(fastConfig_ptr->config.num_threads);
 
 	fastConfig_ptr->booster->SetSingleRowPredictor(start_iteration, num_iteration, predict_type, fastConfig_ptr->config);
 
@@ -2363,9 +2359,7 @@ int LGBM_BoosterPredictForMats(BoosterHandle handle,
 	auto param = Config::Str2Map(parameter);
 	Config config;
 	config.Set(param);
-	if (config.num_threads > 0) {
-		GPBoost::SetNumParallelThreads(config.num_threads);
-	}
+	GPBoost::SetNumParallelThreadsBoosting(config.num_threads);
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
 	auto get_row_fun = RowPairFunctionFromDenseRows(data, ncol, data_type);
 	ref_booster->Predict(start_iteration, num_iteration, predict_type, nrow, ncol, get_row_fun, config, out_result, out_len);

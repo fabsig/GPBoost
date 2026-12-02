@@ -54,12 +54,14 @@ relax_tolerance_nll <- function(tol) {
 }
 
 # Reported once per test run: testthat sources the helper files once, before the
-# test files, for test_dir(), test_file() and test_check() alike
+# test files, for test_dir(), test_file() and test_check() alike. The BLAS library is
+# reported also when the tolerances are set explicitly, so that the log of every run
+# shows whether OpenBLAS or GPBoost's own code was tested
 local({
   env <- Sys.getenv("GPBOOST_STRICT_TOLERANCES")
   message(sprintf(
-    "[GPBoost tests] strict tolerances are %s  (GPBOOST_STRICT_TOLERANCES = %s)",
+    "[GPBoost tests] BLAS %s, strict tolerances are %s  (GPBOOST_STRICT_TOLERANCES = %s)",
+    sQuote(gpb.get.blas()),
     if (gpb_use_strict_tolerances()) "ENABLED" else "DISABLED",
-    if (nzchar(env)) sQuote(env) else sprintf("unset, defaulting to %s with BLAS %s on this platform",
-                                              .Platform$OS.type, sQuote(gpb.get.blas()))))
+    if (nzchar(env)) sQuote(env) else sprintf("unset, defaulting to %s on this platform", .Platform$OS.type)))
 })

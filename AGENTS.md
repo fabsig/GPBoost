@@ -30,8 +30,14 @@ over both the cores and that quota, and the limits of the OpenMP runtime itself 
 in particular the limit of the contention group (`OMP_THREAD_LIMIT`). `MaxNumParallelThreads()` is the
 largest number that GPBoost uses on its own and thus the upper limit for the default of the session;
 a `num_parallel_threads` that is given for a single model is deliberately not limited by it. The
-boosting parameter `num_threads` is independent of all of this: `0`, its default, means the default
-number of threads of OpenMP.
+boosting parameter `num_threads` follows the same default: `0`, its default, means the default of the
+session, see `SetNumParallelThreadsBoosting()` in `include/GPBoost/utils.h`. In the GPBoost
+algorithm, a number of threads that is specified only for the boosting or only for the `GPModel` is
+used for both of them, see `Booster::SetNumThreads()` in `src/LightGBM/c_api.cpp` and
+`REModel::SetNumThreadsBoosting()`. Alternating numbers of threads are very slow with libgomp: on a
+Linux server with 64 cores and 128 hyperthreads, the GPBoost algorithm was 15 to 200 times slower
+when the boosting used 128 threads and the `GPModel` 64. Unlike the operations of a `GPModel`, the
+boosting does not restore the previous number of threads.
 
 Everything in the library that changes the number of threads of the process has to go through
 `GPBoost::SetNumParallelThreads()` in `include/GPBoost/utils.h` and not call `omp_set_num_threads()`

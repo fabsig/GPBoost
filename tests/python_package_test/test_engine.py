@@ -463,8 +463,10 @@ def test_multiclass_prediction_early_stopping():
 
 def test_multi_class_error():
     X, y = load_digits(n_class=10, return_X_y=True)
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
     params = {'objective': 'multiclass', 'num_classes': 10, 'metric': 'multi_error',
-              'num_leaves': 4, 'verbose': -1}
+              'num_leaves': 4, 'verbose': -1, 'force_col_wise': True}
     gpb_data = gpb.Dataset(X, label=y)
     est = gpb.train(params, gpb_data, num_boost_round=10)
     predict_default = est.predict(X)
@@ -903,10 +905,13 @@ def test_pandas_categorical():
     X[cat_cols_actual] = X[cat_cols_actual].astype('category')
     X_test[cat_cols_actual] = X_test[cat_cols_actual].astype('category')
     cat_values = [X[col].cat.categories.tolist() for col in cat_cols_to_store]
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
     params = {
         'objective': 'binary',
         'metric': 'binary_logloss',
-        'verbose': -1
+        'verbose': -1,
+        'force_col_wise': True
     }
     gpb_train = gpb.Dataset(X, y)
     gbm0 = gpb.train(params, gpb_train, num_boost_round=10)
@@ -1293,15 +1298,19 @@ def test_monotone_penalty_max():
     y = trainset_constrained_model.label
     x3_negatively_correlated_with_y = x[:, 2]
     trainset_unconstrained_model = gpb.Dataset(x3_negatively_correlated_with_y.reshape(-1, 1), label=y)
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the predictions of the two models then differ in the last digits
     params_constrained_model = {
         'monotone_constraints': monotone_constraints,
         'monotone_penalty': penalization_parameter,
         "max_depth": max_depth,
         "gpu_use_dp": True,
+        "force_col_wise": True,
     }
     params_unconstrained_model = {
         "max_depth": max_depth,
         "gpu_use_dp": True,
+        "force_col_wise": True,
     }
 
     unconstrained_model = gpb.train(params_unconstrained_model, trainset_unconstrained_model, 10)
@@ -2419,8 +2428,11 @@ def test_interaction_constraints():
     num_features = X.shape[1]
     train_data = gpb.Dataset(X, label=y)
     # check that constraint containing all features is equivalent to no constraint
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
     params = {'verbose': -1,
-              'seed': 0}
+              'seed': 0,
+              'force_col_wise': True}
     est = gpb.train(params, train_data, num_boost_round=10)
     pred1 = est.predict(X)
     est = gpb.train(dict(params, interaction_constraints=[list(range(num_features))]), train_data,
@@ -2445,6 +2457,50 @@ def test_interaction_constraints():
     est = gpb.train(dict(params, interaction_constraints=[[0] + list(range(2, num_features)),
                                                           [1] + list(range(2, num_features))]),
                     train_data, num_boost_round=10)
+
+
+def test_interaction_constraints_feature_names():
+    # every feature name used to be parsed as index 0, constraints given as tuples were ignored, and the
+    # Dataset received tuples and numpy arrays in a format with spaces, which separate parameters
+    X, y = load_boston(return_X_y=True)
+    num_features = X.shape[1]
+    # names with a space are stored with '_' instead, both forms must be accepted
+    feature_names = ['x {}'.format(i) for i in range(num_features)]
+    params = {'objective': 'regression', 'verbose': -1, 'seed': 0}
+    constraints = [[0, 1, 2], [2, 3, 4, 5], list(range(6, num_features))]
+
+    def train_and_predict(interaction_constraints):
+        train_data = gpb.Dataset(X, label=y, feature_name=feature_names)
+        est = gpb.train(dict(params, interaction_constraints=interaction_constraints), train_data,
+                        num_boost_round=10)
+        return est.predict(X)
+
+    pred_indices = train_and_predict(constraints)
+    assert not np.allclose(pred_indices, train_and_predict(None))
+    constraints_names = [[feature_names[i] for i in constraint] for constraint in constraints]
+    constraints_names[1][0] = 'x_2'
+    np.testing.assert_allclose(train_and_predict(constraints_names), pred_indices)
+    constraints_mixed = [constraints_names[0], constraints[1], constraints_names[2]]
+    np.testing.assert_allclose(train_and_predict(constraints_mixed), pred_indices)
+    constraints_tuples = [tuple(constraint) for constraint in constraints]
+    np.testing.assert_allclose(train_and_predict(constraints_tuples), pred_indices)
+    constraints_arrays = [np.array(constraint) for constraint in constraints]
+    np.testing.assert_allclose(train_and_predict(constraints_arrays), pred_indices)
+    # cv() creates its boosters in the same way
+    cv_results = []
+    for interaction_constraints in (constraints, constraints_names):
+        cv_results.append(gpb.cv(dict(params, interaction_constraints=interaction_constraints),
+                                 gpb.Dataset(X, label=y, feature_name=feature_names), num_boost_round=5,
+                                 nfold=2, stratified=False, seed=0))
+    np.testing.assert_allclose(cv_results[0]['l2-mean'], cv_results[1]['l2-mean'])
+    with pytest.raises(ValueError, match="Unknown feature 'z'"):
+        train_and_predict([['x 0', 'z']])
+    with pytest.raises(ValueError, match="out of range"):
+        train_and_predict([[0, num_features]])
+    with pytest.raises(TypeError, match="must be a list"):
+        train_and_predict([0, 1, 2])
+    with pytest.raises(TypeError, match="names or integer indices"):
+        train_and_predict([[0, 1.5]])
 
 
 def test_linear_trees(tmp_path):
@@ -2537,7 +2593,9 @@ def test_save_and_load_linear(tmp_path):
     X_train = np.concatenate([np.ones((X_train.shape[0], 1)), X_train], 1)
     X_train[:X_train.shape[0] // 2, 0] = 0
     y_train[:X_train.shape[0] // 2] = 1
-    params = {'linear_tree': True}
+    # The histogram algorithm (row-wise or column-wise) is otherwise chosen by timing, separately for every training,
+    # and the two can give different trees
+    params = {'linear_tree': True, 'force_col_wise': True}
     train_data_1 = gpb.Dataset(X_train, label=y_train, params=params)
     est_1 = gpb.train(params, train_data_1, num_boost_round=10, categorical_feature=[0])
     pred_1 = est_1.predict(X_train)

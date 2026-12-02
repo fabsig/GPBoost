@@ -376,7 +376,8 @@ of threads, or with \code{\link{gpb.set.default.num.threads}}. Setting
 num_parallel_threads = 1 disables the OpenMP parallelization of the model and can substantially
 increase the runtime. A single thread should be chosen deliberately, e.g., to distribute the
 resources among concurrent model fits or for a specific test; it is not required for correctness
-or reproducibility}
+or reproducibility. In the GPBoost algorithm, a number of threads that is specified only for the
+GPModel or only for the tree-boosting (parameter num_threads) is used for both of them}
 
 \item{GPU_use}{A \code{boolean}. If TRUE, GPU acceleration will be used if supported}
 

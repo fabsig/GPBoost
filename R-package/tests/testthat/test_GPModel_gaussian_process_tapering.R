@@ -150,6 +150,26 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov)), TOLERANCE_STRICT)
   })
   
+  test_that("Wendland covariance function with a Vecchia approximation ", {
+    # With all previous points as neighbors, the Vecchia approximation is exact. It calculates the dense covariance matrices
+    # of the neighbors from the coordinates, as no distances are saved
+    y <- eps + xi
+    cov_pars <- c(0.02, 1.2)
+    coord_test <- cbind(c(0.1,0.2,0.7),c(0.9,0.4,0.55))
+    capture.output( gp_model <- GPModel(gp_coords = coords, cov_function = "wendland",
+                                        cov_fct_taper_shape = 1, cov_fct_taper_range = 0.15), file='NUL')
+    nll_exact <- gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y)
+    pred_exact <- predict(gp_model, y = y, gp_coords_pred = coord_test, cov_pars = cov_pars, predict_var = TRUE)
+    capture.output( gp_model <- GPModel(gp_coords = coords, cov_function = "wendland",
+                                        cov_fct_taper_shape = 1, cov_fct_taper_range = 0.15,
+                                        gp_approx = "vecchia", num_neighbors = n - 1, vecchia_ordering = "none"), file='NUL')
+    gp_model$set_prediction_data(num_neighbors_pred = n)
+    expect_lt(abs(gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y) - nll_exact), TOLERANCE_STRICT)
+    pred <- predict(gp_model, y = y, gp_coords_pred = coord_test, cov_pars = cov_pars, predict_var = TRUE)
+    expect_lt(sum(abs(pred$mu - pred_exact$mu)), TOLERANCE_STRICT)
+    expect_lt(sum(abs(pred$var - pred_exact$var)), TOLERANCE_STRICT)
+  })
+  
   test_that("Gradients of tapered covariance functions ", {
 
     # The gradient of a tapered covariance matrix is the tapered gradient. The gradient is read off one gradient descent step

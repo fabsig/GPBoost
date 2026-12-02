@@ -37,14 +37,17 @@ A few key parameters:
                (in addition to the tree model) for calculating predictions on the validation data }
                \item{\code{leaves_newton_update} (default = FALSE): Set this to TRUE to do a Newton update step for the tree leaves 
                after the gradient step. Applies only to Gaussian process boosting (GPBoost algorithm) }
-               \item{num_threads: Number of threads. For the best speed, set this to
-                            the number of real CPU cores(\code{parallel::detectCores(logical = FALSE)}),
-                            not the number of threads (most CPU using hyper-threading to generate 2 threads
-                            per CPU core). For ordinary use, leave this unspecified to use the default
-                            number of threads. Setting num_threads = 1 disables the parallelization and can
-                            substantially increase the runtime. A single thread should be chosen
-                            deliberately, e.g., to distribute the resources among concurrent model fits or
-                            for a specific test; it is not required for correctness or reproducibility.}
+               \item{num_threads: Number of threads. If num_threads = 0 (the default), the default number
+                            of threads of the session is used, see \code{\link{gpb.get.default.num.threads}},
+                            which a \code{GPModel} without \code{num_parallel_threads} uses as well. This is
+                            normally the number of physical performance cores. For ordinary use, leave this
+                            unspecified to use the default number of threads. In the GPBoost algorithm, a
+                            number of threads that is specified only for the tree-boosting or only for the
+                            \code{GPModel} (\code{num_parallel_threads}) is used for both of them. Setting
+                            num_threads = 1 disables the parallelization and can substantially increase the
+                            runtime. A single thread should be chosen deliberately, e.g., to distribute the
+                            resources among concurrent model fits or for a specific test; it is not
+                            required for correctness or reproducibility.}
            }}
 
 \item{data}{a \code{gpb.Dataset} object, used for training. Some functions, such as \code{\link{gpb.cv}},

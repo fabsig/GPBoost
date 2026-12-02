@@ -177,8 +177,8 @@ if (Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS") {
       expected_fit <- list(
         cholesky = list(cov_pars = c(1.0661956334178793, 0.2837297651975412, 0.5263592091708343, 0.1241549552226316, -0.1278426999830472),
                         nll = 17.786924024394054, mu = c(0.8203132350256910, 0.6748932540516034), var = c(0.1473994314673764, 0.2194123496872413)),
-        iterative = list(cov_pars = c(1.0500984894271177, 0.2825297495763273, 0.5303031917393076, 0.1247721052087280, -0.1115663071020108),
-                         nll = 17.686097286506140, mu = c(0.8190867503409149, 0.6769534412570171), var = c(0.1481836457568746, 0.2186874796272994)))
+        iterative = list(cov_pars = c(1.0410513074049417, 0.2825117036462009, 0.5304750217357596, 0.1244834725673703, -0.0953183940478824),
+                         nll = 17.652436577991921, mu = c(0.8190867503409149, 0.6769534412570171), var = c(0.1481836457568746, 0.2186874796272994)))
       expected <- expected_fit[[inversion_method]]
       expect_equal(as.numeric(gp_model$get_cov_pars()), expected$cov_pars, tolerance = relax_tolerance(1e-8))
       expect_equal(as.numeric(gp_model$get_current_neg_log_likelihood()), expected$nll, tolerance = relax_tolerance(1e-8))

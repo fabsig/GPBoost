@@ -140,6 +140,25 @@ namespace GPBoost {
 		bool LikelihoodSupported(const string_t& likelihood) const;
 
 		/*!
+		* \brief Number of threads that has been specified for this model
+		* \return Number of threads, or a non-positive number if none has been specified
+		*/
+		int GetNumParallelThreads() const {
+			return num_parallel_threads_;
+		}
+
+		/*!
+		* \brief Sets the number of threads of the tree-boosting of the GPBoost algorithm in which this model is used.
+		*		If no number of threads has been specified for this model, its operations use this number, so that both
+		*		parts of the GPBoost algorithm use the same number of threads
+		* \param num_threads Parameter 'num_threads' of the boosting. If it is not positive, the default number of
+		*		threads is used
+		*/
+		void SetNumThreadsBoosting(int num_threads) {
+			num_threads_boosting_ = num_threads;
+		}
+
+		/*!
 		* \brief Transform from the latent to the response variable scale (often this is the inverse link function)
 		*			This is only used by the 'ConvertOutput()' function in regression_objective.hpp
 		*/
@@ -703,6 +722,18 @@ namespace GPBoost {
 
 	private:
 
+		/*!
+		* \brief Number of threads for the operations of this model: the number that has been specified for this model,
+		*		and otherwise the one of the tree-boosting in which it is used, see 'SetNumThreadsBoosting()'
+		* \return Number of threads, or a non-positive number for the default number of threads
+		*/
+		int NumParallelThreadsOfOperations() const {
+			if (num_parallel_threads_ > 0) {
+				return num_parallel_threads_;
+			}
+			return num_threads_boosting_;
+		}
+
 		string_t matrix_format_ = "den_mat_t";//den_mat_t, sp_mat_t, sp_mat_rm_t
 		std::unique_ptr<REModelTemplate<sp_mat_t, chol_cholmod_sp_mat_t>> re_model_sp_;
 		std::unique_ptr<REModelTemplate<sp_mat_rm_t, chol_cholmod_sp_mat_rm_t>> re_model_sp_rm_;
@@ -714,6 +745,8 @@ namespace GPBoost {
 		double likelihood_additional_param_ = -1.;
 		int seed_ = 0;
 		int num_parallel_threads_ = -1;
+		/*! \brief Parameter 'num_threads' of the tree-boosting in which this model is used, see 'SetNumThreadsBoosting()' */
+		int num_threads_boosting_ = -1;
 		bool GPU_use_ = false;
 		bool has_weights_ = false;
 		std::vector<double> weights_;

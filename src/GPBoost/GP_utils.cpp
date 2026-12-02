@@ -21,7 +21,7 @@ namespace GPBoost {
 	// C = A * B, or C = A^T * B without forming A^T if 'transpose_A' is true
 	static void MatmulDenseCPU(const den_mat_t& A, bool transpose_A, const den_mat_t& B, den_mat_t& C) {
 		if (transpose_A) {
-			C = A.transpose() * B;
+			CalcAtDB(A, nullptr, B, C);
 		}
 		else {
 			C = A * B;
@@ -165,6 +165,27 @@ namespace GPBoost {
 
 	void matmul(const Eigen::Transpose<const den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
 		MatmulDense(A_transposed.nestedExpression(), true, B, C, GPU_use);
+	}
+
+	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+		if (GPU_use) {
+			MatmulDense(A, true, den_mat_t(d.asDiagonal() * B), C, GPU_use);
+		}
+		else {
+			CalcAtDB(A, &d, B, C);
+		}
+	}
+
+	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use) {
+		if (!GPU_use) {
+			CalcAtDA(A, d, C);
+		}
+		else if (d == nullptr) {
+			MatmulDense(A, true, A, C, GPU_use);
+		}
+		else {
+			MatmulDense(A, true, den_mat_t(d->asDiagonal() * A), C, GPU_use);
+		}
 	}
 
 	void closest_distance(const den_mat_t& means,

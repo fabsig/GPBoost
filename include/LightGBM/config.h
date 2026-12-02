@@ -140,10 +140,10 @@ namespace LightGBM {
 
 		// alias = num_thread, nthread, nthreads, n_jobs
 		// desc = number of threads for GPBoost
-		// desc = ``0`` means default number of threads in OpenMP
+		// desc = ``0`` means the default number of threads of the session, which a ``GPModel`` without ``num_parallel_threads`` uses as well. This is normally the number of physical performance cores (hyper-threads are not counted), unless it has been set with ``gpb.set.default.num.threads()`` or ``gpb.tune.num.threads()`` in R or with ``set_default_num_threads()`` or ``tune_num_threads()`` in Python
 		// desc = for ordinary use, leave this unspecified so that the default number of threads is used, or keep a value that has explicitly been chosen by the user
+		// desc = in the GPBoost algorithm, a number of threads that is specified only for the tree-boosting or only for the ``GPModel`` (argument ``num_parallel_threads``) is used for both of them
 		// desc = setting this to ``1`` disables the parallelization and can substantially increase the runtime. A single thread should be chosen deliberately, e.g., to distribute the resources among concurrent model fits or for a specific test; it is not required for correctness or reproducibility
-		// desc = for the best speed, set this to the number of **real CPU cores**, not the number of threads (most CPUs use `hyper-threading <https://en.wikipedia.org/wiki/Hyper-threading>`__ to generate 2 threads per CPU core)
 		// desc = do not set it too large if your dataset is small (for instance, do not use 64 threads for a dataset with 10,000 rows)
 		// desc = be aware a task manager or any similar CPU monitoring tool might report that cores not being fully utilized. **This is normal**
 		// desc = for parallel learning, do not use all CPU cores because this will cause poor performance for the network communication
@@ -558,7 +558,7 @@ namespace LightGBM {
 		// desc = controls which features can appear in the same branch
 		// desc = by default interaction constraints are disabled, to enable them you can specify
 		// descl2 = for CLI, lists separated by commas, e.g. ``[0,1,2],[2,3]``
-		// descl2 = for Python-package, list of lists, e.g. ``[[0, 1, 2], [2, 3]]``
+		// descl2 = for Python-package, list of lists of feature names or indices, e.g. ``[["var1", "var2", "var3"], ["var3", "var4"]]`` or ``[[0, 1, 2], [2, 3]]``. Indices are 0-based, where ``0`` is the first feature
 		// descl2 = for R-package, list of character or numeric vectors, e.g. ``list(c("var1", "var2", "var3"), c("var3", "var4"))`` or ``list(c(1L, 2L, 3L), c(3L, 4L))``. Numeric vectors should use 1-based indexing, where ``1L`` is the first feature, ``2L`` is the second feature, etc
 		// desc = any two features can only appear in the same branch only if there exists a constraint containing both features
 		std::string interaction_constraints = "";

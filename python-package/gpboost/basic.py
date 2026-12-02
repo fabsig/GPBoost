@@ -117,9 +117,8 @@ def get_num_threads():
     This is omp_get_max_threads(). Note that a team of threads can be smaller than this if the OpenMP
     runtime limits it, in particular through the limit of the contention group ('OMP_THREAD_LIMIT').
 
-    Note that models for which the number of threads has been specified via the
-    'num_parallel_threads' argument of GPModel are not affected by this number: such models set
-    (and reset) the number of threads themselves whenever they do calculations.
+    Note that this is not necessarily the number of threads that a GPModel or the tree-boosting uses:
+    they set the number of threads themselves, see set_num_threads().
 
     Returns
     -------
@@ -137,9 +136,13 @@ def get_num_threads():
 def set_num_threads(num_threads):
     """Set the number of threads used by OMP and Eigen in the entire process.
 
-    Note that models for which the number of threads has been specified via the
-    'num_parallel_threads' argument of GPModel are not affected by this: such models set (and
-    reset) the number of threads themselves whenever they do calculations.
+    Note that this does not change the number of threads that GPBoost uses for its own calculations:
+    a GPModel sets (and resets) the number of threads whenever it does calculations, and the
+    tree-boosting sets the number of threads whenever a data set or a booster is created or a
+    prediction is made. Both use the default number of threads of the session, see
+    get_default_num_threads(), unless a number of threads is specified for them (the
+    'num_parallel_threads' argument of a GPModel and the 'num_threads' parameter of the
+    tree-boosting). Use set_default_num_threads() to change this default.
 
     Parameters
     ----------
@@ -162,15 +165,14 @@ def get_default_num_threads():
     """Get the number of threads used by models for which no number of threads is specified.
 
     This is the number of threads that a GPModel uses when no number of threads has been specified
-    for it via the 'num_parallel_threads' argument. It is the number of threads that has been set
-    for the session, either by tune_num_threads() or by set_default_num_threads(), and the
+    for it via the 'num_parallel_threads' argument, and that the tree-boosting uses when its parameter
+    'num_threads' is 0 (the default). It is the number of threads that has been set for the session, either by tune_num_threads() or by set_default_num_threads(), and the
     automatically selected number of threads (normally based on the number of physical performance
     cores, subject to the settings of OpenMP and of the system) if no such number has been set.
 
     This is not the number of threads that OMP currently uses, see get_num_threads(): a model for
-    which no number of threads has been specified sets the number of threads returned here (and
-    resets it again) whenever it does calculations, irrespective of the number of threads of the
-    process.
+    which no number of threads has been specified sets the number of threads returned here whenever
+    it does calculations, irrespective of the number of threads of the process.
 
     Returns
     -------
@@ -188,7 +190,9 @@ def get_default_num_threads():
 def set_default_num_threads(num_threads):
     """Set the number of threads used by models for which no number of threads is specified.
 
-    Use this to apply a number of threads that has been determined by tune_num_threads() in an
+    This is the number of threads that a GPModel uses when no number of threads has been specified
+    for it via the 'num_parallel_threads' argument, and that the tree-boosting uses when its parameter
+    'num_threads' is 0 (the default). Use this to apply a number of threads that has been determined by tune_num_threads() in an
     earlier session, without running the benchmark again.
 
     In contrast to set_num_threads(), this does not change the number of threads that OMP currently
@@ -464,7 +468,8 @@ def tune_num_threads(workloads="all", num_threads_candidates=None, n_rep=5, tole
 
     Measures how long representative GPBoost calculations take with different numbers of OpenMP
     threads and selects a number of threads that is used by all models for which no number of threads
-    is specified via the 'num_parallel_threads' argument of GPModel, for the rest of the session.
+    is specified via the 'num_parallel_threads' argument of GPModel, and by the tree-boosting if its
+    parameter 'num_threads' is 0 (the default), for the rest of the session.
 
     The benchmark is never run automatically: the number of threads that GPBoost uses without it is
     the automatically selected one, which is normally based on the number of physical performance
@@ -1012,8 +1017,10 @@ def param_dict_to_str(data):
     for key, val in data.items():
         if isinstance(val, (list, tuple, set)) or is_numpy_1d_array(val):
             def to_string(x):
-                if isinstance(x, list):
-                    return "[{}]".format(','.join(map(str, x)))
+                if isinstance(x, (list, tuple)) or is_numpy_1d_array(x):
+                    # the strings in nested lists are feature names of interaction constraints, in which spaces
+                    # would separate parameters; a Dataset receives them, only the Booster converts them to indices
+                    return "[{}]".format(','.join(str(_normalize_feature_name(v)) for v in x))
                 else:
                     return str(x)
 
@@ -1313,6 +1320,36 @@ def _normalize_feature_name(name):
     if not isinstance(name, str):
         return name
     return name.replace(' ', '_').replace('\n', '_').replace('\r', '_')
+
+
+def _interaction_constraints_to_indices(interaction_constraints, feature_names):
+    """Convert interaction constraints with features given by names or indices to lists of indices.
+
+    The C++ library parses every feature of a constraint as an integer index.
+    """
+    feature_indices = {_normalize_feature_name(name): i for i, name in enumerate(feature_names)}
+    constraints = []
+    for constraint in interaction_constraints:
+        if not isinstance(constraint, (list, tuple, np.ndarray)):
+            raise TypeError("Every element of interaction_constraints must be a list of feature names or "
+                            "indices, got {!r}".format(constraint))
+        indices = []
+        for feature in constraint:
+            if isinstance(feature, str):
+                name = _normalize_feature_name(feature)
+                if name not in feature_indices:
+                    raise ValueError("Unknown feature '{}' in interaction_constraints".format(feature))
+                indices.append(feature_indices[name])
+            elif isinstance(feature, (int, np.integer)):
+                if not 0 <= feature < len(feature_names):
+                    raise ValueError("Feature index {} in interaction_constraints is out of range, the data has "
+                                     "{} features (indices start at 0)".format(feature, len(feature_names)))
+                indices.append(int(feature))
+            else:
+                raise TypeError("Features in interaction_constraints must be given by names or integer indices, "
+                                "got {!r}".format(feature))
+        constraints.append(indices)
+    return constraints
 
 
 def _get_feature_names_from_c_api(c_api_function, handle, num_feature):
@@ -3235,6 +3272,10 @@ class Booster:
             train_set.construct()
             # copy the parameters from train_set
             params.update(train_set.get_params())
+            # a string is passed on as it is, in the format of the CLI
+            if isinstance(params.get("interaction_constraints"), (list, tuple)):
+                params["interaction_constraints"] = _interaction_constraints_to_indices(
+                    params["interaction_constraints"], train_set.get_feature_name())
             params_str = param_dict_to_str(params)
             self.handle = ctypes.c_void_p()
             if gp_model is None:
@@ -5733,7 +5774,7 @@ class GPModel(object):
             num_parallel_threads : integer, optional (default=None)
                 The number of parallel threads for OMP. If num_parallel_threads=None, the default number of threads
                 of the session is used, see get_default_num_threads(). Initially, this is the number of physical
-                performance cores is used. On CPUs whose cores have different speeds (e.g., the performance and
+                performance cores. On CPUs whose cores have different speeds (e.g., the performance and
                 efficiency cores of recent Intel CPUs or Apple silicon), the fastest cores are counted, and
                 hyperthreads are counted only once, since slow threads can slow down an entire model. The next
                 fastest cores are added if the fastest ones alone would leave only a single thread. On Linux, a CPU
@@ -5748,7 +5789,9 @@ class GPModel(object):
                 num_parallel_threads=1 disables the OpenMP parallelization of the model and
                 can substantially increase the runtime. A single thread should be chosen deliberately, e.g.,
                 to distribute the resources among concurrent model fits or for a specific test; it is not
-                required for correctness or reproducibility
+                required for correctness or reproducibility. In the GPBoost algorithm, a number of threads
+                that is specified only for the GPModel or only for the tree-boosting (parameter num_threads)
+                is used for both of them
             GPU_use : bool, optional (default=False). 
                 If TRUE, GPU acceleration will be used if supported.
             matrix_inversion_method : string, optional (default="default")

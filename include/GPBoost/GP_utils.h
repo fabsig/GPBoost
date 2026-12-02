@@ -603,6 +603,25 @@ namespace GPBoost {
 	void matmul(const Eigen::Transpose<const den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use);
 
 	/*!
+	* \brief Matrix-multiplication A^T * diag(d) * B = C (dense) for matrices with many more rows than columns, see 'CalcAtDB()'
+	* \param A First Matrix
+	* \param d Diagonal of the weight matrix
+	* \param B Second Matrix
+	* \param[out] C = A^T * diag(d) * B
+	* \param GPU_use if false Use CPU
+	*/
+	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use);
+
+	/*!
+	* \brief Symmetric matrix-multiplication A^T * diag(d) * A = C (dense) for a matrix with many more rows than columns, see 'CalcAtDA()'
+	* \param A Matrix
+	* \param d Diagonal of the weight matrix, nullptr for the identity
+	* \param[out] C = A^T * diag(d) * A
+	* \param GPU_use if false Use CPU
+	*/
+	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use);
+
+	/*!
 	* \brief Matrix-multiplication A * B = C (sparse)
 	* \param A First Matrix
 	* \param B Second Matrix
