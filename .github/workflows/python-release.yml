@@ -1,0 +1,152 @@
+name: Python release
+
+# Builds the wheels and the source package of the Python package, tests them, and uploads them to
+# PyPI or TestPyPI. It is started by hand (Actions -> Python release -> Run workflow); with 'none',
+# the packages are only built and tested and can be downloaded from the run.
+# The upload uses trusted publishing: PyPI and TestPyPI accept the packages from this workflow file
+# and the environment 'pypi' or 'testpypi' of fabsig/GPBoost, so no API token is needed
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload the packages to"
+        type: choice
+        options:
+          - none
+          - testpypi
+          - pypi
+        default: none
+
+permissions:
+  contents: read
+
+jobs:
+
+  wheels:
+    name: Wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-latest
+          - name: Linux aarch64
+            os: ubuntu-24.04-arm
+          # the oldest macOS version that a wheel supports; 10.13 is the lowest one for the
+          # CPython 3.13 that builds the wheel on Intel
+          - name: macOS arm64
+            os: macos-15
+            macos-target: "12.0"
+          - name: macOS x86_64
+            os: macos-15-intel
+            macos-target: "10.13"
+          - name: Windows x86_64
+            os: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # libomp is needed for the OpenMP support of the library, Apple clang does not ship it
+      - name: Install libomp (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp
+
+      - name: Build and test the wheel
+        uses: pypa/cibuildwheel@v4.3.5
+        with:
+          package-dir: python-package
+          output-dir: wheelhouse
+        env:
+          # the wheel does not depend on the version of Python (py3-none), so it is built once,
+          # for the architecture of the runner
+          CIBW_BUILD: "cp313-manylinux_* cp313-macosx_* cp313-win_*"
+          CIBW_ARCHS: native
+          # built with glibc 2.28 (RHEL 8); auditwheel tags the wheel with the oldest glibc version
+          # that it actually needs, which can be older
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=${{ matrix.macos-target }}
+          # the wheels contain no OpenMP runtime: they use the libgomp of the system on Linux, the
+          # libomp of Homebrew on macOS, and the vcomp140.dll of the Visual C++ runtime on Windows.
+          # On Linux, auditwheel thus only checks the wheel against the manylinux policy and tags it
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: auditwheel repair --exclude libgomp.so.1 -w {dest_dir} {wheel}
+          CIBW_REPAIR_WHEEL_COMMAND_MACOS: ""
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
+          # the tests run in a new environment with the installed wheel. graphviz is left out since
+          # its tests need the Graphviz programs; they are skipped. GPBoost falls back to its own
+          # code without a message when it does not find the BLAS library of scipy or Apple's
+          # Accelerate, so this is checked first
+          CIBW_TEST_REQUIRES: pytest psutil numpy pandas scipy scikit-learn joblib packaging matplotlib
+          CIBW_TEST_COMMAND: >-
+            python -c "import gpboost; blas = gpboost.get_blas(); print('BLAS:', blas); assert blas != 'builtin', blas"
+            && pytest -q {project}/tests/python_package_test
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}
+          path: wheelhouse/*.whl
+
+  sdist:
+    name: Source package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build the source package
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --sdist python-package
+
+      # compiles the library from the source package and loads it, which fails if the source
+      # package lacks a file that the build needs
+      - name: Install from the source package
+        run: |
+          python -m pip install python-package/dist/gpboost-*.tar.gz
+          python -c "import gpboost"
+
+      - name: Upload the source package
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: python-package/dist/*.tar.gz
+
+  upload:
+    name: Upload to ${{ inputs.upload }}
+    if: inputs.upload != 'none'
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.upload }}
+    # trusted publishing authenticates with the identity token of the job
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download the wheels and the source package
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload to TestPyPI
+        if: inputs.upload == 'testpypi'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+      - name: Upload to PyPI
+        if: inputs.upload == 'pypi'
+        uses: pypa/gh-action-pypi-publish@release/v1

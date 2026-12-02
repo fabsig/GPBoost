@@ -41,7 +41,7 @@ namespace GPBoost {
 
 	/*!
 	* \brief Solve L X = B or L^T X = B for a dense lower triangular L and a dense right-hand side B with several
-	*		columns. OpenBLAS is used if one is registered, see blas_backend.h
+	*		columns. The BLAS library is used if one is registered, see blas_backend.h
 	* \param L Lower triangular matrix
 	* \param[in,out] B Right-hand side, which is overwritten by the solution X
 	* \param transpose If true, L^T X = B is solved
@@ -50,7 +50,7 @@ namespace GPBoost {
 
 	/*!
 	* \brief Calculate the inverse (L L^T)^-1 of a dense matrix given its lower triangular Cholesky factor L.
-	*		OpenBLAS is used if one is registered, see blas_backend.h
+	*		The BLAS library is used if one is registered, see blas_backend.h
 	* \param L Lower triangular Cholesky factor. Its strictly upper triangle is not used
 	* \param[out] inverse (L L^T)^-1
 	*/
@@ -114,9 +114,9 @@ namespace GPBoost {
 
 	/*!
 	* \brief Calculate C = A^T diag(d) B for dense matrices A and B with many more rows than columns (e.g., cross-covariance
-	*		matrices of n data points and k inducing points). OpenBLAS is used if one is registered, see blas_backend.h.
-	*		Otherwise, the products of blocks of rows are calculated in parallel and added in a fixed order, so the result
-	*		does not depend on the number of threads
+	*		matrices of n data points and k inducing points). The BLAS library is used if one is registered, see
+	*		blas_backend.h. Otherwise, the products of blocks of rows are calculated in parallel and added in a fixed
+	*		order, so the result does not depend on the number of threads
 	* \param A Matrix with as many rows as B
 	* \param d Diagonal of the weight matrix, nullptr for the identity
 	* \param B Matrix
@@ -136,6 +136,46 @@ namespace GPBoost {
 	void CalcAtDA(const den_mat_t& A,
 		const vec_t* d,
 		den_mat_t& C);
+
+	/*!
+	* \brief Calculate the row-major storage of a block-diagonal sparse matrix B, which is given by its column-major diagonal blocks,
+	*		and of B^T diag(d). Row j of B^T diag(d) is column j of B with every entry B_ij multiplied by d_i, so its row-major storage
+	*		is the column-major storage of B, which is calculated in parallel. B in row-major storage is obtained from it by a counting
+	*		transposition. The results are those of Eigen's conversion and product, with the entries of every row in the order of the
+	*		columns
+	* \param B_blocks Diagonal blocks of B (compressed, column-major)
+	* \param d Diagonal of D, of length equal to the number of rows of B
+	* \param[out] B_rm B in row-major storage
+	* \param[out] Bt_D_rm B^T diag(d) in row-major storage
+	*/
+	void CalcRowMajorBAndBtD(const std::vector<const sp_mat_t*>& B_blocks,
+		const vec_t& d,
+		sp_mat_rm_t& B_rm,
+		sp_mat_rm_t& Bt_D_rm);
+
+	/*!
+	* \brief Calculate diag(d) A for a sparse row-major matrix A, in parallel, with the sparsity pattern of A
+	* \param d Diagonal, of length equal to the number of rows of A
+	* \param A Sparse matrix (compressed, row-major)
+	* \param[out] DA diag(d) A
+	*/
+	void ScaleRows(const vec_t& d,
+		const sp_mat_rm_t& A,
+		sp_mat_rm_t& DA);
+
+	/*!
+	* \brief Calculate B^T diag(d) X for a sparse row-major matrix B and a dense matrix X by the rows of B, without forming B^T diag(d),
+	*		in parallel over the columns of X. The terms (B_ij * d_i) * X_il are added for ascending i, which is the rounding of a product
+	*		with B^T diag(d) in row-major storage
+	* \param B Sparse matrix (compressed, row-major)
+	* \param d Diagonal, of length equal to the number of rows of B
+	* \param X Dense matrix with as many rows as B
+	* \param[out] BtDX B^T diag(d) X
+	*/
+	void CalcBtDX(const sp_mat_rm_t& B,
+		const vec_t& d,
+		const den_mat_t& X,
+		den_mat_t& BtDX);
 
 	/*!
 	* \brief Solve equation system with a sparse lower triangular matrix in column-major format as left-hand side (Lx=b)

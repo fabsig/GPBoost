@@ -1695,26 +1695,27 @@ GPBOOST_C_EXPORT int GPB_SetDefaultNumParallelThreads(int num_threads);
 GPBOOST_C_EXPORT int GPB_SuppressAutoNumParallelThreadsMessage();
 
 /*!
-* \brief Use an OpenBLAS library for dense Cholesky factorizations, inverses, and triangular solves and for the
-*   dense kernels of the sparse Cholesky factorization. Nothing changes if the file cannot be loaded, is not
-*   OpenBLAS, or uses 64-bit integers. The symbols of OpenBLAS may have the prefix 'scipy_'
+* \brief Use a BLAS and LAPACK library for dense Cholesky factorizations, inverses, and triangular solves and for the
+*   dense kernels of the sparse Cholesky factorization: OpenBLAS (also with the symbol prefix 'scipy_'), Intel MKL
+*   (mkl_rt), or Apple's Accelerate. Nothing changes if the file cannot be loaded, is none of them, or uses 64-bit
+*   integers
 * \param library_path Path of the shared library file (UTF-8)
 * \param[out] success 1 if the library is used from now on and 0 otherwise
 * \return 0 when succeed, -1 when failure happens
 */
-GPBOOST_C_EXPORT int GPB_LoadOpenBLAS(const char* library_path,
+GPBOOST_C_EXPORT int GPB_LoadBLAS(const char* library_path,
     int* success);
 
 /*!
-* \brief Set whether a registered OpenBLAS library is used for dense matrix calculations
-* \param blas "auto" (a registered OpenBLAS library is used) or "builtin" (GPBoost's own code is used)
+* \brief Set whether a registered BLAS library is used for dense matrix calculations
+* \param blas "auto" (a registered BLAS library is used) or "builtin" (GPBoost's own code is used)
 * \return 0 when succeed, -1 when failure happens
 */
 GPBOOST_C_EXPORT int GPB_SetBLAS(const char* blas);
 
 /*!
 * \brief Get a description of the BLAS library that is used for dense matrix calculations: the configuration of
-*   OpenBLAS, or "builtin" if GPBoost uses its own code
+*   OpenBLAS, the version of Intel MKL, or "Accelerate", and "builtin" if GPBoost uses its own code
 * \param buffer_len Length of the pre-allocated buffer out_str
 * \param[out] out_len Length of the description including the terminating null character
 * \param[out] out_str Description. It is only written if buffer_len >= out_len

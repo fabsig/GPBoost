@@ -9,7 +9,7 @@
 #
 # Set GPBOOST_STRICT_TOLERANCES to decide explicitly, "true"/"false" (also "1"/"0"
 # and "yes"/"no", in any case). When it is unset, Windows with GPBoost's own code
-# for dense matrix calculations is taken to be the reference platform: OpenBLAS (see
+# for dense matrix calculations is taken to be the reference platform: a BLAS library (see
 # gpb.get.blas()) changes the arithmetic as a different compiler does. Note that the
 # value is read as a string, so use Sys.setenv(GPBOOST_STRICT_TOLERANCES = "false")
 # and not = FALSE.
@@ -56,7 +56,7 @@ relax_tolerance_nll <- function(tol) {
 # Reported once per test run: testthat sources the helper files once, before the
 # test files, for test_dir(), test_file() and test_check() alike. The BLAS library is
 # reported also when the tolerances are set explicitly, so that the log of every run
-# shows whether OpenBLAS or GPBoost's own code was tested
+# shows whether a BLAS library or GPBoost's own code was tested
 local({
   env <- Sys.getenv("GPBOOST_STRICT_TOLERANCES")
   message(sprintf(

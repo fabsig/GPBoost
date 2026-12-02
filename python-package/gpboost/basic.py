@@ -10,6 +10,7 @@ import ctypes
 import gc
 import json
 import os
+import sys
 import time
 import warnings
 from collections import OrderedDict
@@ -21,7 +22,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Dict
 
 import numpy as np
-import scipy.linalg  # loads the BLAS and LAPACK library of scipy, see _load_openblas()
+import scipy.linalg  # loads the BLAS and LAPACK library of scipy, see _load_blas()
 import scipy.sparse
 import pandas as pd
 from threadpoolctl import threadpool_info
@@ -222,20 +223,22 @@ def get_blas():
     """Get the BLAS library used for dense matrix calculations.
 
     This is the BLAS and LAPACK library that GPBoost uses for dense Cholesky factorizations, inverses,
-    and triangular solves, and for the dense parts of sparse Cholesky factorizations: the OpenBLAS
-    library of scipy if scipy uses OpenBLAS, and GPBoost's own code based on Eigen otherwise.
+    and triangular solves, and for the dense parts of sparse Cholesky factorizations: the library of
+    scipy if it is OpenBLAS or Intel MKL, Apple's Accelerate on macOS 13.3 or later, and GPBoost's own
+    code based on Eigen otherwise.
 
-    OpenBLAS is considerably faster for large dense matrices, e.g., for Gaussian processes without
-    approximation, and for Cholesky factorizations of sparse matrices with dense parts, e.g., for
-    Vecchia approximations with non-Gaussian likelihoods and for crossed grouped random effects.
-    OpenBLAS uses the number of threads of GPBoost, see set_num_threads(), and it is not used in
-    calculations that GPBoost itself runs in parallel.
+    Such a library is considerably faster for large dense matrices, e.g., for Gaussian processes
+    without approximation, and for Cholesky factorizations of sparse matrices with dense parts, e.g.,
+    for Vecchia approximations with non-Gaussian likelihoods and for crossed grouped random effects.
+    OpenBLAS and MKL use the number of threads of GPBoost, see set_num_threads(), whereas Accelerate
+    chooses its number of threads itself. The library is not used in calculations that GPBoost itself
+    runs in parallel.
 
     Returns
     -------
     blas : str
         The configuration of OpenBLAS as reported by OpenBLAS (version, build options, and CPU type),
-        or "builtin" if GPBoost uses its own code
+        the version of MKL, or "Accelerate", and "builtin" if GPBoost uses its own code
 
     :Authors:
         Fabio Sigrist
@@ -251,17 +254,17 @@ def get_blas():
 
 
 def set_blas(blas):
-    """Set whether OpenBLAS is used for dense matrix calculations.
+    """Set whether a BLAS library is used for dense matrix calculations.
 
-    GPBoost uses OpenBLAS, if it is available, or its own code for dense matrix calculations, see
-    get_blas(). The two give slightly different results due to rounding, and the results of OpenBLAS
-    can also differ slightly between types of CPUs.
+    GPBoost uses a BLAS library (OpenBLAS, MKL, or Accelerate), if one is available, or its own code
+    for dense matrix calculations, see get_blas(). The two give slightly different results due to
+    rounding, and the results of a BLAS library can also differ slightly between types of CPUs.
 
     Parameters
     ----------
     blas : str
-        "auto" uses OpenBLAS if it is available, which is the default when the package is imported,
-        and "builtin" uses GPBoost's own code
+        "auto" uses the BLAS library if one is available, which is the default when the package is
+        imported, and "builtin" uses GPBoost's own code
 
     :Authors:
         Fabio Sigrist
@@ -876,24 +879,29 @@ def _load_lib():
     lib.callback = callback(_log_callback)
     if lib.LGBM_RegisterLogCallback(lib.callback) != 0:
         raise GPBoostError(lib.LGBM_GetLastError().decode('utf-8'))
-    _load_openblas(lib)
+    _load_blas(lib)
     return lib
 
 
-def _load_openblas(lib):
-    """Use the OpenBLAS library of scipy for dense matrix calculations, see get_blas().
+def _load_blas(lib):
+    """Use the BLAS library of scipy for dense matrix calculations, see get_blas().
 
-    threadpoolctl lists the BLAS libraries that are loaded in the process. GPBoost accepts only
-    OpenBLAS with 32-bit integers, which is the one of scipy and not the one of numpy.
+    threadpoolctl lists the BLAS libraries that are loaded in the process, and GPBoost uses the first
+    OpenBLAS or MKL with 32-bit integers among them, e.g., the OpenBLAS of scipy but not the one of
+    numpy. On macOS, Apple's Accelerate is used otherwise, which is also the library of the scipy
+    wheels for macOS 14 and later.
     """
-    for blas_library in threadpool_info():
-        if blas_library["internal_api"] == "openblas":
-            success = ctypes.c_int(0)
-            library_path = ctypes.c_char_p(blas_library["filepath"].encode('utf-8'))
-            if lib.GPB_LoadOpenBLAS(library_path, ctypes.byref(success)) != 0:
-                raise GPBoostError(lib.LGBM_GetLastError().decode('utf-8'))
-            if success.value == 1:
-                return
+    library_paths = [blas_library["filepath"] for blas_library in threadpool_info()
+                     if blas_library["internal_api"] in ("openblas", "mkl")]
+    if sys.platform == "darwin":
+        library_paths.append("/System/Library/Frameworks/Accelerate.framework/Accelerate")
+    for library_path in library_paths:
+        success = ctypes.c_int(0)
+        path = ctypes.c_char_p(library_path.encode('utf-8'))
+        if lib.GPB_LoadBLAS(path, ctypes.byref(success)) != 0:
+            raise GPBoostError(lib.LGBM_GetLastError().decode('utf-8'))
+        if success.value == 1:
+            return
 
 
 _LIB = _load_lib()

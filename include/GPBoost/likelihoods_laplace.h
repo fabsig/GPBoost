@@ -798,10 +798,9 @@ namespace GPBoost {
 		vec_t rhs, B_mode, D_inv_B_mode, B_t_D_inv_B_mode, cross_cov_B_t_D_inv_B_mode,
 			wood_inv_cross_cov_B_t_D_inv_B_mode, mode_new, mode_update(dim_mode_), mode_update_part(dim_mode_);
 		//Convert to row-major for parallelization
-		B_rm_ = sp_mat_rm_t(B);
 		D_inv_rm_ = sp_mat_rm_t(D_inv);
-		D_inv_B_rm_ = D_inv_rm_ * B_rm_;
-		B_t_D_inv_rm_ = D_inv_B_rm_.transpose();
+		CalcRowMajorBAndBtD({ &B }, D_inv_rm_.diagonal(), B_rm_, B_t_D_inv_rm_);
+		ScaleRows(D_inv_rm_.diagonal(), B_rm_, D_inv_B_rm_);
 		++vecchia_factors_version_;
 		// Variables when using Cholesky factorization
 		sp_mat_t SigmaI, SigmaI_plus_W;
@@ -1031,7 +1030,8 @@ namespace GPBoost {
 					//	correction of the full-scale approximation is dropped here, so that 'P = B^T (D^-1 + W) B'; the
 					//	FITC preconditioner of the Laplace approximation cannot be used at all, since it relies on W^-1
 					//	and the active-set curvature contains exact zeros
-					const sp_mat_rm_t D_inv_plus_W_B_rm = (D_inv_rm_.diagonal() + W_ssn).asDiagonal() * B_rm_;
+					sp_mat_rm_t D_inv_plus_W_B_rm;
+					ScaleRows(D_inv_rm_.diagonal() + W_ssn, B_rm_, D_inv_plus_W_B_rm);
 					auto apply_P_inv = [&](const vec_t& v_in, vec_t& v_out) {
 						const vec_t Bt_inv_v = (B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(v_in);
 						v_out = D_inv_plus_W_B_rm.template triangularView<Eigen::UpLoType::Lower>().solve(Bt_inv_v);
@@ -1314,22 +1314,17 @@ namespace GPBoost {
 				cg_max_num_it = (int)round(cg_max_num_it_ / 3);
 				cg_max_num_it_tridiag = (int)round(cg_max_num_it_tridiag_ / 3);
 			}
-			//Convert to row-major for parallelization
+			//Convert to row-major for parallelization, with B and D^-1 block-diagonal for several sets of random effects
 			{
 				GPB_PHASE_TIMER("vecchia_laplace_row_major_factors");
-				if (num_sets_re_ == 1) {
-					B_rm_ = sp_mat_rm_t(B[0]);
-					D_inv_rm_ = sp_mat_rm_t(D_inv[0]);
+				std::vector<const sp_mat_t*> B_blocks(num_sets_re_);
+				vec_t D_inv_diag(dim_mode_);
+				for (int igp = 0; igp < num_sets_re_; ++igp) {
+					B_blocks[igp] = &B[igp];
+					D_inv_diag.segment(dim_mode_per_set_re_ * igp, dim_mode_per_set_re_) = D_inv[igp].diagonal();
 				}
-				else {
-					sp_mat_rm_t B_rm_1 = sp_mat_rm_t(B[0]);
-					sp_mat_rm_t B_rm_2 = sp_mat_rm_t(B[1]);
-					GPBoost::CreatSparseBlockDiagonalMartix<sp_mat_rm_t>(B_rm_1, B_rm_2, B_rm_);
-					sp_mat_rm_t D_inv_1 = sp_mat_rm_t(D_inv[0]);
-					sp_mat_rm_t D_inv_2 = sp_mat_rm_t(D_inv[1]);
-					GPBoost::CreatSparseBlockDiagonalMartix<sp_mat_rm_t>(D_inv_1, D_inv_2, D_inv_rm_);
-				}
-				B_t_D_inv_rm_ = B_rm_.transpose() * D_inv_rm_;
+				D_inv_rm_ = D_inv_diag.asDiagonal();
+				CalcRowMajorBAndBtD(B_blocks, D_inv_diag, B_rm_, B_t_D_inv_rm_);
 			}
 			++vecchia_factors_version_;
 			if (cg_preconditioner_type_ == "pivoted_cholesky") {
@@ -1508,7 +1503,8 @@ namespace GPBoost {
 					//	whereas 'CG_REL_TOL_ADMM_ALONE_ = 1e-6' matched Cholesky at KKT 1.5e-5 after 200 iterations. When
 					//	the phase only warm starts the semismooth Newton iterations it does not need to converge on its
 					//	own and uses the looser 'CG_REL_TOL_ADMM_WARM_START_'
-					const sp_mat_rm_t D_inv_plus_W_B_rm = (D_inv_rm_.diagonal() + W_ssn).asDiagonal() * B_rm_;
+					sp_mat_rm_t D_inv_plus_W_B_rm;
+					ScaleRows(D_inv_rm_.diagonal() + W_ssn, B_rm_, D_inv_plus_W_B_rm);
 					auto apply_P_inv = [&](const vec_t& v_in, vec_t& v_out) {
 						const vec_t Bt_inv_v = (B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(v_in);
 						v_out = D_inv_plus_W_B_rm.template triangularView<Eigen::UpLoType::Lower>().solve(Bt_inv_v);
@@ -4396,7 +4392,8 @@ namespace GPBoost {
 						has_NA_or_Inf_mode_jacobian = true;
 					}
 					else {
-						sp_mat_rm_t D_inv_plus_observed_hessian_diag_B_rm = D_inv_plus_observed_hessian_diag.asDiagonal() * B_rm_;
+						sp_mat_rm_t D_inv_plus_observed_hessian_diag_B_rm;
+						ScaleRows(D_inv_plus_observed_hessian_diag, B_rm_, D_inv_plus_observed_hessian_diag_B_rm);
 						sp_mat_rm_t not_used_rm;
 						int num_cg_steps_mode_jacobian = 0;
 						bool cg_converged_mode_jacobian = true;
@@ -7532,7 +7529,7 @@ namespace GPBoost {
 			if (calculate_preconditioners) {
 				if (cg_preconditioner_type_ == "vadu") {
 					GPB_PHASE_TIMER("vadu_preconditioner");
-					D_inv_plus_W_B_rm_ = (D_inv_rm_.diagonal() + InformationForPreconditioner()).asDiagonal() * B_rm_;
+					ScaleRows(D_inv_rm_.diagonal() + InformationForPreconditioner(), B_rm_, D_inv_plus_W_B_rm_);
 					++vadu_preconditioner_version_;
 				}
 				else if (cg_preconditioner_type_ == "incomplete_cholesky") {
@@ -7694,13 +7691,8 @@ namespace GPBoost {
 				GPB_PHASE_TIMER("slq_probe_vectors_and_preconditioner");
 				//For P = B^T (D^(-1) + W) B: z_i = B^T (D^(-1) + W)^0.5 r_i, where r_i ~ N(0,I)
 				D_inv_plus_W_diag = D_inv_rm_.diagonal() + InformationForPreconditioner();
-				sp_mat_rm_t B_t_D_inv_plus_W_sqrt_rm = B_rm_.transpose() * (D_inv_plus_W_diag).cwiseSqrt().asDiagonal();
-#pragma omp parallel for schedule(static)   
-				for (int i = 0; i < num_rand_vec_trace_; ++i) {
-					rand_vec_trace_P_.col(i) = B_t_D_inv_plus_W_sqrt_rm * rand_vec_trace_I_.col(i);
-				}
-				//rand_vec_trace_P_ = B_rm_.transpose() * ((D_inv_rm_.diagonal() + information_ll_).cwiseSqrt().asDiagonal() * rand_vec_trace_I_);
-				D_inv_plus_W_B_rm_ = (D_inv_plus_W_diag).asDiagonal() * B_rm_;
+				CalcBtDX(B_rm_, D_inv_plus_W_diag.cwiseSqrt(), rand_vec_trace_I_, rand_vec_trace_P_);
+				ScaleRows(D_inv_plus_W_diag, B_rm_, D_inv_plus_W_B_rm_);
 				++vadu_preconditioner_version_;
 			}
 			else if (cg_preconditioner_type_ == "incomplete_cholesky") {

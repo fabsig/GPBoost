@@ -12,7 +12,7 @@ from gpboost.basic import GPBoostError
 
 
 def restore_blas(blas_before):
-    """Restore whether OpenBLAS is used as it was before a test."""
+    """Restore whether the BLAS library is used as it was before a test."""
     if blas_before == "builtin":
         gpb.set_blas("builtin")
     else:
@@ -26,7 +26,7 @@ def test_blas_can_be_queried_and_switched_off():
         gpb.set_blas("builtin")
         assert gpb.get_blas() == "builtin"
         gpb.set_blas("auto")
-        assert gpb.get_blas() == "builtin" or gpb.get_blas().startswith("OpenBLAS")
+        assert gpb.get_blas() == "builtin" or gpb.get_blas().startswith(("OpenBLAS", "Intel", "Accelerate"))
         with pytest.raises(GPBoostError):
             gpb.set_blas("openblas")
         with pytest.raises(ValueError):
@@ -35,7 +35,7 @@ def test_blas_can_be_queried_and_switched_off():
         restore_blas(blas_before)
 
 
-def test_openblas_and_builtin_code_agree_for_an_exact_gaussian_process():
+def test_blas_library_and_builtin_code_agree_for_an_exact_gaussian_process():
     # Large enough that OpenBLAS uses several threads for the Cholesky factorization and the inverse, see
     # include/GPBoost/blas_backend.h
     n = 900
