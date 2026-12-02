@@ -7668,6 +7668,7 @@ namespace GPBoost {
 		template <class T_aux = T_mat, typename std::enable_if <std::is_same<sp_mat_t, T_aux>::value || std::is_same<sp_mat_rm_t, T_aux>::value>::type* = nullptr >
 		void CalcChol(const T_mat& psi, data_size_t cluster_i) {
 			if (!chol_fact_pattern_analyzed_) {
+				GPB_PHASE_TIMER("sparse_chol_analyze");
 				chol_facts_[cluster_i].analyzePattern(psi);
 				if (cluster_i == unique_clusters_.back()) {
 					chol_fact_pattern_analyzed_ = true;
@@ -7685,6 +7686,8 @@ namespace GPBoost {
 					}
 				}
 			}
+			GPB_EXPORT_SPARSE_MATRIX("sparse_chol_gaussian", psi);
+			GPB_PHASE_TIMER("sparse_chol_factorize");
 			chol_facts_[cluster_i].factorize(psi);
 		}
 		template <class T_aux = T_mat, typename std::enable_if <std::is_same<den_mat_t, T_aux>::value>::type* = nullptr >
@@ -8174,6 +8177,7 @@ namespace GPBoost {
 						has_weights_, weights_[cluster_i].data(), likelihood_learning_rate_, false, false,
 						num_additional_likelihood_data_, additional_likelihood_data_[cluster_i].data()));
 				}
+				likelihood_[cluster_i]->SetUseGPU(GPU_use_);
 				if (!gauss_likelihood_) {
 					likelihood_[cluster_i]->InitializeModeAvec();
 				}

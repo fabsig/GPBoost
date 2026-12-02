@@ -1,0 +1,1042 @@
+/*!
+* This file is part of GPBoost a C++ library for combining
+*	boosting with Gaussian process and mixed effects models
+*
+* Copyright (c) 2020 Fabio Sigrist. All rights reserved.
+*
+* Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
+*/
+// Steps of preconditioned conjugate gradient algorithms on the GPU, see cuda_cg.h.
+//
+// Blocks of t vectors are stored row-major (the t entries of a row are contiguous), so that a warp that processes one row
+// of a sparse matrix reads the rows of the dense block with coalesced accesses. The triangular solves of the preconditioners
+// use cuSPARSE (SpSV for one vector, SpSM for a block), all other operations own kernels. All reductions have a fixed
+// order (partial sums per thread block, then a sum over the blocks in order), so that the results do not depend on the
+// scheduling.
+#ifdef USE_CUDA_GP
+#include <GPBoost/cuda_cg.h>
+#include <GPBoost/cuda_context.h>
+
+#include <algorithm>
+#include <cmath>
+#include <LightGBM/utils/log.h>
+using LightGBM::Log;
+
+namespace GPBoost {
+
+	namespace {
+
+		constexpr int kWarpSize = 32;
+		constexpr int kThreadsPerBlock = 256;
+		constexpr int kWarpsPerBlock = kThreadsPerBlock / kWarpSize;
+		// Columns per lane in the kernels for blocks of vectors, i.e., at most 128 right-hand sides
+		constexpr int kMaxColumnsPerLane = 4;
+		constexpr int kMaxColumns = kMaxColumnsPerLane * kWarpSize;
+		// Number of thread blocks of the reductions; fixed, so that the order of summation does not depend on n
+		constexpr int kReductionBlocks = 1024;
+		// Entries of a sparse row that a warp reads before it uses them, so that the loads of the rows of the dense block
+		//	they refer to are in flight at the same time
+		constexpr int kEntriesPerChunk = 8;
+		// Layout of the coefficients of an iteration on the device and in the host copy: a, r^T z, h^T A h, sums of squares
+		//	and largest absolute values of the residuals, b
+		constexpr int kNumCoefficients = 6;
+
+		unsigned int NumBlocks(int64_t num_threads) {
+			return (unsigned int)((num_threads + kThreadsPerBlock - 1) / kThreadsPerBlock);
+		}
+
+		/*! \brief Sparse matrix in CSR format with 32-bit indices on the device */
+		struct DeviceCsr {
+			explicit DeviceCsr(cudaStream_t stream) : row_ptr(stream), col_idx(stream), values(stream) {
+			}
+			int n = 0;
+			int nnz = 0;
+			DeviceBuffer row_ptr;
+			DeviceBuffer col_idx;
+			DeviceBuffer values;
+		};
+
+		/*! \brief Copies the CSR arrays of an n x n matrix to the device */
+		bool UploadCsr(int n,
+			const int* row_ptr,
+			const int* col_idx,
+			const double* values,
+			int nnz,
+			cudaStream_t stream,
+			DeviceCsr& A) {
+			A.n = n;
+			A.nnz = nnz;
+			if (!A.row_ptr.Allocate(sizeof(int) * (n + 1)) || !A.col_idx.Allocate(sizeof(int) * nnz) ||
+				!A.values.Allocate(sizeof(double) * nnz)) {
+				return false;
+			}
+			CUDA_CHECK(cudaMemcpyAsync(A.row_ptr.Get<int>(), row_ptr, sizeof(int) * (n + 1), cudaMemcpyHostToDevice, stream));
+			CUDA_CHECK(cudaMemcpyAsync(A.col_idx.Get<int>(), col_idx, sizeof(int) * nnz, cudaMemcpyHostToDevice, stream));
+			CUDA_CHECK(cudaMemcpyAsync(A.values.Get<double>(), values, sizeof(double) * nnz, cudaMemcpyHostToDevice, stream));
+			return true;
+		}
+
+		/*! \brief A_t = A^T; the CSC format of A is the CSR format of A^T */
+		bool TransposeCsr(const DeviceCsr& A,
+			cusparseHandle_t handle,
+			cudaStream_t stream,
+			DeviceCsr& A_t) {
+			A_t.n = A.n;
+			A_t.nnz = A.nnz;
+			if (!A_t.row_ptr.Allocate(sizeof(int) * (A.n + 1)) || !A_t.col_idx.Allocate(sizeof(int) * A.nnz) ||
+				!A_t.values.Allocate(sizeof(double) * A.nnz)) {
+				return false;
+			}
+			size_t buffer_size = 0;
+			CUSPARSE_CHECK(cusparseCsr2cscEx2_bufferSize(handle, A.n, A.n, A.nnz, A.values.Get<double>(), A.row_ptr.Get<int>(),
+				A.col_idx.Get<int>(), A_t.values.Get<double>(), A_t.row_ptr.Get<int>(), A_t.col_idx.Get<int>(), CUDA_R_64F,
+				CUSPARSE_ACTION_NUMERIC, CUSPARSE_INDEX_BASE_ZERO, CUSPARSE_CSR2CSC_ALG1, &buffer_size));
+			DeviceBuffer buffer(stream);
+			if (!buffer.Allocate(buffer_size)) {
+				return false;
+			}
+			CUSPARSE_CHECK(cusparseCsr2cscEx2(handle, A.n, A.n, A.nnz, A.values.Get<double>(), A.row_ptr.Get<int>(),
+				A.col_idx.Get<int>(), A_t.values.Get<double>(), A_t.row_ptr.Get<int>(), A_t.col_idx.Get<int>(), CUDA_R_64F,
+				CUSPARSE_ACTION_NUMERIC, CUSPARSE_INDEX_BASE_ZERO, CUSPARSE_CSR2CSC_ALG1, buffer.Get<void>()));
+			return true;
+		}
+
+		/*! \brief Y = A X for n x t row-major X and Y; one warp per row, the lanes over the columns */
+		__global__ void SpmmWarpPerRow(int n,
+			int t,
+			const int* row_ptr,
+			const int* col_idx,
+			const double* values,
+			const double* X,
+			double* Y) {
+			const int64_t row = ((int64_t)blockIdx.x * blockDim.x + threadIdx.x) / kWarpSize;
+			const int lane = threadIdx.x % kWarpSize;
+			if (row >= n) {
+				return;
+			}
+			double sum[kMaxColumnsPerLane] = { 0. };
+			const int end = row_ptr[row + 1];
+			for (int k0 = row_ptr[row]; k0 < end; k0 += kEntriesPerChunk) {
+				int64_t cols[kEntriesPerChunk];
+				double vals[kEntriesPerChunk];
+#pragma unroll
+				for (int u = 0; u < kEntriesPerChunk; ++u) {
+					const int k = k0 + u;
+					cols[u] = (k < end) ? col_idx[k] : -1;
+					vals[u] = (k < end) ? values[k] : 0.;
+				}
+#pragma unroll
+				for (int q = 0; q < kMaxColumnsPerLane; ++q) {
+					const int c = lane + q * kWarpSize;
+					if (c < t) {
+						double s = 0.;
+#pragma unroll
+						for (int u = 0; u < kEntriesPerChunk; ++u) {
+							if (cols[u] >= 0) {
+								s += vals[u] * X[cols[u] * t + c];
+							}
+						}
+						sum[q] += s;
+					}
+				}
+			}
+#pragma unroll
+			for (int q = 0; q < kMaxColumnsPerLane; ++q) {
+				const int c = lane + q * kWarpSize;
+				if (c < t) {
+					Y[row * t + c] = sum[q];
+				}
+			}
+		}
+
+		/*! \brief y = A x for a single vector; one thread per row */
+		__global__ void SpmvThreadPerRow(int n,
+			const int* row_ptr,
+			const int* col_idx,
+			const double* values,
+			const double* x,
+			double* y) {
+			const int64_t row = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (row >= n) {
+				return;
+			}
+			double sum = 0.;
+			for (int k = row_ptr[row]; k < row_ptr[row + 1]; ++k) {
+				sum += values[k] * x[col_idx[k]];
+			}
+			y[row] = sum;
+		}
+
+		/*! \brief Y += diag(d) X for n x t row-major X and Y */
+		__global__ void AddScaledRows(int n,
+			int t,
+			const double* d,
+			const double* X,
+			double* Y) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx < (int64_t)n * t) {
+				Y[idx] += d[idx / t] * X[idx];
+			}
+		}
+
+		/*! \brief Y = diag(d) X for n x t row-major X and Y */
+		__global__ void ScaleRows(int n,
+			int t,
+			const double* d,
+			const double* X,
+			double* Y) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx < (int64_t)n * t) {
+				Y[idx] = d[idx / t] * X[idx];
+			}
+		}
+
+		/*! \brief X -= Y */
+		__global__ void Subtract(int64_t size,
+			const double* Y,
+			double* X) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx < size) {
+				X[idx] -= Y[idx];
+			}
+		}
+
+		/*!
+		* \brief Partial sums over blocks of rows of the column-wise products sum_i X1[i, c] Y1[i, c] (and of X2 Y2 if X2 is not
+		*		nullptr). Block b writes partial[(b * num_pairs + pair) * t + c]. Rows are assigned to the warps of a block in a
+		*		fixed pattern, and the warps are combined in a fixed order
+		*/
+		__global__ void ColumnDotsPartial(int n,
+			int t,
+			const double* X1,
+			const double* Y1,
+			const double* X2,
+			const double* Y2,
+			double* partial) {
+			__shared__ double warp_sums[2][kWarpsPerBlock][kMaxColumns];
+			const int warp = threadIdx.x / kWarpSize;
+			const int lane = threadIdx.x % kWarpSize;
+			const int num_pairs = (X2 != nullptr) ? 2 : 1;
+			const int64_t rows_per_block = ((int64_t)n + gridDim.x - 1) / gridDim.x;
+			const int64_t row_begin = blockIdx.x * rows_per_block;
+			const int64_t row_end = min((int64_t)n, row_begin + rows_per_block);
+			double sum1[kMaxColumnsPerLane] = { 0. };
+			double sum2[kMaxColumnsPerLane] = { 0. };
+			for (int64_t row = row_begin + warp; row < row_end; row += kWarpsPerBlock) {
+				const int64_t offset = row * t;
+#pragma unroll
+				for (int q = 0; q < kMaxColumnsPerLane; ++q) {
+					const int c = lane + q * kWarpSize;
+					if (c < t) {
+						sum1[q] += X1[offset + c] * Y1[offset + c];
+						if (X2 != nullptr) {
+							sum2[q] += X2[offset + c] * Y2[offset + c];
+						}
+					}
+				}
+			}
+#pragma unroll
+			for (int q = 0; q < kMaxColumnsPerLane; ++q) {
+				const int c = lane + q * kWarpSize;
+				if (c < t) {
+					warp_sums[0][warp][c] = sum1[q];
+					warp_sums[1][warp][c] = sum2[q];
+				}
+			}
+			__syncthreads();
+			for (int c = threadIdx.x; c < t; c += blockDim.x) {
+				for (int pair = 0; pair < num_pairs; ++pair) {
+					double s = 0.;
+					for (int w = 0; w < kWarpsPerBlock; ++w) {
+						s += warp_sums[pair][w][c];
+					}
+					partial[((int64_t)blockIdx.x * num_pairs + pair) * t + c] = s;
+				}
+			}
+		}
+
+		/*! \brief result[pair * t + c] = sum of the partial sums of the blocks, in the order of the blocks */
+		__global__ void ReducePartials(int num_blocks,
+			int num_pairs,
+			int t,
+			const double* partial,
+			double* result) {
+			const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx >= num_pairs * t) {
+				return;
+			}
+			const int pair = idx / t;
+			const int c = idx % t;
+			double s = 0.;
+			for (int b = 0; b < num_blocks; ++b) {
+				s += partial[((int64_t)b * num_pairs + pair) * t + c];
+			}
+			result[idx] = s;
+		}
+
+		/*! \brief Partial sums of squares and largest absolute values of the columns of X over blocks of rows, as in ColumnDotsPartial */
+		__global__ void ColumnNormsPartial(int n,
+			int t,
+			const double* X,
+			double* partial_sum_squares,
+			double* partial_max_abs) {
+			__shared__ double warp_sums[kWarpsPerBlock][kMaxColumns];
+			__shared__ double warp_max[kWarpsPerBlock][kMaxColumns];
+			const int warp = threadIdx.x / kWarpSize;
+			const int lane = threadIdx.x % kWarpSize;
+			const int64_t rows_per_block = ((int64_t)n + gridDim.x - 1) / gridDim.x;
+			const int64_t row_begin = blockIdx.x * rows_per_block;
+			const int64_t row_end = min((int64_t)n, row_begin + rows_per_block);
+			double sum[kMaxColumnsPerLane] = { 0. };
+			double max_abs[kMaxColumnsPerLane] = { 0. };
+			for (int64_t row = row_begin + warp; row < row_end; row += kWarpsPerBlock) {
+				const int64_t offset = row * t;
+#pragma unroll
+				for (int q = 0; q < kMaxColumnsPerLane; ++q) {
+					const int c = lane + q * kWarpSize;
+					if (c < t) {
+						const double x = X[offset + c];
+						sum[q] += x * x;
+						max_abs[q] = fmax(max_abs[q], fabs(x));
+					}
+				}
+			}
+#pragma unroll
+			for (int q = 0; q < kMaxColumnsPerLane; ++q) {
+				const int c = lane + q * kWarpSize;
+				if (c < t) {
+					warp_sums[warp][c] = sum[q];
+					warp_max[warp][c] = max_abs[q];
+				}
+			}
+			__syncthreads();
+			for (int c = threadIdx.x; c < t; c += blockDim.x) {
+				double s = 0.;
+				double m = 0.;
+				for (int w = 0; w < kWarpsPerBlock; ++w) {
+					s += warp_sums[w][c];
+					m = fmax(m, warp_max[w][c]);
+				}
+				partial_sum_squares[(int64_t)blockIdx.x * t + c] = s;
+				partial_max_abs[(int64_t)blockIdx.x * t + c] = m;
+			}
+		}
+
+		__global__ void ReduceNorms(int num_blocks,
+			int t,
+			const double* partial_sum_squares,
+			const double* partial_max_abs,
+			double* sum_squares,
+			double* max_abs) {
+			const int c = blockIdx.x * blockDim.x + threadIdx.x;
+			if (c >= t) {
+				return;
+			}
+			double s = 0.;
+			double m = 0.;
+			for (int b = 0; b < num_blocks; ++b) {
+				s += partial_sum_squares[(int64_t)b * t + c];
+				m = fmax(m, partial_max_abs[(int64_t)b * t + c]);
+			}
+			sum_squares[c] = s;
+			max_abs[c] = m;
+		}
+
+		/*!
+		* \brief a = r^T z / h^T A h for the active columns, 0 for the others. With 'check_curvature', a column with a non-positive
+		*		or non-finite h^T A h is not updated either (the matrix is then not positive definite)
+		*/
+		__global__ void StepSize(int t,
+			const double* r_z,
+			const double* h_A_h,
+			const unsigned char* active,
+			bool check_curvature,
+			double* a,
+			unsigned char* update) {
+			const int c = blockIdx.x * blockDim.x + threadIdx.x;
+			if (c >= t) {
+				return;
+			}
+			const bool positive_curvature = h_A_h[c] > 0. && isfinite(h_A_h[c]);
+			if (active[c] && (positive_curvature || !check_curvature)) {
+				a[c] = r_z[c] / h_A_h[c];
+				update[c] = 1;
+			}
+			else {
+				a[c] = 0.;
+				update[c] = 0;
+			}
+		}
+
+		/*! \brief U += H diag(a) and R -= V diag(a) for the columns that are updated */
+		__global__ void UpdateSolutionAndResidual(int n,
+			int t,
+			const double* a,
+			const unsigned char* update,
+			const double* H,
+			const double* V,
+			double* U,
+			double* R) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx >= (int64_t)n * t) {
+				return;
+			}
+			const int c = idx % t;
+			if (update[c]) {
+				U[idx] += a[c] * H[idx];
+				R[idx] -= a[c] * V[idx];
+			}
+		}
+
+		/*! \brief b = r^T z / (r^T z of the last step) for the active columns, 0 for the others */
+		__global__ void DirectionWeight(int t,
+			const double* r_z_new,
+			const double* r_z,
+			const unsigned char* active,
+			double* b) {
+			const int c = blockIdx.x * blockDim.x + threadIdx.x;
+			if (c < t) {
+				b[c] = active[c] ? r_z_new[c] / r_z[c] : 0.;
+			}
+		}
+
+		/*! \brief H = Z + H diag(b) for the active columns */
+		__global__ void NextSearchDirection(int n,
+			int t,
+			const double* b,
+			const unsigned char* active,
+			const double* Z,
+			double* H) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx >= (int64_t)n * t) {
+				return;
+			}
+			const int c = idx % t;
+			if (active[c]) {
+				H[idx] = Z[idx] + b[c] * H[idx];
+			}
+		}
+
+		/*! \brief X (n x t, row-major) from M (n x t, column-major) */
+		__global__ void ColumnToRowMajor(int n,
+			int t,
+			const double* M,
+			double* X) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx < (int64_t)n * t) {
+				X[idx] = M[(idx % t) * n + idx / t];
+			}
+		}
+
+		/*! \brief M (n x t, column-major) from X (n x t, row-major) */
+		__global__ void RowToColumnMajor(int n,
+			int t,
+			const double* X,
+			double* M) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx < (int64_t)n * t) {
+				M[(idx % t) * n + idx / t] = X[idx];
+			}
+		}
+
+		/*! \brief A triangular matrix in CSR format on the device, with the triangle and the diagonal that the solves use */
+		struct TriangularMatrix {
+			int n;
+			int nnz;
+			const int* row_ptr;
+			const int* col_idx;
+			const double* values;
+			cusparseFillMode_t fill;
+			cusparseDiagType_t diag;
+		};
+
+		/*!
+		* \brief The two triangular solves of a preconditioner with cuSPARSE, Z = second^-1 first^-1 R via 'tmp', with SpSV for
+		*		one vector and SpSM for a row-major block of vectors. The analysis is done once for the buffers of a solve
+		*/
+		class TriangularSolves {
+		public:
+			TriangularSolves(cusparseHandle_t handle, cudaStream_t stream) : handle_(handle), first_buffer_(stream), second_buffer_(stream) {
+			}
+
+			~TriangularSolves() {
+				for (cusparseSpSVDescr_t descr : { first_sv_, second_sv_ }) {
+					if (descr != nullptr) {
+						cusparseSpSV_destroyDescr(descr);
+					}
+				}
+				for (cusparseSpSMDescr_t descr : { first_sm_, second_sm_ }) {
+					if (descr != nullptr) {
+						cusparseSpSM_destroyDescr(descr);
+					}
+				}
+				for (cusparseDnVecDescr_t vec : { r_vec_, tmp_vec_, z_vec_ }) {
+					if (vec != nullptr) {
+						cusparseDestroyDnVec(vec);
+					}
+				}
+				for (cusparseDnMatDescr_t mat : { r_mat_, tmp_mat_, z_mat_ }) {
+					if (mat != nullptr) {
+						cusparseDestroyDnMat(mat);
+					}
+				}
+				for (cusparseSpMatDescr_t mat : { first_, second_ }) {
+					if (mat != nullptr) {
+						cusparseDestroySpMat(mat);
+					}
+				}
+			}
+
+			TriangularSolves(const TriangularSolves&) = delete;
+			TriangularSolves& operator=(const TriangularSolves&) = delete;
+
+			/*! \brief Creates the descriptors and runs the analysis */
+			bool Initialize(const TriangularMatrix& first,
+				const TriangularMatrix& second,
+				int t,
+				const double* R,
+				double* Z,
+				double* tmp) {
+				t_ = t;
+				const int n = first.n;
+				if (!CreateTriangular(first, first_) || !CreateTriangular(second, second_)) {
+					return false;
+				}
+				const double one = 1.;
+				size_t size = 0;
+				if (t == 1) {
+					CUSPARSE_CHECK(cusparseCreateDnVec(&r_vec_, n, const_cast<double*>(R), CUDA_R_64F));
+					CUSPARSE_CHECK(cusparseCreateDnVec(&tmp_vec_, n, tmp, CUDA_R_64F));
+					CUSPARSE_CHECK(cusparseCreateDnVec(&z_vec_, n, Z, CUDA_R_64F));
+					CUSPARSE_CHECK(cusparseSpSV_createDescr(&first_sv_));
+					CUSPARSE_CHECK(cusparseSpSV_bufferSize(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, first_, r_vec_, tmp_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, first_sv_, &size));
+					if (!first_buffer_.Allocate(size)) {
+						return false;
+					}
+					CUSPARSE_CHECK(cusparseSpSV_analysis(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, first_, r_vec_, tmp_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, first_sv_, first_buffer_.Get<void>()));
+					CUSPARSE_CHECK(cusparseSpSV_createDescr(&second_sv_));
+					CUSPARSE_CHECK(cusparseSpSV_bufferSize(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, second_, tmp_vec_, z_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, second_sv_, &size));
+					if (!second_buffer_.Allocate(size)) {
+						return false;
+					}
+					CUSPARSE_CHECK(cusparseSpSV_analysis(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, second_, tmp_vec_, z_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, second_sv_, second_buffer_.Get<void>()));
+				}
+				else {
+					CUSPARSE_CHECK(cusparseCreateDnMat(&r_mat_, n, t, t, const_cast<double*>(R), CUDA_R_64F, CUSPARSE_ORDER_ROW));
+					CUSPARSE_CHECK(cusparseCreateDnMat(&tmp_mat_, n, t, t, tmp, CUDA_R_64F, CUSPARSE_ORDER_ROW));
+					CUSPARSE_CHECK(cusparseCreateDnMat(&z_mat_, n, t, t, Z, CUDA_R_64F, CUSPARSE_ORDER_ROW));
+					CUSPARSE_CHECK(cusparseSpSM_createDescr(&first_sm_));
+					CUSPARSE_CHECK(cusparseSpSM_bufferSize(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
+						&one, first_, r_mat_, tmp_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, first_sm_, &size));
+					if (!first_buffer_.Allocate(size)) {
+						return false;
+					}
+					CUSPARSE_CHECK(cusparseSpSM_analysis(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
+						&one, first_, r_mat_, tmp_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, first_sm_, first_buffer_.Get<void>()));
+					CUSPARSE_CHECK(cusparseSpSM_createDescr(&second_sm_));
+					CUSPARSE_CHECK(cusparseSpSM_bufferSize(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
+						&one, second_, tmp_mat_, z_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, second_sm_, &size));
+					if (!second_buffer_.Allocate(size)) {
+						return false;
+					}
+					CUSPARSE_CHECK(cusparseSpSM_analysis(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
+						&one, second_, tmp_mat_, z_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, second_sm_, second_buffer_.Get<void>()));
+				}
+				return true;
+			}
+
+			/*! \brief Z = second^-1 first^-1 R */
+			bool Apply() {
+				const double one = 1.;
+				if (t_ == 1) {
+					CUSPARSE_CHECK(cusparseSpSV_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, first_, r_vec_, tmp_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, first_sv_));
+					CUSPARSE_CHECK(cusparseSpSV_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, second_, tmp_vec_, z_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, second_sv_));
+				}
+				else {
+					CUSPARSE_CHECK(cusparseSpSM_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
+						&one, first_, r_mat_, tmp_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, first_sm_));
+					CUSPARSE_CHECK(cusparseSpSM_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
+						&one, second_, tmp_mat_, z_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, second_sm_));
+				}
+				return true;
+			}
+
+		private:
+			static bool CreateTriangular(const TriangularMatrix& A,
+				cusparseSpMatDescr_t& mat) {
+				CUSPARSE_CHECK(cusparseCreateCsr(&mat, A.n, A.n, A.nnz, const_cast<int*>(A.row_ptr), const_cast<int*>(A.col_idx),
+					const_cast<double*>(A.values), CUSPARSE_INDEX_32I, CUSPARSE_INDEX_32I, CUSPARSE_INDEX_BASE_ZERO, CUDA_R_64F));
+				cusparseFillMode_t fill = A.fill;
+				cusparseDiagType_t diag = A.diag;
+				CUSPARSE_CHECK(cusparseSpMatSetAttribute(mat, CUSPARSE_SPMAT_FILL_MODE, &fill, sizeof(fill)));
+				CUSPARSE_CHECK(cusparseSpMatSetAttribute(mat, CUSPARSE_SPMAT_DIAG_TYPE, &diag, sizeof(diag)));
+				return true;
+			}
+
+			cusparseHandle_t handle_;
+			int t_ = 0;
+			cusparseSpMatDescr_t first_ = nullptr;
+			cusparseSpMatDescr_t second_ = nullptr;
+			cusparseDnVecDescr_t r_vec_ = nullptr;
+			cusparseDnVecDescr_t tmp_vec_ = nullptr;
+			cusparseDnVecDescr_t z_vec_ = nullptr;
+			cusparseDnMatDescr_t r_mat_ = nullptr;
+			cusparseDnMatDescr_t tmp_mat_ = nullptr;
+			cusparseDnMatDescr_t z_mat_ = nullptr;
+			cusparseSpSVDescr_t first_sv_ = nullptr;
+			cusparseSpSVDescr_t second_sv_ = nullptr;
+			cusparseSpSMDescr_t first_sm_ = nullptr;
+			cusparseSpSMDescr_t second_sm_ = nullptr;
+			DeviceBuffer first_buffer_;
+			DeviceBuffer second_buffer_;
+		};
+
+		/*! \brief Kinds of the matrix A of CGDevice */
+		enum class OperatorKind { kNone, kVecchia, kSparse };
+
+		/*! \brief Kinds of the preconditioner P of CGDevice */
+		enum class PreconditionerKind { kNone, kVecchia, kLowerFactor, kDiagonal };
+
+		TriangularMatrix Triangular(const DeviceCsr& A,
+			const double* values,
+			cusparseFillMode_t fill,
+			cusparseDiagType_t diag) {
+			return TriangularMatrix{ A.n, A.nnz, A.row_ptr.Get<int>(), A.col_idx.Get<int>(), values, fill, diag };
+		}
+
+	}  // namespace
+
+	struct CGDevice::Impl {
+		explicit Impl(GPUContext& context) : stream(context.Stream()), cusparse(context.Cusparse()), B(stream), B_t(stream),
+			B_t_D_inv(stream), A(stream), diag_W(stream), D_inv_plus_W_B_values(stream), L(stream), L_t(stream),
+			inverse_diagonal(stream), U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), partial(stream),
+			partial_max(stream), coefficients(stream), r_z_new(stream), active(stream), update(stream) {
+		}
+
+		~Impl() {
+			if (host_coefficients != nullptr) {
+				cudaFreeHost(host_coefficients);
+			}
+		}
+
+		cudaStream_t stream;
+		cusparseHandle_t cusparse;
+		int n = 0;
+		// the matrix A: B^T D^-1 B + diag(W) or A
+		OperatorKind operator_kind = OperatorKind::kNone;
+		int64_t operator_version = -1;
+		DeviceCsr B;
+		DeviceCsr B_t;
+		DeviceCsr B_t_D_inv;
+		DeviceCsr A;
+		DeviceBuffer diag_W;
+		// the preconditioner: (D^-1 + W) B, which has the row pointers and column indices of B, L and L^T, or the inverse diagonal
+		PreconditionerKind preconditioner_kind = PreconditionerKind::kNone;
+		int64_t preconditioner_version = -1;
+		DeviceBuffer D_inv_plus_W_B_values;
+		DeviceCsr L;
+		DeviceCsr L_t;
+		DeviceBuffer inverse_diagonal;
+		// work space of a solve with t right-hand sides; n x t blocks are row-major
+		int t = 0;
+		DeviceBuffer U;
+		DeviceBuffer R;
+		DeviceBuffer Z;
+		DeviceBuffer H;
+		DeviceBuffer V;
+		DeviceBuffer tmp;
+		DeviceBuffer partial;
+		DeviceBuffer partial_max;
+		DeviceBuffer coefficients;
+		DeviceBuffer r_z_new;
+		DeviceBuffer active;
+		DeviceBuffer update;
+		// pinned host copy of 'coefficients' for the largest block
+		double* host_coefficients = nullptr;
+		std::unique_ptr<TriangularSolves> triangular_solves;
+
+		double* Coefficient(int which) {
+			return coefficients.Get<double>() + (int64_t)which * t;
+		}
+
+		/*! \brief Y = A X for a sparse matrix; one thread per row for a single vector, one warp per row for a block */
+		void Multiply(const DeviceCsr& M,
+			const double* X,
+			double* Y) {
+			if (t == 1) {
+				SpmvThreadPerRow<<<NumBlocks(n), kThreadsPerBlock, 0, stream>>>(n, M.row_ptr.Get<int>(), M.col_idx.Get<int>(),
+					M.values.Get<double>(), X, Y);
+			}
+			else {
+				SpmmWarpPerRow<<<NumBlocks((int64_t)n * kWarpSize), kThreadsPerBlock, 0, stream>>>(n, t, M.row_ptr.Get<int>(),
+					M.col_idx.Get<int>(), M.values.Get<double>(), X, Y);
+			}
+		}
+
+		/*! \brief Y = A X; for the Vecchia-Laplace matrix B^T D^-1 (B X) + W X, which uses 'tmp' */
+		void ApplyA(const double* X,
+			double* Y) {
+			if (operator_kind == OperatorKind::kVecchia) {
+				double* BX = tmp.Get<double>();
+				Multiply(B, X, BX);
+				Multiply(B_t_D_inv, BX, Y);
+				AddScaledRows<<<NumBlocks((int64_t)n * t), kThreadsPerBlock, 0, stream>>>(n, t, diag_W.Get<double>(), X, Y);
+			}
+			else {
+				Multiply(A, X, Y);
+			}
+		}
+
+		/*! \brief Prepares the triangular solves of the preconditioner, if it has them, for the buffers of a solve */
+		bool PlanPreconditioner() {
+			triangular_solves.reset();
+			if (preconditioner_kind != PreconditionerKind::kVecchia && preconditioner_kind != PreconditionerKind::kLowerFactor) {
+				return true;
+			}
+			triangular_solves.reset(new TriangularSolves(cusparse, stream));
+			if (preconditioner_kind == PreconditionerKind::kVecchia) {
+				// P^-1 R = ((D^-1 + W) B)^-1 B^-T R
+				return triangular_solves->Initialize(
+					Triangular(B_t, B_t.values.Get<double>(), CUSPARSE_FILL_MODE_UPPER, CUSPARSE_DIAG_TYPE_UNIT),
+					Triangular(B, D_inv_plus_W_B_values.Get<double>(), CUSPARSE_FILL_MODE_LOWER, CUSPARSE_DIAG_TYPE_NON_UNIT),
+					t, R.Get<double>(), Z.Get<double>(), tmp.Get<double>());
+			}
+			// P^-1 R = L^-T L^-1 R
+			return triangular_solves->Initialize(
+				Triangular(L, L.values.Get<double>(), CUSPARSE_FILL_MODE_LOWER, CUSPARSE_DIAG_TYPE_NON_UNIT),
+				Triangular(L_t, L_t.values.Get<double>(), CUSPARSE_FILL_MODE_UPPER, CUSPARSE_DIAG_TYPE_NON_UNIT),
+				t, R.Get<double>(), Z.Get<double>(), tmp.Get<double>());
+		}
+
+		/*! \brief Z = P^-1 R */
+		bool ApplyPreconditioner() {
+			const int64_t block_size = (int64_t)n * t;
+			if (preconditioner_kind == PreconditionerKind::kDiagonal) {
+				ScaleRows<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(n, t, inverse_diagonal.Get<double>(),
+					R.Get<double>(), Z.Get<double>());
+				return true;
+			}
+			if (preconditioner_kind == PreconditionerKind::kNone) {
+				CUDA_CHECK(cudaMemcpyAsync(Z.Get<double>(), R.Get<double>(), sizeof(double) * block_size, cudaMemcpyDeviceToDevice, stream));
+				return true;
+			}
+			return triangular_solves->Apply();
+		}
+
+		/*! \brief result[pair * t + c]: column-wise dot products X1^T Y1 and, if X2 is not nullptr, X2^T Y2 */
+		void ColumnDots(const double* X1,
+			const double* Y1,
+			const double* X2,
+			const double* Y2,
+			double* result) {
+			const int num_pairs = (X2 != nullptr) ? 2 : 1;
+			ColumnDotsPartial<<<kReductionBlocks, kThreadsPerBlock, 0, stream>>>(n, t, X1, Y1, X2, Y2, partial.Get<double>());
+			ReducePartials<<<NumBlocks(num_pairs * t), kThreadsPerBlock, 0, stream>>>(kReductionBlocks, num_pairs, t,
+				partial.Get<double>(), result);
+		}
+
+		/*! \brief Sums of squares and largest absolute values of the columns of R */
+		void ResidualNorms(double* sum_squares,
+			double* max_abs) {
+			ColumnNormsPartial<<<kReductionBlocks, kThreadsPerBlock, 0, stream>>>(n, t, R.Get<double>(), partial.Get<double>(),
+				partial_max.Get<double>());
+			ReduceNorms<<<1, kMaxColumns, 0, stream>>>(kReductionBlocks, t, partial.Get<double>(), partial_max.Get<double>(),
+				sum_squares, max_abs);
+		}
+
+		/*! \brief Makes the copies of the operators invalid when the matrix A changes its kind or its size */
+		void ChangeOperator(OperatorKind kind,
+			int size) {
+			if (operator_kind != kind || n != size) {
+				operator_kind = kind;
+				operator_version = -1;
+				preconditioner_version = -1;
+				n = size;
+			}
+		}
+	};
+
+	CGDevice::CGDevice() = default;
+
+	CGDevice::~CGDevice() {
+		if (impl_) {
+			std::lock_guard<std::mutex> lock(GPUContext::Get().Mutex());
+			impl_.reset();
+		}
+	}
+
+	bool CGDevice::Available() {
+		return GPUContext::Get().Available();
+	}
+
+	std::unique_lock<std::mutex> CGDevice::Lock() {
+		return std::unique_lock<std::mutex>(GPUContext::Get().Mutex());
+	}
+
+	int CGDevice::MaxColumns() {
+		return kMaxColumns;
+	}
+
+	bool CGDevice::SetVecchiaOperator(int n,
+		const int* B_row_ptr,
+		const int* B_col_idx,
+		const double* B_values,
+		int B_nnz,
+		const int* B_t_D_inv_row_ptr,
+		const int* B_t_D_inv_col_idx,
+		const double* B_t_D_inv_values,
+		int B_t_D_inv_nnz,
+		int64_t version) {
+		if (!impl_) {
+			impl_.reset(new Impl(GPUContext::Get()));
+		}
+		Impl& d = *impl_;
+		d.ChangeOperator(OperatorKind::kVecchia, n);
+		if (version == d.operator_version) {
+			return true;
+		}
+		// the copies are invalid until all of them are uploaded, and the preconditioner depends on B
+		d.operator_version = -1;
+		d.preconditioner_version = -1;
+		if (!UploadCsr(n, B_row_ptr, B_col_idx, B_values, B_nnz, d.stream, d.B) ||
+			!UploadCsr(n, B_t_D_inv_row_ptr, B_t_D_inv_col_idx, B_t_D_inv_values, B_t_D_inv_nnz, d.stream, d.B_t_D_inv) ||
+			!TransposeCsr(d.B, d.cusparse, d.stream, d.B_t) || !d.diag_W.Allocate(sizeof(double) * n)) {
+			return false;
+		}
+		d.operator_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetDiagW(const double* diag_W) {
+		Impl& d = *impl_;
+		CUDA_CHECK(cudaMemcpyAsync(d.diag_W.Get<double>(), diag_W, sizeof(double) * d.n, cudaMemcpyHostToDevice, d.stream));
+		return true;
+	}
+
+	bool CGDevice::SetSparseOperator(int n,
+		const int* row_ptr,
+		const int* col_idx,
+		const double* values,
+		int nnz,
+		int64_t version) {
+		if (!impl_) {
+			impl_.reset(new Impl(GPUContext::Get()));
+		}
+		Impl& d = *impl_;
+		d.ChangeOperator(OperatorKind::kSparse, n);
+		if (version == d.operator_version) {
+			return true;
+		}
+		d.operator_version = -1;
+		if (!UploadCsr(n, row_ptr, col_idx, values, nnz, d.stream, d.A)) {
+			return false;
+		}
+		d.operator_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetVecchiaPreconditioner(const double* values,
+		int nnz,
+		int64_t version) {
+		Impl& d = *impl_;
+		if (d.preconditioner_kind == PreconditionerKind::kVecchia && version == d.preconditioner_version) {
+			return true;
+		}
+		d.preconditioner_kind = PreconditionerKind::kVecchia;
+		d.preconditioner_version = -1;
+		if (!d.D_inv_plus_W_B_values.Allocate(sizeof(double) * nnz)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.D_inv_plus_W_B_values.Get<double>(), values, sizeof(double) * nnz, cudaMemcpyHostToDevice, d.stream));
+		d.preconditioner_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetLowerFactorPreconditioner(const int* row_ptr,
+		const int* col_idx,
+		const double* values,
+		int nnz,
+		int64_t version) {
+		Impl& d = *impl_;
+		if (d.preconditioner_kind == PreconditionerKind::kLowerFactor && version == d.preconditioner_version) {
+			return true;
+		}
+		d.preconditioner_kind = PreconditionerKind::kLowerFactor;
+		d.preconditioner_version = -1;
+		if (!UploadCsr(d.n, row_ptr, col_idx, values, nnz, d.stream, d.L) || !TransposeCsr(d.L, d.cusparse, d.stream, d.L_t)) {
+			return false;
+		}
+		d.preconditioner_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetDiagonalPreconditioner(const double* inverse_diagonal) {
+		Impl& d = *impl_;
+		d.preconditioner_kind = PreconditionerKind::kDiagonal;
+		d.preconditioner_version = -1;
+		if (!d.inverse_diagonal.Allocate(sizeof(double) * d.n)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.inverse_diagonal.Get<double>(), inverse_diagonal, sizeof(double) * d.n, cudaMemcpyHostToDevice, d.stream));
+		return true;
+	}
+
+	void CGDevice::SetNoPreconditioner() {
+		impl_->preconditioner_kind = PreconditionerKind::kNone;
+		impl_->preconditioner_version = -1;
+	}
+
+	bool CGDevice::Begin(int t,
+		const double* rhs,
+		const double* U_init) {
+		Impl& d = *impl_;
+		d.t = t;
+		const int64_t block_size = (int64_t)d.n * t;
+		const size_t block_bytes = sizeof(double) * block_size;
+		if (!d.U.Allocate(block_bytes) || !d.R.Allocate(block_bytes) || !d.Z.Allocate(block_bytes) || !d.H.Allocate(block_bytes) ||
+			!d.V.Allocate(block_bytes) || !d.tmp.Allocate(block_bytes) ||
+			!d.partial.Allocate(sizeof(double) * kReductionBlocks * 2 * t) || !d.partial_max.Allocate(sizeof(double) * kReductionBlocks * t) ||
+			!d.coefficients.Allocate(sizeof(double) * kNumCoefficients * t) || !d.r_z_new.Allocate(sizeof(double) * t) ||
+			!d.active.Allocate(t) || !d.update.Allocate(t)) {
+			return false;
+		}
+		if (d.host_coefficients == nullptr) {
+			CUDA_CHECK(cudaMallocHost(&d.host_coefficients, sizeof(double) * kNumCoefficients * kMaxColumns));
+		}
+		CUDA_CHECK(cudaMemsetAsync(d.coefficients.Get<double>(), 0, sizeof(double) * kNumCoefficients * t, d.stream));
+		CUDA_CHECK(cudaMemsetAsync(d.active.Get<unsigned char>(), 1, t, d.stream));
+		if (t == 1) {
+			CUDA_CHECK(cudaMemcpyAsync(d.R.Get<double>(), rhs, block_bytes, cudaMemcpyHostToDevice, d.stream));
+		}
+		else {
+			CUDA_CHECK(cudaMemcpyAsync(d.tmp.Get<double>(), rhs, block_bytes, cudaMemcpyHostToDevice, d.stream));
+			ColumnToRowMajor<<<NumBlocks(block_size), kThreadsPerBlock, 0, d.stream>>>(d.n, t, d.tmp.Get<double>(), d.R.Get<double>());
+		}
+		if (U_init != nullptr) {
+			CHECK(t == 1);
+			CUDA_CHECK(cudaMemcpyAsync(d.U.Get<double>(), U_init, block_bytes, cudaMemcpyHostToDevice, d.stream));
+			d.ApplyA(d.U.Get<double>(), d.V.Get<double>());
+			Subtract<<<NumBlocks(block_size), kThreadsPerBlock, 0, d.stream>>>(block_size, d.V.Get<double>(), d.R.Get<double>());
+		}
+		else {
+			CUDA_CHECK(cudaMemsetAsync(d.U.Get<double>(), 0, block_bytes, d.stream));
+		}
+		if (!d.PlanPreconditioner()) {
+			return false;
+		}
+		CUDA_CHECK(cudaGetLastError());
+		return true;
+	}
+
+	bool CGDevice::ResidualNorms(double* sum_squares,
+		double* max_abs) {
+		Impl& d = *impl_;
+		d.ResidualNorms(d.Coefficient(3), d.Coefficient(4));
+		CUDA_CHECK(cudaGetLastError());
+		CUDA_CHECK(cudaMemcpyAsync(sum_squares, d.Coefficient(3), sizeof(double) * d.t, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(max_abs, d.Coefficient(4), sizeof(double) * d.t, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaStreamSynchronize(d.stream));
+		return true;
+	}
+
+	bool CGDevice::DownloadResidualColumn(int col,
+		double* r) {
+		Impl& d = *impl_;
+		CUDA_CHECK(cudaMemcpy2DAsync(r, sizeof(double), d.R.Get<double>() + col, sizeof(double) * d.t, sizeof(double), d.n,
+			cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaStreamSynchronize(d.stream));
+		return true;
+	}
+
+	bool CGDevice::InitializeSearchDirection() {
+		Impl& d = *impl_;
+		if (!d.ApplyPreconditioner()) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.H.Get<double>(), d.Z.Get<double>(), sizeof(double) * d.n * d.t, cudaMemcpyDeviceToDevice, d.stream));
+		return true;
+	}
+
+	bool CGDevice::SetActiveColumns(const unsigned char* active) {
+		Impl& d = *impl_;
+		CUDA_CHECK(cudaMemcpyAsync(d.active.Get<unsigned char>(), active, d.t, cudaMemcpyHostToDevice, d.stream));
+		return true;
+	}
+
+	bool CGDevice::Step(bool check_curvature,
+		CGStepCoefficients& coefficients) {
+		Impl& d = *impl_;
+		const int t = d.t;
+		const int64_t block_size = (int64_t)d.n * t;
+		d.ApplyA(d.H.Get<double>(), d.V.Get<double>());
+		// r^T z and h^T A h are written next to each other
+		d.ColumnDots(d.R.Get<double>(), d.Z.Get<double>(), d.H.Get<double>(), d.V.Get<double>(), d.Coefficient(1));
+		StepSize<<<1, kMaxColumns, 0, d.stream>>>(t, d.Coefficient(1), d.Coefficient(2), d.active.Get<unsigned char>(),
+			check_curvature, d.Coefficient(0), d.update.Get<unsigned char>());
+		UpdateSolutionAndResidual<<<NumBlocks(block_size), kThreadsPerBlock, 0, d.stream>>>(d.n, t, d.Coefficient(0),
+			d.update.Get<unsigned char>(), d.H.Get<double>(), d.V.Get<double>(), d.U.Get<double>(), d.R.Get<double>());
+		d.ResidualNorms(d.Coefficient(3), d.Coefficient(4));
+		CUDA_CHECK(cudaGetLastError());
+		CUDA_CHECK(cudaMemcpyAsync(d.host_coefficients, d.coefficients.Get<double>(), sizeof(double) * kNumCoefficients * t,
+			cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaStreamSynchronize(d.stream));
+		coefficients.a = d.host_coefficients;
+		coefficients.r_z = d.host_coefficients + t;
+		coefficients.h_A_h = d.host_coefficients + 2 * t;
+		coefficients.r_sum_squares = d.host_coefficients + 3 * t;
+		coefficients.r_max_abs = d.host_coefficients + 4 * t;
+		coefficients.b_previous = d.host_coefficients + 5 * t;
+		return true;
+	}
+
+	bool CGDevice::UpdateSearchDirection() {
+		Impl& d = *impl_;
+		const int t = d.t;
+		if (!d.ApplyPreconditioner()) {
+			return false;
+		}
+		d.ColumnDots(d.R.Get<double>(), d.Z.Get<double>(), nullptr, nullptr, d.r_z_new.Get<double>());
+		DirectionWeight<<<1, kMaxColumns, 0, d.stream>>>(t, d.r_z_new.Get<double>(), d.Coefficient(1), d.active.Get<unsigned char>(),
+			d.Coefficient(5));
+		NextSearchDirection<<<NumBlocks((int64_t)d.n * t), kThreadsPerBlock, 0, d.stream>>>(d.n, t, d.Coefficient(5),
+			d.active.Get<unsigned char>(), d.Z.Get<double>(), d.H.Get<double>());
+		CUDA_CHECK(cudaGetLastError());
+		return true;
+	}
+
+	bool CGDevice::DownloadSolution(double* U) {
+		Impl& d = *impl_;
+		const int64_t block_size = (int64_t)d.n * d.t;
+		const double* U_column_major = d.U.Get<double>();
+		if (d.t > 1) {
+			RowToColumnMajor<<<NumBlocks(block_size), kThreadsPerBlock, 0, d.stream>>>(d.n, d.t, d.U.Get<double>(), d.tmp.Get<double>());
+			U_column_major = d.tmp.Get<double>();
+		}
+		CUDA_CHECK(cudaGetLastError());
+		CUDA_CHECK(cudaMemcpyAsync(U, U_column_major, sizeof(double) * block_size, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaStreamSynchronize(d.stream));
+		return true;
+	}
+
+	void CGDevice::End() {
+		if (!impl_) {
+			return;
+		}
+		Impl& d = *impl_;
+		d.triangular_solves.reset();
+		for (DeviceBuffer* buffer : { &d.U, &d.R, &d.Z, &d.H, &d.V, &d.tmp, &d.partial, &d.partial_max, &d.coefficients,
+			&d.r_z_new, &d.active, &d.update }) {
+			buffer->Free();
+		}
+		d.t = 0;
+	}
+
+}  // namespace GPBoost
+
+#endif  // USE_CUDA_GP

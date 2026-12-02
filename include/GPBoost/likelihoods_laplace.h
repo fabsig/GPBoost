@@ -358,6 +358,8 @@ namespace GPBoost {
 					GPB_PHASE_TIMER("re_system_and_preconditioner");
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
 					SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
+					// the preconditioner below changes together with the matrix
+					++re_system_version_;
 					if (cg_preconditioner_type_ == "incomplete_cholesky") {
 						ZeroFillInIncompleteCholeskyFactorization(SigmaI_plus_ZtWZ_rm_, L_SigmaI_plus_ZtWZ_rm_);
 					}
@@ -372,10 +374,13 @@ namespace GPBoost {
 					}
 				}
 				int num_cg_steps;
-				CGRandomEffectsVec(SigmaI_plus_ZtWZ_rm_, rhs, mode_update, has_NA_or_Inf,
-					cg_max_num_it, cg_delta_conv_, it == 0, ZERO_RHS_CG_THRESHOLD, false, cg_preconditioner_type_,
-					L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps,
-					cg_convergence_params_);
+				if (!TryCGRandomEffectsVecGPU(rhs, mode_update, has_NA_or_Inf, cg_max_num_it, cg_delta_conv_, it == 0, false,
+					num_cg_steps, cg_convergence_params_)) {
+					CGRandomEffectsVec(SigmaI_plus_ZtWZ_rm_, rhs, mode_update, has_NA_or_Inf,
+						cg_max_num_it, cg_delta_conv_, it == 0, ZERO_RHS_CG_THRESHOLD, false, cg_preconditioner_type_,
+						L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps,
+						cg_convergence_params_);
+				}
 				if (it == 0) {
 					num_cg_steps_last_ = num_cg_steps;
 				}
@@ -393,10 +398,15 @@ namespace GPBoost {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), true);
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_grouped_.analyzePattern(SigmaI_plus_ZtWZ);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_grouped_re", SigmaI_plus_ZtWZ);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_grouped_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + Z^T W Z failed. "
 							"The complete mode-finding curvature matrix is not positive definite ", approx_marginal_ll, has_NA_or_Inf);
@@ -490,6 +500,8 @@ namespace GPBoost {
 					GPB_PHASE_TIMER("re_system_and_preconditioner");
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
 					SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
+					// the preconditioner below changes together with the matrix
+					++re_system_version_;
 					// If the observed Hessian W has negative values, Sigma^-1 + Z^T W Z is only positive definite if the mode is a
 					//	local maximum of the approximated posterior. Its diagonal then has to be positive, and the 'ssor' and
 					//	'diagonal' preconditioners, which are calculated from it, are positive definite
@@ -526,9 +538,12 @@ namespace GPBoost {
 					vec_t SigmaI_plus_ZtWZ_inv_rand_vec(dim_mode_);
 					bool not_positive_definite = false;
 					int num_cg_steps_check;
-					CGRandomEffectsVec(SigmaI_plus_ZtWZ_rm_, RandomVectorPositiveDefinitenessCheck(), SigmaI_plus_ZtWZ_inv_rand_vec, not_positive_definite,
-						cg_max_num_it_, cg_delta_conv_pred_, true, ZERO_RHS_CG_THRESHOLD, true, cg_preconditioner_type_, L_SigmaI_plus_ZtWZ_rm_,
-						P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps_check, cg_convergence_params_pred_);
+					if (!TryCGRandomEffectsVecGPU(RandomVectorPositiveDefinitenessCheck(), SigmaI_plus_ZtWZ_inv_rand_vec, not_positive_definite,
+						cg_max_num_it_, cg_delta_conv_pred_, true, true, num_cg_steps_check, cg_convergence_params_pred_)) {
+						CGRandomEffectsVec(SigmaI_plus_ZtWZ_rm_, RandomVectorPositiveDefinitenessCheck(), SigmaI_plus_ZtWZ_inv_rand_vec, not_positive_definite,
+							cg_max_num_it_, cg_delta_conv_pred_, true, ZERO_RHS_CG_THRESHOLD, true, cg_preconditioner_type_, L_SigmaI_plus_ZtWZ_rm_,
+							P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps_check, cg_convergence_params_pred_);
+					}
 					if (not_positive_definite) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, MessageNotPositiveDefiniteCG(), approx_marginal_ll, has_NA_or_Inf);
 					}
@@ -578,10 +593,13 @@ namespace GPBoost {
 					}
 					std::vector<vec_t> Tdiags_PI_SigmaI_plus_ZtWZ(num_rand_vec_trace_, vec_t(cg_max_num_it_tridiag));
 					std::vector<vec_t> Tsubdiags_PI_SigmaI_plus_ZtWZ(num_rand_vec_trace_, vec_t(cg_max_num_it_tridiag - 1));
-					CGTridiagRandomEffects(SigmaI_plus_ZtWZ_rm_, rand_vec_trace_P_, Tdiags_PI_SigmaI_plus_ZtWZ, Tsubdiags_PI_SigmaI_plus_ZtWZ,
-						SigmaI_plus_ZtWZ_inv_RV_, has_NA_or_Inf, dim_mode_, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_,
-						L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps_tridiag_last_,
-						cg_convergence_params_);
+					if (!TryCGTridiagRandomEffectsGPU(Tdiags_PI_SigmaI_plus_ZtWZ, Tsubdiags_PI_SigmaI_plus_ZtWZ, has_NA_or_Inf,
+						cg_max_num_it_tridiag, num_cg_steps_tridiag_last_)) {
+						CGTridiagRandomEffects(SigmaI_plus_ZtWZ_rm_, rand_vec_trace_P_, Tdiags_PI_SigmaI_plus_ZtWZ, Tsubdiags_PI_SigmaI_plus_ZtWZ,
+							SigmaI_plus_ZtWZ_inv_RV_, has_NA_or_Inf, dim_mode_, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_,
+							L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps_tridiag_last_,
+							cg_convergence_params_);
+					}
 					if (!has_NA_or_Inf) {
 						LogDetStochTridiag(Tdiags_PI_SigmaI_plus_ZtWZ, Tsubdiags_PI_SigmaI_plus_ZtWZ, log_det_SigmaI_plus_ZtWZ, dim_mode_, num_rand_vec_trace_);
 						// a non-positive eigenvalue of a Lanczos tridiagonal matrix shows that Sigma^-1 + Z^T W Z is not positive definite,
@@ -617,7 +635,11 @@ namespace GPBoost {
 				if (information_changes_after_mode_finding_) {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), false);
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
-					chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_grouped_re", SigmaI_plus_ZtWZ);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_grouped_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + Z^T W Z failed when "
 							"calculating the Laplace determinant. The observed-Hessian matrix is not positive definite (negative "
@@ -780,6 +802,7 @@ namespace GPBoost {
 		D_inv_rm_ = sp_mat_rm_t(D_inv);
 		D_inv_B_rm_ = D_inv_rm_ * B_rm_;
 		B_t_D_inv_rm_ = D_inv_B_rm_.transpose();
+		++vecchia_factors_version_;
 		// Variables when using Cholesky factorization
 		sp_mat_t SigmaI, SigmaI_plus_W;
 		den_mat_t woodbury_cross_cov_Bt_D_inv_B;
@@ -916,10 +939,15 @@ namespace GPBoost {
 					SigmaI_plus_W.makeCompressed();
 					//Calculation of the Cholesky factor is the bottleneck
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + W failed in the mode update. ",
 							approx_marginal_ll, has_NA_or_Inf);
@@ -1190,10 +1218,15 @@ namespace GPBoost {
 					SigmaI_plus_W.diagonal().array() += information_ll_.array();
 					SigmaI_plus_W.makeCompressed();
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization failed because the matrix is not positive "
 							"definite or contains non-finite values ", approx_marginal_ll, has_NA_or_Inf);
@@ -1281,19 +1314,23 @@ namespace GPBoost {
 				cg_max_num_it_tridiag = (int)round(cg_max_num_it_tridiag_ / 3);
 			}
 			//Convert to row-major for parallelization
-			if (num_sets_re_ == 1) {
-				B_rm_ = sp_mat_rm_t(B[0]);
-				D_inv_rm_ = sp_mat_rm_t(D_inv[0]);
+			{
+				GPB_PHASE_TIMER("vecchia_laplace_row_major_factors");
+				if (num_sets_re_ == 1) {
+					B_rm_ = sp_mat_rm_t(B[0]);
+					D_inv_rm_ = sp_mat_rm_t(D_inv[0]);
+				}
+				else {
+					sp_mat_rm_t B_rm_1 = sp_mat_rm_t(B[0]);
+					sp_mat_rm_t B_rm_2 = sp_mat_rm_t(B[1]);
+					GPBoost::CreatSparseBlockDiagonalMartix<sp_mat_rm_t>(B_rm_1, B_rm_2, B_rm_);
+					sp_mat_rm_t D_inv_1 = sp_mat_rm_t(D_inv[0]);
+					sp_mat_rm_t D_inv_2 = sp_mat_rm_t(D_inv[1]);
+					GPBoost::CreatSparseBlockDiagonalMartix<sp_mat_rm_t>(D_inv_1, D_inv_2, D_inv_rm_);
+				}
+				B_t_D_inv_rm_ = B_rm_.transpose() * D_inv_rm_;
 			}
-			else {
-				sp_mat_rm_t B_rm_1 = sp_mat_rm_t(B[0]);
-				sp_mat_rm_t B_rm_2 = sp_mat_rm_t(B[1]);
-				GPBoost::CreatSparseBlockDiagonalMartix<sp_mat_rm_t>(B_rm_1, B_rm_2, B_rm_);
-				sp_mat_rm_t D_inv_1 = sp_mat_rm_t(D_inv[0]);
-				sp_mat_rm_t D_inv_2 = sp_mat_rm_t(D_inv[1]);
-				GPBoost::CreatSparseBlockDiagonalMartix<sp_mat_rm_t>(D_inv_1, D_inv_2, D_inv_rm_);
-			}
-			B_t_D_inv_rm_ = B_rm_.transpose() * D_inv_rm_;
+			++vecchia_factors_version_;
 			if (cg_preconditioner_type_ == "pivoted_cholesky") {
 				//Store as class variable
 				Sigma_L_k_ = Sigma_L_k;
@@ -1362,10 +1399,15 @@ namespace GPBoost {
 					SigmaI_plus_W.makeCompressed();
 					//Calculation of the Cholesky factor is the bottleneck
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + W failed in the mode update. ",
 							approx_marginal_ll, has_NA_or_Inf);
@@ -1594,10 +1636,15 @@ namespace GPBoost {
 					}
 					SigmaI_plus_W.makeCompressed();
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, " (determinant) Cholesky factorization failed because the matrix is "
 							"not positive definite or contains non-finite values ", approx_marginal_ll, has_NA_or_Inf);
@@ -2721,10 +2768,13 @@ namespace GPBoost {
 				bool has_NA_or_Inf = false;
 				SigmaI_plus_ZtWZ_inv_d_mll_d_mode = vec_t(dim_mode_);
 				int num_cg_steps_dummy;
-				CGRandomEffectsVec(SigmaI_plus_ZtWZ_rm_, d_mll_d_mode, SigmaI_plus_ZtWZ_inv_d_mll_d_mode, has_NA_or_Inf,
-					cg_max_num_it_, CgDeltaConvImplicitDeriv(), true, ZERO_RHS_CG_THRESHOLD, false, cg_preconditioner_type_,
-					L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps_dummy,
-					cg_convergence_params_);
+				if (!TryCGRandomEffectsVecGPU(d_mll_d_mode, SigmaI_plus_ZtWZ_inv_d_mll_d_mode, has_NA_or_Inf, cg_max_num_it_,
+					CgDeltaConvImplicitDeriv(), true, false, num_cg_steps_dummy, cg_convergence_params_)) {
+					CGRandomEffectsVec(SigmaI_plus_ZtWZ_rm_, d_mll_d_mode, SigmaI_plus_ZtWZ_inv_d_mll_d_mode, has_NA_or_Inf,
+						cg_max_num_it_, CgDeltaConvImplicitDeriv(), true, ZERO_RHS_CG_THRESHOLD, false, cg_preconditioner_type_,
+						L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps_dummy,
+						cg_convergence_params_);
+				}
 				if (has_NA_or_Inf) {
 					Log::REDebug(CG_NA_OR_INF_WARNING_GRADIENT_);
 				}
@@ -6334,7 +6384,11 @@ namespace GPBoost {
 					sp_mat_t SigmaI_plus_W = B[0].transpose() * D_inv[0] * B[0];
 					SigmaI_plus_W.diagonal().array() += information_ll_.array();
 					SigmaI_plus_W.makeCompressed();
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					GPB_EXPORT_SPARSE_MATRIX("sparse_chol_vecchia_laplace", SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					}
 					CheckCholeskyFactorization(chol_fact_SigmaI_plus_ZtWZ_vecchia_, "PredictLaplaceApproxVecchia");
 				}
 				diag_information_variance_correction_for_prediction_ = false;
@@ -6402,114 +6456,199 @@ namespace GPBoost {
 				}
 				// The vectors for the (co-)variances are followed by the posterior samples, which have their own random number
 				//	generators, see 'PredictLaplaceApproxFSVA()'
-				const int batch_size = 16 * num_threads;
 				const int num_sim = num_sim_var_pred + num_post_samples;
 				const bool sum_sim_pred_cov_in_batches = calc_pred_cov && !store_sim_pred_cov;
 				den_mat_t sim_pred_cov_batch;
-				if (sum_sim_pred_cov_in_batches) {
-					sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
-				}
 				// allocated at the first vector of a thread, see 'PredictLaplaceApproxFSVA()'
 				std::vector<vec_t> pred_var_of_thread(num_threads);
-#pragma omp parallel
-				{
-					int thread_nb;
-#ifdef _OPENMP
-					thread_nb = omp_get_thread_num();
-#else
-					thread_nb = 0;
-#endif
-					RNG_t rng_local = parallel_rngs[thread_nb];
-					// seeded for every posterior sample; constructed once per thread since this initializes the whole state
-					RNG_t rng_post_sample;
-					vec_t& pred_var_private = pred_var_of_thread[thread_nb];
+				// One simulation: the right-hand side z_i ~ N(0, Sigma^-1 + W) and, if W has negative values, z_2 ~ N(0, W_-) (see
+				//	above). Both are drawn before the systems are solved, which uses no random numbers
+				auto simulate_rhs = [&](int i, RNG_t& rng, vec_t& rhs, vec_t& rhs_W_neg) {
+					//z_i ~ N(0,I)
+					std::normal_distribution<double> ndist(0.0, 1.0);
+					vec_t rand_vec_pred_I_1(dim_mode_), rand_vec_pred_I_2(dim_mode_);
+					for (int j = 0; j < dim_mode_; j++) {
+						rand_vec_pred_I_1(j) = ndist(rng);
+						rand_vec_pred_I_2(j) = ndist(rng);
+					}
+					//z_i ~ N(0,(Sigma^{-1} + W))
+					rhs = B_t_D_inv_sqrt_rm * rand_vec_pred_I_1 + W_diag_sqrt.cwiseProduct(rand_vec_pred_I_2);
+					if (information_has_negative_values && i < num_sim_var_pred) {
+						//z_2 ~ N(0, W_-)
+						rhs_W_neg.resize(dim_mode_);
+						for (int j = 0; j < dim_mode_; j++) {
+							rhs_W_neg(j) = W_neg_diag_sqrt[j] * ndist(rng);
+						}
+					}
+				};
+				// Adds the solutions (Sigma^-1 + W)^-1 z_i and (Sigma^-1 + W)^-1 z_2 of a simulation to the (co-)variances and the posterior samples
+				auto add_simulation = [&](int i, int batch_start, vec_t& solution, vec_t& solution_W_neg, vec_t& pred_var_private) {
+					if (num_sets_re_ > 1) {
+						solution = solution.segment(num_gp * dim_mode_per_set_re_, dim_mode_per_set_re_).eval();// this could be done much more efficiently avoiding double calculations...
+					}
+					//z_i ~ N(0, Bp^{-1} Bpo (Sigma^{-1} + W)^{-1} Bpo^T Bp^{-1})
+					vec_t rand_vec_pred = Bpo_rm * solution;
+					if (!CondObsOnly) {
+						TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, rand_vec_pred, rand_vec_pred, false);
+					}
+					if (calc_pred_cov) {
+						if (i < num_sim_var_pred) {
+							if (store_sim_pred_cov) {
+								sim_pred_cov_pos.col(i) = rand_vec_pred;
+							}
+							else {
+								sim_pred_cov_batch.col(i - batch_start) = rand_vec_pred;
+							}
+						}
+					}
+					if (calc_pred_var) {
+						if (i < num_sim_var_pred) {
+							if (pred_var_private.size() == 0) {
+								pred_var_private = vec_t::Zero(num_pred);
+							}
+							pred_var_private += rand_vec_pred.cwiseProduct(rand_vec_pred);
+						}
+					}
+					if (i >= num_sim_var_pred) {
+						post_samples_id.col(i - num_sim_var_pred) += rand_vec_pred;
+					}
+					if (information_has_negative_values && i < num_sim_var_pred) {
+						if (num_sets_re_ > 1) {
+							solution_W_neg = solution_W_neg.segment(num_gp * dim_mode_per_set_re_, dim_mode_per_set_re_).eval();
+						}
+						vec_t rand_vec_pred_2 = Bpo_rm * solution_W_neg;
+						if (!CondObsOnly) {
+							TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, rand_vec_pred_2, rand_vec_pred_2, false);
+						}
+						if (calc_pred_cov) {
+							sim_pred_cov_neg.col(i) = rand_vec_pred_2;
+						}
+						if (calc_pred_var) {
+							pred_var_private -= rand_vec_pred_2.cwiseProduct(rand_vec_pred_2);
+						}
+					}
+				};
+				const int num_columns_gpu = NumColumnsCGVecchiaLaplaceGPU();
+				if (num_columns_gpu >= num_threads) {
+					// The systems of a batch are solved together on the GPU. The batches start at multiples of the number of threads,
+					//	so that every simulation is drawn by the same thread with the same random numbers as on the CPU below
+					const int batch_size = num_threads * (num_columns_gpu / num_threads);
+					if (sum_sim_pred_cov_in_batches) {
+						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
+					}
+					den_mat_t rhs_batch(dim_mode_, batch_size), solutions_batch(dim_mode_, batch_size);
+					den_mat_t rhs_W_neg_batch, solutions_W_neg_batch;
+					if (information_has_negative_values) {
+						rhs_W_neg_batch.resize(dim_mode_, batch_size);
+						solutions_W_neg_batch.resize(dim_mode_, batch_size);
+					}
 					for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
 						const int batch_end = std::min(batch_start + batch_size, num_sim);
-#pragma omp for schedule(static, 1) reduction(||:na_inf_flag_5)
+						// the simulations of the batch that have a vector z_2, see 'simulate_rhs'
+						const int num_W_neg = information_has_negative_values ? std::max(0, std::min(batch_end, num_sim_var_pred) - batch_start) : 0;
+#pragma omp parallel for schedule(static, 1)
 						for (int i = batch_start; i < batch_end; ++i) {
-							const bool is_post_sample = i >= num_sim_var_pred;
-							if (is_post_sample) {
-								rng_post_sample = RNGForPosteriorSample(base_seed, run_id, i - num_sim_var_pred);
+							vec_t rhs, rhs_W_neg;
+							if (i >= num_sim_var_pred) {
+								RNG_t rng_post_sample = RNGForPosteriorSample(base_seed, run_id, i - num_sim_var_pred);
+								simulate_rhs(i, rng_post_sample, rhs, rhs_W_neg);
 							}
-							RNG_t& rng = is_post_sample ? rng_post_sample : rng_local;
-							//z_i ~ N(0,I)
-							std::normal_distribution<double> ndist(0.0, 1.0);
-							vec_t rand_vec_pred_I_1(dim_mode_), rand_vec_pred_I_2(dim_mode_);
-							for (int j = 0; j < dim_mode_; j++) {
-								rand_vec_pred_I_1(j) = ndist(rng);
-								rand_vec_pred_I_2(j) = ndist(rng);
+							else {
+								int thread_nb;
+#ifdef _OPENMP
+								thread_nb = omp_get_thread_num();
+#else
+								thread_nb = 0;
+#endif
+								simulate_rhs(i, parallel_rngs[thread_nb], rhs, rhs_W_neg);
 							}
-							//z_i ~ N(0,(Sigma^{-1} + W))
-							vec_t rand_vec_pred_SigmaI_plus_W = B_t_D_inv_sqrt_rm * rand_vec_pred_I_1 + W_diag_sqrt.cwiseProduct(rand_vec_pred_I_2);
-							vec_t rand_vec_pred_SigmaI_plus_W_inv(dim_mode_);
-							//z_i ~ N(0,(Sigma^{-1} + W)^{-1})
-							bool has_NA_or_Inf = false;
-							Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC(cg_max_num_it_, re_comps_cross_cov_cluster_i, rand_vec_pred_SigmaI_plus_W, rand_vec_pred_SigmaI_plus_W_inv, true, has_NA_or_Inf, /*for_prediction=*/true);
-							if (has_NA_or_Inf) {
-								na_inf_flag_5 = true;
+							rhs_batch.col(i - batch_start) = rhs;
+							if (i - batch_start < num_W_neg) {
+								rhs_W_neg_batch.col(i - batch_start) = rhs_W_neg;
 							}
-							if (num_sets_re_ > 1) {
-								rand_vec_pred_SigmaI_plus_W_inv = rand_vec_pred_SigmaI_plus_W_inv.segment(num_gp * dim_mode_per_set_re_, dim_mode_per_set_re_).eval();// this could be done much more efficiently avoiding double calculations...
-							}
-							//z_i ~ N(0, Bp^{-1} Bpo (Sigma^{-1} + W)^{-1} Bpo^T Bp^{-1})
-							vec_t rand_vec_pred = Bpo_rm * rand_vec_pred_SigmaI_plus_W_inv;
-							if (!CondObsOnly) {
-								TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, rand_vec_pred, rand_vec_pred, false);
-							}
-							if (calc_pred_cov) {
-								if (i < num_sim_var_pred) {
-									if (store_sim_pred_cov) {
-										sim_pred_cov_pos.col(i) = rand_vec_pred;
-									}
-									else {
-										sim_pred_cov_batch.col(i - batch_start) = rand_vec_pred;
-									}
+						}
+						if (SolveVecchiaLaplacePredictionSystems(rhs_batch, batch_end - batch_start, solutions_batch, re_comps_cross_cov_cluster_i)) {
+							na_inf_flag_5 = true;
+						}
+						if (num_W_neg > 0 &&
+							SolveVecchiaLaplacePredictionSystems(rhs_W_neg_batch, num_W_neg, solutions_W_neg_batch, re_comps_cross_cov_cluster_i)) {
+							na_inf_flag_5 = true;
+						}
+#pragma omp parallel
+						{
+							int thread_nb;
+#ifdef _OPENMP
+							thread_nb = omp_get_thread_num();
+#else
+							thread_nb = 0;
+#endif
+#pragma omp for schedule(static, 1)
+							for (int i = batch_start; i < batch_end; ++i) {
+								vec_t solution = solutions_batch.col(i - batch_start);
+								vec_t solution_W_neg;
+								if (i - batch_start < num_W_neg) {
+									solution_W_neg = solutions_W_neg_batch.col(i - batch_start);
 								}
+								add_simulation(i, batch_start, solution, solution_W_neg, pred_var_of_thread[thread_nb]);
 							}
-							if (calc_pred_var) {
-								if (i < num_sim_var_pred) {
-									if (pred_var_private.size() == 0) {
-										pred_var_private = vec_t::Zero(num_pred);
-									}
-									pred_var_private += rand_vec_pred.cwiseProduct(rand_vec_pred);
-								}
+							const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
+							if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
+								AddOuterProductsInParallelRegion(sim_pred_cov_batch, num_sim_pred_cov_batch, pred_cov);
 							}
-							if (is_post_sample) {
-								post_samples_id.col(i - num_sim_var_pred) += rand_vec_pred;
-							}
-							if (information_has_negative_values && i < num_sim_var_pred) {
-								//z_2 ~ N(0, W_-), see above
-								vec_t rand_vec_pred_W_neg(dim_mode_);
-								for (int j = 0; j < dim_mode_; j++) {
-									rand_vec_pred_W_neg(j) = W_neg_diag_sqrt[j] * ndist(rng);
-								}
-								vec_t rand_vec_pred_W_neg_SigmaI_plus_W_inv(dim_mode_);
-								bool has_NA_or_Inf_W_neg = false;
-								Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC(cg_max_num_it_, re_comps_cross_cov_cluster_i, rand_vec_pred_W_neg, rand_vec_pred_W_neg_SigmaI_plus_W_inv, true, has_NA_or_Inf_W_neg, /*for_prediction=*/true);
-								if (has_NA_or_Inf_W_neg) {
-									na_inf_flag_5 = true;
-								}
-								if (num_sets_re_ > 1) {
-									rand_vec_pred_W_neg_SigmaI_plus_W_inv = rand_vec_pred_W_neg_SigmaI_plus_W_inv.segment(num_gp * dim_mode_per_set_re_, dim_mode_per_set_re_).eval();
-								}
-								vec_t rand_vec_pred_2 = Bpo_rm * rand_vec_pred_W_neg_SigmaI_plus_W_inv;
-								if (!CondObsOnly) {
-									TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, rand_vec_pred_2, rand_vec_pred_2, false);
-								}
-								if (calc_pred_cov) {
-									sim_pred_cov_neg.col(i) = rand_vec_pred_2;
-								}
-								if (calc_pred_var) {
-									pred_var_private -= rand_vec_pred_2.cwiseProduct(rand_vec_pred_2);
-								}
-							}
-						}//end for loop
-						const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
-						if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
-							AddOuterProductsInParallelRegion(sim_pred_cov_batch, num_sim_pred_cov_batch, pred_cov);
 						}
 					}//end loop over batches
-				} // end #pragma omp parallel
+				}
+				else {
+					const int batch_size = 16 * num_threads;
+					if (sum_sim_pred_cov_in_batches) {
+						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
+					}
+#pragma omp parallel
+					{
+						int thread_nb;
+#ifdef _OPENMP
+						thread_nb = omp_get_thread_num();
+#else
+						thread_nb = 0;
+#endif
+						RNG_t rng_local = parallel_rngs[thread_nb];
+						// seeded for every posterior sample; constructed once per thread since this initializes the whole state
+						RNG_t rng_post_sample;
+						vec_t& pred_var_private = pred_var_of_thread[thread_nb];
+						for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
+							const int batch_end = std::min(batch_start + batch_size, num_sim);
+#pragma omp for schedule(static, 1) reduction(||:na_inf_flag_5)
+							for (int i = batch_start; i < batch_end; ++i) {
+								const bool is_post_sample = i >= num_sim_var_pred;
+								if (is_post_sample) {
+									rng_post_sample = RNGForPosteriorSample(base_seed, run_id, i - num_sim_var_pred);
+								}
+								RNG_t& rng = is_post_sample ? rng_post_sample : rng_local;
+								vec_t rhs, rhs_W_neg;
+								simulate_rhs(i, rng, rhs, rhs_W_neg);
+								//z_i ~ N(0,(Sigma^{-1} + W)^{-1})
+								vec_t solution(dim_mode_);
+								bool has_NA_or_Inf = false;
+								Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC(cg_max_num_it_, re_comps_cross_cov_cluster_i, rhs, solution, true, has_NA_or_Inf, /*for_prediction=*/true);
+								vec_t solution_W_neg;
+								if (rhs_W_neg.size() > 0) {
+									solution_W_neg.resize(dim_mode_);
+									bool has_NA_or_Inf_W_neg = false;
+									Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC(cg_max_num_it_, re_comps_cross_cov_cluster_i, rhs_W_neg, solution_W_neg, true, has_NA_or_Inf_W_neg, /*for_prediction=*/true);
+									has_NA_or_Inf = has_NA_or_Inf || has_NA_or_Inf_W_neg;
+								}
+								if (has_NA_or_Inf) {
+									na_inf_flag_5 = true;
+								}
+								add_simulation(i, batch_start, solution, solution_W_neg, pred_var_private);
+							}//end for loop
+							const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
+							if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
+								AddOuterProductsInParallelRegion(sim_pred_cov_batch, num_sim_pred_cov_batch, pred_cov);
+							}
+						}//end loop over batches
+					} // end #pragma omp parallel
+				}
 				if (num_post_samples > 0) {
 					++run_id;
 				}
@@ -7511,7 +7650,9 @@ namespace GPBoost {
 		else if (cg_preconditioner_type_ == "vadu" || cg_preconditioner_type_ == "incomplete_cholesky") {
 			if (calculate_preconditioners) {
 				if (cg_preconditioner_type_ == "vadu") {
+					GPB_PHASE_TIMER("vadu_preconditioner");
 					D_inv_plus_W_B_rm_ = (D_inv_rm_.diagonal() + InformationForPreconditioner()).asDiagonal() * B_rm_;
+					++vadu_preconditioner_version_;
 				}
 				else if (cg_preconditioner_type_ == "incomplete_cholesky") {
 					SigmaI_plus_W = SigmaI;
@@ -7521,10 +7662,21 @@ namespace GPBoost {
 			}//end calculate_preconditioners
 			int num_cg_steps = 0;
 			bool cg_converged = true;
-			CGVecchiaLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, rhs, SigmaI_plus_ZtWZ_inv_rhs, has_NA_or_Inf,
-				cg_max_num_it, initialize_to_zero, delta_conv, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, D_inv_plus_W_B_rm_, L_SigmaI_plus_W_rm_, false,
-				conv_params, nullptr, &num_cg_steps, &cg_converged);
+#ifdef GPBOOST_PHASE_TIMERS
+			const vec_t u_init_for_export = SigmaI_plus_ZtWZ_inv_rhs;
+#endif
+			if (!TryCGVecchiaLaplaceVecGPU(rhs, SigmaI_plus_ZtWZ_inv_rhs, has_NA_or_Inf, cg_max_num_it, initialize_to_zero, delta_conv,
+				conv_params, num_cg_steps, cg_converged)) {
+				CGVecchiaLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, rhs, SigmaI_plus_ZtWZ_inv_rhs, has_NA_or_Inf,
+					cg_max_num_it, initialize_to_zero, delta_conv, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, D_inv_plus_W_B_rm_, L_SigmaI_plus_W_rm_, false,
+					conv_params, nullptr, &num_cg_steps, &cg_converged);
+			}
 			RecordCGRun(num_cg_steps, cg_converged, has_NA_or_Inf, false);
+#ifdef GPBOOST_PHASE_TIMERS
+			OperatorExport::ExportCGVecchiaLaplace("cg_vec_vecchia_laplace", information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_rm_.diagonal(),
+				rhs, initialize_to_zero ? nullptr : &u_init_for_export, cg_preconditioner_type_, D_inv_plus_W_B_rm_, L_SigmaI_plus_W_rm_,
+				cg_max_num_it, delta_conv, conv_params, num_cg_steps, has_NA_or_Inf, std::numeric_limits<double>::quiet_NaN());
+#endif
 		}
 		else {
 			Log::REFatal("Inv_SigmaI_plus_ZtWZ_Vecchia_iterative: Preconditioner type '%s' is not supported ", cg_preconditioner_type_.c_str());
@@ -7658,6 +7810,7 @@ namespace GPBoost {
 			std::vector<vec_t> Tsubdiags_PI_SigmaI_plus_W(num_rand_vec_trace_, vec_t(cg_max_num_it_tridiag - 1));
 			//Get random vectors (z_1, ..., z_t) with Cov(z_i) = P:
 			if (cg_preconditioner_type_ == "vadu") {
+				GPB_PHASE_TIMER("slq_probe_vectors_and_preconditioner");
 				//For P = B^T (D^(-1) + W) B: z_i = B^T (D^(-1) + W)^0.5 r_i, where r_i ~ N(0,I)
 				D_inv_plus_W_diag = D_inv_rm_.diagonal() + InformationForPreconditioner();
 				sp_mat_rm_t B_t_D_inv_plus_W_sqrt_rm = B_rm_.transpose() * (D_inv_plus_W_diag).cwiseSqrt().asDiagonal();
@@ -7667,6 +7820,7 @@ namespace GPBoost {
 				}
 				//rand_vec_trace_P_ = B_rm_.transpose() * ((D_inv_rm_.diagonal() + information_ll_).cwiseSqrt().asDiagonal() * rand_vec_trace_I_);
 				D_inv_plus_W_B_rm_ = (D_inv_plus_W_diag).asDiagonal() * B_rm_;
+				++vadu_preconditioner_version_;
 			}
 			else if (cg_preconditioner_type_ == "incomplete_cholesky") {
 				//Update P with latest W
@@ -7683,9 +7837,12 @@ namespace GPBoost {
 			}
 			int num_cg_steps = 0;
 			bool cg_converged = true;
-			CGTridiagVecchiaLaplace(information_ll_, B_rm_, B_t_D_inv_rm_, rand_vec_trace_P_, Tdiags_PI_SigmaI_plus_W, Tsubdiags_PI_SigmaI_plus_W,
-				SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_, D_inv_plus_W_B_rm_, L_SigmaI_plus_W_rm_,
-				cg_convergence_params_, &num_cg_steps, &cg_converged);
+			if (!TryCGTridiagVecchiaLaplaceGPU(Tdiags_PI_SigmaI_plus_W, Tsubdiags_PI_SigmaI_plus_W, has_NA_or_Inf, num_data, cg_max_num_it_tridiag,
+				num_cg_steps, cg_converged)) {
+				CGTridiagVecchiaLaplace(information_ll_, B_rm_, B_t_D_inv_rm_, rand_vec_trace_P_, Tdiags_PI_SigmaI_plus_W, Tsubdiags_PI_SigmaI_plus_W,
+					SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_, D_inv_plus_W_B_rm_, L_SigmaI_plus_W_rm_,
+					cg_convergence_params_, &num_cg_steps, &cg_converged);
+			}
 			RecordCGRun(num_cg_steps, cg_converged, has_NA_or_Inf, true);
 			if (!has_NA_or_Inf) {
 				double ldet_PI_SigmaI_plus_W;
@@ -7706,6 +7863,11 @@ namespace GPBoost {
 					log_det_Sigma_W_plus_I += 2 * (L_SigmaI_plus_W_rm_.diagonal().array().log().sum());
 				}
 			}
+#ifdef GPBOOST_PHASE_TIMERS
+			OperatorExport::ExportCGVecchiaLaplace("cg_tridiag_vecchia_laplace", information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_rm_.diagonal(),
+				rand_vec_trace_P_, nullptr, cg_preconditioner_type_, D_inv_plus_W_B_rm_, L_SigmaI_plus_W_rm_, cg_max_num_it_tridiag,
+				cg_delta_conv_, cg_convergence_params_, num_cg_steps, has_NA_or_Inf, log_det_Sigma_W_plus_I);
+#endif
 		}
 		else {
 			Log::REFatal("CalcLogDetStochVecchia: Preconditioner type '%s' is not supported ", cg_preconditioner_type_.c_str());

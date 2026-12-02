@@ -9,6 +9,7 @@
 #include <GPBoost/Vecchia_utils.h>
 #include <GPBoost/utils.h>
 #include <GPBoost/phase_timer.h>
+#include <GPBoost/operator_export.h>
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/CG_utils.h>
 #include <cmath>
@@ -1791,6 +1792,11 @@ namespace GPBoost {
 				D_inv_cluster_i.coeffRef(i, i) = 1. / D_inv_cluster_i.coeffRef(i, i);
 			}
 		}
+#ifdef GPBOOST_PHASE_TIMERS
+		OperatorExport::ExportVecchiaFactor(calc_gradient ? "vecchia_factor_gradient" : "vecchia_factor",
+			re_comps_vecchia_cluster_i[0]->GetCoords(), re_comps_vecchia_cluster_i[0]->CovPars(), nearest_neighbors_cluster_i,
+			B_cluster_i, D_inv_cluster_i, B_grad_cluster_i, D_grad_cluster_i, calc_cov_factor, calc_gradient, transf_scale, nugget_var);
+#endif
 	}//end CalcCovFactorGradientVecchia
 
 	/*!

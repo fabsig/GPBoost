@@ -199,7 +199,9 @@
 #include <GPBoost/DF_utils.h>
 #include <GPBoost/utils.h>
 #include <GPBoost/CG_utils.h>
+#include <GPBoost/CG_utils_gpu.h>
 #include <GPBoost/phase_timer.h>
+#include <GPBoost/operator_export.h>
 #include <GPBoost/tweedie_utils.h>
 #include <GPBoost/egpd_utils.h>
 
@@ -1180,6 +1182,15 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief Use the GPU for the computations that are implemented there, i.e., the conjugate gradient algorithms of
+		*		Vecchia-Laplace approximations with the "vadu" preconditioner and of grouped random effects. Without USE_CUDA_GP,
+		*		this has no effect
+		*/
+		void SetUseGPU(bool use_gpu) {
+			use_gpu_ = use_gpu;
+		}
+
+		/*!
 		* \brief Initialize mode vector_ (used in Laplace approximation for non-Gaussian data)
 		*/
 		void InitializeModeAvec() {
@@ -1834,6 +1845,156 @@ namespace GPBoost {
 			}
 				}
 			}
+		}
+
+		/*!
+		* \brief Solve (Sigma^-1 + W) u = rhs as CGVecchiaLaplaceVec() with the operators B_rm_, B_t_D_inv_rm_, and D_inv_plus_W_B_rm_
+		*		and W = information_ll_ on the GPU, if the GPU is used and supports the preconditioner
+		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
+		*/
+		bool TryCGVecchiaLaplaceVecGPU(const vec_t& rhs,
+			vec_t& u,
+			bool& has_NA_or_Inf,
+			int cg_max_num_it,
+			bool initialize_to_zero,
+			double delta_conv,
+			const CGConvergenceParams& conv_params,
+			int& num_cg_steps,
+			bool& cg_converged) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
+				return CGVecchiaLaplaceVecGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, vecchia_factors_version_,
+					D_inv_plus_W_B_rm_, vadu_preconditioner_version_, rhs, u, has_NA_or_Inf, cg_max_num_it, initialize_to_zero, delta_conv,
+					ZERO_RHS_CG_THRESHOLD, conv_params, &num_cg_steps, &cg_converged);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Run CGTridiagVecchiaLaplace() for the probe vectors rand_vec_trace_P_ with the operators of TryCGVecchiaLaplaceVecGPU()
+		*		on the GPU, if the GPU is used and supports the preconditioner; the solutions are written to SigmaI_plus_W_inv_Z_
+		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
+		*/
+		bool TryCGTridiagVecchiaLaplaceGPU(std::vector<vec_t>& Tdiags,
+			std::vector<vec_t>& Tsubdiags,
+			bool& has_NA_or_Inf,
+			data_size_t num_data,
+			int cg_max_num_it_tridiag,
+			int& num_cg_steps,
+			bool& cg_converged) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
+				return CGTridiagVecchiaLaplaceGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, vecchia_factors_version_,
+					D_inv_plus_W_B_rm_, vadu_preconditioner_version_, rand_vec_trace_P_, Tdiags, Tsubdiags, SigmaI_plus_W_inv_Z_, has_NA_or_Inf,
+					num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_convergence_params_, &num_cg_steps, &cg_converged);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Solve (Sigma^-1 + Z^T W Z) u = rhs as CGRandomEffectsVec() with the operators SigmaI_plus_ZtWZ_rm_ and its
+		*		preconditioner on the GPU, if the GPU is used
+		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
+		*/
+		bool TryCGRandomEffectsVecGPU(const vec_t& rhs,
+			vec_t& u,
+			bool& has_NA_or_Inf,
+			int cg_max_num_it,
+			double delta_conv,
+			bool initialize_to_zero,
+			bool run_in_parallel_do_not_report_non_convergence,
+			int& num_cg_steps,
+			const CGConvergenceParams& conv_params) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_) {
+				return CGRandomEffectsVecGPU(cg_device_, SigmaI_plus_ZtWZ_rm_, re_system_version_, rhs, u, has_NA_or_Inf, cg_max_num_it,
+					delta_conv, initialize_to_zero, ZERO_RHS_CG_THRESHOLD, run_in_parallel_do_not_report_non_convergence,
+					cg_preconditioner_type_, L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps,
+					conv_params);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Run CGTridiagRandomEffects() for the probe vectors rand_vec_trace_P_ with the operators of TryCGRandomEffectsVecGPU()
+		*		on the GPU, if the GPU is used; the solutions are written to SigmaI_plus_ZtWZ_inv_RV_
+		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
+		*/
+		bool TryCGTridiagRandomEffectsGPU(std::vector<vec_t>& Tdiags,
+			std::vector<vec_t>& Tsubdiags,
+			bool& has_NA_or_Inf,
+			int cg_max_num_it_tridiag,
+			int& num_cg_steps) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_) {
+				return CGTridiagRandomEffectsGPU(cg_device_, SigmaI_plus_ZtWZ_rm_, re_system_version_, rand_vec_trace_P_, Tdiags, Tsubdiags,
+					SigmaI_plus_ZtWZ_inv_RV_, has_NA_or_Inf, dim_mode_, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_,
+					cg_preconditioner_type_, L_SigmaI_plus_ZtWZ_rm_, P_SSOR_L_D_sqrt_inv_rm_, SigmaI_plus_ZtWZ_inv_diag_, num_cg_steps,
+					cg_convergence_params_);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Number of systems (Sigma^-1 + W) u = rhs that are solved together on the GPU by SolveVecchiaLaplacePredictionSystems(),
+		*		or 0 if the GPU is not used for them
+		*/
+		int NumColumnsCGVecchiaLaplaceGPU() const {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "vadu" && CGDevice::Available()) {
+				return CGDevice::MaxColumns();
+			}
+#endif
+			return 0;
+		}
+
+		/*!
+		* \brief Solve (Sigma^-1 + W) u = rhs for the first 'num_columns' columns of 'rhs' with the settings of the predictions, as
+		*		Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC() does for one column: together on the GPU if it is used,
+		*		otherwise (or if the GPU fails) in parallel on the CPU
+		* \param rhs Right-hand sides (dim_mode_ x at least num_columns)
+		* \param num_columns Number of systems
+		* \param[out] solutions Solutions in the first 'num_columns' columns (dim_mode_ x at least num_columns)
+		* \param re_comps_cross_cov_cluster_i As for Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC()
+		* \return True if NA or Inf has occurred in a system
+		*/
+		bool SolveVecchiaLaplacePredictionSystems(const den_mat_t& rhs,
+			int num_columns,
+			den_mat_t& solutions,
+			const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_cross_cov_cluster_i) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
+				std::vector<bool> NA_or_Inf;
+				std::vector<bool> converged;
+				std::vector<int> num_cg_steps;
+				if (CGVecchiaLaplaceVecsGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, vecchia_factors_version_,
+					D_inv_plus_W_B_rm_, vadu_preconditioner_version_, rhs, num_columns, solutions, NA_or_Inf, cg_max_num_it_,
+					cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_convergence_params_pred_, num_cg_steps, converged)) {
+					bool has_NA_or_Inf = false;
+					for (int k = 0; k < num_columns; ++k) {
+						RecordCGRun(num_cg_steps[k], converged[k], NA_or_Inf[k], false);
+						has_NA_or_Inf = has_NA_or_Inf || NA_or_Inf[k];
+					}
+					return has_NA_or_Inf;
+				}
+			}
+#endif
+			bool has_NA_or_Inf = false;
+#pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf)
+			for (int k = 0; k < num_columns; ++k) {
+				const vec_t rhs_k = rhs.col(k);
+				vec_t solution(dim_mode_);
+				bool has_NA_or_Inf_k = false;
+				Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC(cg_max_num_it_, re_comps_cross_cov_cluster_i, rhs_k, solution, true,
+					has_NA_or_Inf_k, /*for_prediction=*/true);
+				solutions.col(k) = solution;
+				has_NA_or_Inf = has_NA_or_Inf || has_NA_or_Inf_k;
+			}
+			return has_NA_or_Inf;
 		}
 
 		/*! \brief Reset the statistics of 'RecordCGRun()' */
@@ -7491,9 +7652,12 @@ namespace GPBoost {
 			std::is_same<sp_mat_rm_t, T_mat_1>::value>::type* = nullptr >
 		bool TryCalcChol(T_chol& chol_fact, const T_mat_1& psi, bool& chol_fact_pattern_analyzed) {
 			if (!chol_fact_pattern_analyzed) {
+				GPB_PHASE_TIMER("sparse_chol_analyze");
 				chol_fact.analyzePattern(psi);
 				chol_fact_pattern_analyzed = true;
 			}
+			GPB_EXPORT_SPARSE_MATRIX("sparse_chol_likelihood", psi);
+			GPB_PHASE_TIMER("sparse_chol_factorize");
 			chol_fact.factorize(psi);
 			return chol_fact.info() == Eigen::Success;
 		}
@@ -9338,10 +9502,22 @@ namespace GPBoost {
 		sp_mat_rm_t D_inv_rm_;
 		/*! \brief Row-major matrix of B^T D^(-1)*/
 		sp_mat_rm_t B_t_D_inv_rm_;
+		/*! \brief Incremented whenever B_rm_ or B_t_D_inv_rm_ change, so that their copies on the GPU are updated */
+		int64_t vecchia_factors_version_ = 0;
+		/*! \brief Incremented whenever D_inv_plus_W_B_rm_ changes */
+		int64_t vadu_preconditioner_version_ = 0;
+		/*! \brief If true, the GPU is used where it is supported, see 'SetUseGPU()' */
+		bool use_gpu_ = false;
+#ifdef USE_CUDA_GP
+		/*! \brief Copies of the operators of the conjugate gradient algorithms on the GPU (B_rm_, B_t_D_inv_rm_, and D_inv_plus_W_B_rm_, or SigmaI_plus_ZtWZ_rm_ and its preconditioner) and their work space there */
+		CGDevice cg_device_;
+#endif
 
 		//ITERATIVE MATRIX INVERSION + RANDOM EFFECTS
 		/*! \brief Row-major version of Inverse covariance matrix of latent random effect. */
 		sp_mat_rm_t SigmaI_plus_ZtWZ_rm_;
+		/*! \brief Incremented whenever SigmaI_plus_ZtWZ_rm_ and its preconditioner change, so that their copies on the GPU are updated */
+		int64_t re_system_version_ = 0;
 		/*! Matrix to store (Sigma^(-1) + Z^T W Z)^(-1) (z_1, ..., z_t) calculated in CGTridiagRandomEffects() for later use in the stochastic trace approximation when calculating the gradient*/
 		den_mat_t SigmaI_plus_ZtWZ_inv_RV_;
 		/*! \brief For SSOR preconditioner - lower.triangular(Sigma^-1 + Z^T W Z) times diag(Sigma^-1 + Z^T W Z)^(-0.5)*/

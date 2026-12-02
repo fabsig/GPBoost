@@ -1,0 +1,155 @@
+/*!
+* This file is part of GPBoost a C++ library for combining
+*	boosting with Gaussian process and mixed effects models
+*
+* Copyright (c) 2020 Fabio Sigrist. All rights reserved.
+*
+* Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
+*/
+#ifndef GPB_CG_UTILS_GPU_H_
+#define GPB_CG_UTILS_GPU_H_
+#ifdef USE_CUDA_GP
+#include <GPBoost/CG_utils.h>
+#include <GPBoost/cuda_cg.h>
+#include <GPBoost/type_defs.h>
+
+#include <cstdint>
+#include <vector>
+
+namespace GPBoost {
+
+	/*!
+	* \brief CGVecchiaLaplaceVec() with the "vadu" preconditioner and a diagonal W on the GPU. B_rm, B_t_D_inv_rm, and
+	*		D_inv_plus_W_B_rm are uploaded only if their versions differ from those of the copies on the device.
+	*		The other parameters are those of CGVecchiaLaplaceVec()
+	* \param device Copies of the operators on the GPU and work space
+	* \param factors_version Version of B_rm and B_t_D_inv_rm
+	* \param preconditioner_version Version of D_inv_plus_W_B_rm
+	* \return False if the GPU cannot be used (no device, a call from a parallel region, or a failed CUDA call); the outputs
+	*		are then unchanged and the caller computes on the CPU
+	*/
+	bool CGVecchiaLaplaceVecGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		int64_t factors_version,
+		const sp_mat_rm_t& D_inv_plus_W_B_rm,
+		int64_t preconditioner_version,
+		const vec_t& rhs,
+		vec_t& u,
+		bool& NA_or_Inf_found,
+		int p,
+		bool initialize_to_zero,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const CGConvergenceParams& convergence_params,
+		int* num_cg_steps,
+		bool* cg_converged);
+
+	/*!
+	* \brief CGVecchiaLaplaceVec() with initialize_to_zero = true for each of the first 'num_columns' columns of 'rhs' on the GPU,
+	*		in blocks of at most CGDevice::MaxColumns() columns. The columns are independent systems with their own
+	*		stopping rules. Operators and versions as in CGVecchiaLaplaceVecGPU()
+	* \param rhs Right-hand sides (n x at least num_columns)
+	* \param num_columns Number of systems
+	* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
+	* \param[out] NA_or_Inf_found For every system, as in CGVecchiaLaplaceVec()
+	* \param[out] num_cg_steps For every system, the number of conjugate gradient steps
+	* \param[out] cg_converged For every system, false if the maximal number of iterations has been reached without convergence
+	* \return False if the GPU cannot be used; the caller then solves the systems on the CPU
+	*/
+	bool CGVecchiaLaplaceVecsGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		int64_t factors_version,
+		const sp_mat_rm_t& D_inv_plus_W_B_rm,
+		int64_t preconditioner_version,
+		const den_mat_t& rhs,
+		int num_columns,
+		den_mat_t& U,
+		std::vector<bool>& NA_or_Inf_found,
+		int p,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const CGConvergenceParams& convergence_params,
+		std::vector<int>& num_cg_steps,
+		std::vector<bool>& cg_converged);
+
+	/*!
+	* \brief CGTridiagVecchiaLaplace() with the "vadu" preconditioner on the GPU, for at most CGDevice::MaxColumns()
+	*		right-hand sides. Parameters and return value as in CGVecchiaLaplaceVecGPU() and CGTridiagVecchiaLaplace()
+	*/
+	bool CGTridiagVecchiaLaplaceGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		int64_t factors_version,
+		const sp_mat_rm_t& D_inv_plus_W_B_rm,
+		int64_t preconditioner_version,
+		const den_mat_t& rhs,
+		std::vector<vec_t>& Tdiags,
+		std::vector<vec_t>& Tsubdiags,
+		den_mat_t& U,
+		bool& NA_or_Inf_found,
+		const data_size_t num_data,
+		const int t,
+		int p,
+		const double delta_conv,
+		const CGConvergenceParams& convergence_params,
+		int* num_cg_steps,
+		bool* cg_converged);
+
+	/*!
+	* \brief CGRandomEffectsVec() on the GPU for the preconditioners "incomplete_cholesky", "ssor", "diagonal", and "none".
+	*		Sigma^-1 + Z^T W Z and its preconditioner are uploaded only if 'version' differs from the version of the copies on
+	*		the device. The other parameters are those of CGRandomEffectsVec()
+	* \param device Copies of the operators on the GPU and work space
+	* \param version Version of SigmaI_plus_ZtWZ_rm and of its preconditioner
+	* \return False if the GPU cannot be used; the outputs are then unchanged and the caller computes on the CPU
+	*/
+	bool CGRandomEffectsVecGPU(CGDevice& device,
+		const sp_mat_rm_t& SigmaI_plus_ZtWZ_rm,
+		int64_t version,
+		const vec_t& rhs,
+		vec_t& u,
+		bool& NA_or_Inf_found,
+		int p,
+		const double delta_conv,
+		bool initialize_to_zero,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const bool run_in_parallel_do_not_report_non_convergence,
+		const string_t& cg_preconditioner_type,
+		const sp_mat_rm_t& L_SigmaI_plus_ZtWZ_rm,
+		const sp_mat_rm_t& P_SSOR_L_D_sqrt_inv_rm,
+		const vec_t& SigmaI_plus_ZtWZ_inv_diag,
+		int& num_cg_steps,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
+	* \brief CGTridiagRandomEffects() on the GPU, for at most CGDevice::MaxColumns() right-hand sides. Parameters and return
+	*		value as in CGRandomEffectsVecGPU() and CGTridiagRandomEffects()
+	*/
+	bool CGTridiagRandomEffectsGPU(CGDevice& device,
+		const sp_mat_rm_t& SigmaI_plus_ZtWZ_rm,
+		int64_t version,
+		const den_mat_t& rhs,
+		std::vector<vec_t>& Tdiags,
+		std::vector<vec_t>& Tsubdiags,
+		den_mat_t& U,
+		bool& NA_or_Inf_found,
+		const data_size_t num_REs,
+		const int t,
+		int p,
+		const double delta_conv,
+		const string_t& cg_preconditioner_type,
+		const sp_mat_rm_t& L_SigmaI_plus_ZtWZ_rm,
+		const sp_mat_rm_t& P_SSOR_L_D_sqrt_inv_rm,
+		const vec_t& SigmaI_plus_ZtWZ_inv_diag,
+		int& num_cg_steps,
+		const CGConvergenceParams& convergence_params);
+
+}  // namespace GPBoost
+
+#endif  // USE_CUDA_GP
+#endif  // GPB_CG_UTILS_GPU_H_

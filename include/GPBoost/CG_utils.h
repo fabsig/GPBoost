@@ -268,7 +268,15 @@ namespace GPBoost {
 		* \return True if the algorithm can stop
 		*/
 		bool CheckConvergence(const den_mat_t& R) {
-			r_norms_ = SafeColwiseNorm(R);
+			return CheckConvergenceGivenNorms(SafeColwiseNorm(R));
+		}
+		/*!
+		* \brief Same as CheckConvergence() for the column norms of the residual matrix, which are computed where the residuals are (e.g., on the GPU)
+		* \param r_norms L2 norms of the columns of the current residual matrix, as computed by SafeColwiseNorm()
+		* \return True if the algorithm can stop
+		*/
+		bool CheckConvergenceGivenNorms(const vec_t& r_norms) {
+			r_norms_ = r_norms;
 			mean_r_norm_ = r_norms_.mean();
 			std::fill(converged_now_.begin(), converged_now_.end(), false);
 			if (std::isnan(mean_r_norm_) || std::isinf(mean_r_norm_)) {

@@ -1,0 +1,161 @@
+/*!
+* This file is part of GPBoost a C++ library for combining
+*	boosting with Gaussian process and mixed effects models
+*
+* Copyright (c) 2020 Fabio Sigrist. All rights reserved.
+*
+* Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
+*/
+#ifndef GPB_CUDA_CG_H_
+#define GPB_CUDA_CG_H_
+#ifdef USE_CUDA_GP
+// Plain C++ interface without CUDA or Eigen types, so that host code of either compiler can include it
+#include <cstdint>
+#include <memory>
+#include <mutex>
+
+namespace GPBoost {
+
+	/*!
+	* \brief Coefficients of an iteration of the conjugate gradient algorithm for every column of the block, in host memory
+	*		that stays valid until the next call of CGDevice::Step()
+	*/
+	struct CGStepCoefficients {
+		/*! Step sizes a = r^T z / h^T A h; 0 for the columns that are not updated */
+		const double* a = nullptr;
+		/*! r^T z before the update */
+		const double* r_z = nullptr;
+		/*! h^T A h */
+		const double* h_A_h = nullptr;
+		/*! Sums of squares of the residuals after the update */
+		const double* r_sum_squares = nullptr;
+		/*! Largest absolute values of the residuals after the update */
+		const double* r_max_abs = nullptr;
+		/*! Weights b of the search directions of the previous iteration (0 in the first iteration) */
+		const double* b_previous = nullptr;
+	};
+
+	/*!
+	* \brief Operators and work space of preconditioned conjugate gradient algorithms on the GPU for A U = R with a symmetric
+	*		positive definite matrix A, which is either
+	*		- the Vecchia-Laplace matrix Sigma^-1 + W with Sigma^-1 = B^T D^-1 B and a diagonal W (SetVecchiaOperator()), or
+	*		- a given sparse matrix, e.g., Sigma^-1 + Z^T W Z of grouped random effects (SetSparseOperator()),
+	*		and a preconditioner P that is either B^T (D^-1 + W) B ("vadu"), L L^T for a lower triangular L (e.g., zero fill-in
+	*		incomplete Cholesky or SSOR), a diagonal matrix, or the identity.
+	*		The operators stay on the device and are uploaded again only when their versions change. The host carries out the
+	*		recursion (CG_utils_gpu.cpp) and calls the steps below, which run on the stream of the GPU context; only the
+	*		coefficients of an iteration are copied to the host.
+	*		Every function returns false if a CUDA call fails; the caller then computes on the CPU. All functions except
+	*		Available(), Lock(), and MaxColumns() must be called while the lock of Lock() is held.
+	*/
+	class CGDevice {
+	public:
+		CGDevice();
+		~CGDevice();
+		CGDevice(const CGDevice&) = delete;
+		CGDevice& operator=(const CGDevice&) = delete;
+
+		/*! \brief True if a GPU can be used */
+		static bool Available();
+
+		/*! \brief Lock of the GPU context, held during a solve since all GPU operations of the process share its stream */
+		static std::unique_lock<std::mutex> Lock();
+
+		/*! \brief Largest number of right-hand sides of a block */
+		static int MaxColumns();
+
+		/*!
+		* \brief A = B^T D^-1 B + W: uploads B (unit lower triangular) and B^T D^-1 in CSR format (row-major, compressed,
+		*		0-based) unless 'version' is the version of the copies on the device, and forms B^T on the device. W is set
+		*		with SetDiagW()
+		*/
+		bool SetVecchiaOperator(int n,
+			const int* B_row_ptr,
+			const int* B_col_idx,
+			const double* B_values,
+			int B_nnz,
+			const int* B_t_D_inv_row_ptr,
+			const int* B_t_D_inv_col_idx,
+			const double* B_t_D_inv_values,
+			int B_t_D_inv_nnz,
+			int64_t version);
+
+		/*! \brief Uploads the diagonal of W (n entries) of the Vecchia-Laplace matrix */
+		bool SetDiagW(const double* diag_W);
+
+		/*! \brief A given as a symmetric matrix with both triangles in CSR format, uploaded unless 'version' is the version on the device */
+		bool SetSparseOperator(int n,
+			const int* row_ptr,
+			const int* col_idx,
+			const double* values,
+			int nnz,
+			int64_t version);
+
+		/*!
+		* \brief P = B^T (D^-1 + W) B for the Vecchia-Laplace matrix: uploads the values of (D^-1 + W) B, which has the
+		*		sparsity pattern of B, unless 'version' is the version on the device
+		*/
+		bool SetVecchiaPreconditioner(const double* values,
+			int nnz,
+			int64_t version);
+
+		/*! \brief P = L L^T for a lower triangular L in CSR format, uploaded unless 'version' is the version on the device */
+		bool SetLowerFactorPreconditioner(const int* row_ptr,
+			const int* col_idx,
+			const double* values,
+			int nnz,
+			int64_t version);
+
+		/*! \brief P^-1 = diag(inverse_diagonal) (n entries) */
+		bool SetDiagonalPreconditioner(const double* inverse_diagonal);
+
+		/*! \brief P = identity */
+		void SetNoPreconditioner();
+
+		/*!
+		* \brief Starts a solve with the n x t right-hand sides 'rhs' (column-major): U = 'U_init' and R = rhs - A U, or U = 0 and
+		*		R = rhs if 'U_init' is nullptr. A warm start is only supported for t = 1. All columns are active
+		*/
+		bool Begin(int t,
+			const double* rhs,
+			const double* U_init);
+
+		/*! \brief Sums of squares and largest absolute values of the columns of R, copied to the host (t entries each) */
+		bool ResidualNorms(double* sum_squares,
+			double* max_abs);
+
+		/*! \brief Copies column 'col' of R to 'r' (n entries) */
+		bool DownloadResidualColumn(int col,
+			double* r);
+
+		/*! \brief Z = P^-1 R and H = Z */
+		bool InitializeSearchDirection();
+
+		/*! \brief Columns that are updated in the following steps (t entries, 0 or 1) */
+		bool SetActiveColumns(const unsigned char* active);
+
+		/*!
+		* \brief V = A H, a = R^T Z / H^T V per column, U += H diag(a), R -= V diag(a), and the norms of the new residuals,
+		*		for the active columns. If 'check_curvature', a column with a non-positive or non-finite h^T A h is not updated
+		*/
+		bool Step(bool check_curvature,
+			CGStepCoefficients& coefficients);
+
+		/*! \brief Z = P^-1 R, b = R^T Z / (r^T z of the last step) per column, and H = Z + H diag(b) for the active columns */
+		bool UpdateSearchDirection();
+
+		/*! \brief Copies U to 'U' (n x t, column-major) */
+		bool DownloadSolution(double* U);
+
+		/*! \brief Releases the work space of the solve */
+		void End();
+
+	private:
+		struct Impl;
+		std::unique_ptr<Impl> impl_;
+	};
+
+}  // namespace GPBoost
+
+#endif  // USE_CUDA_GP
+#endif  // GPB_CUDA_CG_H_
