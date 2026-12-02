@@ -4,9 +4,9 @@ name: Nightly
 # run once a night on master and on request.
 # Only the public repository runs them on the schedule. In a private copy of it, such as a mirror,
 # every minute of a runner is taken from the minutes included in the plan of the account, those of
-# Windows twice and those of macOS ten times, and one night costs about 155 of them, so there they
-# run on request only. The condition is repeated in every job, since a workflow as a whole cannot
-# be skipped by one
+# Windows twice and those of macOS ten times. One night costs about 155 of them without the R job
+# on macOS, which adds ten times its duration, so there they run on request only. The condition is
+# repeated in every job, since a workflow as a whole cannot be skipped by one
 on:
   schedule:
     - cron: "0 22 * * *"
@@ -206,5 +206,68 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: gpboost-Rcheck
+          path: check/gpboost.Rcheck
+          retention-days: 7
+
+  r-check-macos:
+    name: R CMD check and R tests on macOS, with Apple's Accelerate
+    if: github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost'
+    runs-on: macos-latest
+    timeout-minutes: 180
+
+    env:
+      # re_model.cpp needs up to 9 GB of memory to compile, and the macOS runners have 7 GB
+      MAKEFLAGS: "-j2"
+      _R_CHECK_FORCE_SUGGESTS_: "false"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: "release"
+
+      - name: Install R dependencies
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::R6
+            any::data.table
+            any::RJSONIO
+            any::Matrix
+            any::testthat
+            any::rcmdcheck
+
+      # CRAN's R for macOS uses the reference BLAS, so GPBoost uses Apple's Accelerate there, also in
+      # the tests of the CRAN checks, which this check runs as well
+      - name: Build and check the CRAN source package
+        run: |
+          sh build-cran-package.sh
+          Rscript -e '
+            tarball <- Sys.glob("gpboost_*.tar.gz")
+            stopifnot(length(tarball) == 1L)
+            rcmdcheck::rcmdcheck(tarball, args = "--no-manual", error_on = "warning", check_dir = "check")
+          '
+
+      # GPBoost falls back to its own code without a message when it does not find Accelerate, and the
+      # tests would then pass without testing it
+      - name: Check that GPBoost uses Apple's Accelerate
+        run: |
+          Rscript -e '.libPaths(c(normalizePath("check/gpboost.Rcheck"), .libPaths())); library(gpboost); blas <- gpb.get.blas(); cat("BLAS:", blas, "\n"); if (blas != "Accelerate") stop("GPBoost does not use Accelerate")'
+
+      # the full suite with the package that the check has installed
+      - name: Run the R test suite
+        env:
+          GPBOOST_ALL_TESTS: GPBOOST_ALL_TESTS
+        run: |
+          Rscript -e '.libPaths(c(normalizePath("check/gpboost.Rcheck"), .libPaths())); library(gpboost); options(testthat.summary.max_reports = 100); testthat::test_dir("R-package/tests/testthat", reporter = "summary", stop_on_failure = TRUE)'
+
+      - name: Upload the check directory
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpboost-Rcheck-macos
           path: check/gpboost.Rcheck
           retention-days: 7
