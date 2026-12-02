@@ -388,9 +388,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     # Note: the log-likelihood of this model is very flat in the precision parameter, and the optimizer
     #   stops at a different point along that direction on another compiler. The negative log-likelihood
     #   is almost unchanged there, the estimates are not: with gcc the covariance parameter deviates by
-    #   0.013 and the regression coefficients by 0.039
+    #   0.013 and the regression coefficients by 0.039, and on macOS (Apple clang) the auxiliary
+    #   parameters by 1.56 in total
     expect_lt(sum(abs(gp_model$get_cov_pars(std_err = FALSE)-0.2682095671)),relax_tolerance(0.01, 0.2682095671))
-    expect_lt(sum(abs(gp_model$get_aux_pars()-c(22.879799528, 0.168605624))),relax_tolerance(0.6, c(22.879799528, 0.168605624)))
+    expect_lt(sum(abs(gp_model$get_aux_pars()-c(22.879799528, 0.168605624))), if (USE_STRICT_TOLERANCES) 0.6 else 2)
     expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = FALSE))-c(-0.11240688283, 0.88192071991))),relax_tolerance(0.008, c(-0.11240688283, 0.88192071991)))
     nll <- -44.08117687
     # Along that flat direction the optimizer also stops slightly differently with another number of

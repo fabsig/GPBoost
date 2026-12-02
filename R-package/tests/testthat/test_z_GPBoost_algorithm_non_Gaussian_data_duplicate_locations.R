@@ -72,13 +72,14 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
       sigma2_1 <- 1 # marginal variance of GP
       rho <- 0.1 # range parameter
       d <- 2 # dimension of GP locations
-      coords <- matrix(sim_rand_unif(n=n*d/8, init_c=0.12), ncol=d)
-      coords <- rbind(coords,coords,coords,coords,coords,coords,coords,coords)
-      D <- as.matrix(dist(coords))
-      Sigma <- sigma2_1 * exp(-D/rho) + diag(1E-15,n)
-      C <- t(chol(Sigma))
-      b_1 <- qnorm(sim_rand_unif(n=n, init_c=0.987864))
-      eps <- as.vector(C %*% b_1)
+      coords_unique <- matrix(sim_rand_unif(n=n*d/8, init_c=0.12), ncol=d)
+      coords <- rbind(coords_unique,coords_unique,coords_unique,coords_unique,
+                      coords_unique,coords_unique,coords_unique,coords_unique)
+      # The GP is simulated at the unique locations and repeated for the duplicates, since the covariance
+      #   matrix of all locations is singular
+      Sigma_unique <- sigma2_1 * exp(-as.matrix(dist(coords_unique))/rho)
+      b_1 <- qnorm(sim_rand_unif(n=n/8, init_c=0.987864))
+      eps <- rep(as.vector(t(chol(Sigma_unique)) %*% b_1), 8)
       # Observed data
       probs <- pnorm(f + eps)
       y <- as.numeric(sim_rand_unif(n=n, init_c=0.52574) < probs)

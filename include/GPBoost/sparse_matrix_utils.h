@@ -80,32 +80,38 @@ namespace GPBoost {
 		//	large enough that adding their matrices is cheap compared to calculating them
 		const int chunk_size = std::min(4096, std::max(256, n / 64));
 		const int num_chunks = (n + chunk_size - 1) / chunk_size;
+		const int num_rows_sum = (int)sum.rows();
+		const int num_cols_sum = (int)sum.cols();
+		std::vector<den_mat_t> sums_chunks;
 #pragma omp parallel
 		{
-			// Iteration i of the loop goes to thread i mod num_threads. Threads with a number below 'num_workers' calculate chunks in
-			//	rounds, the other threads get iterations without work. They stay in the team since libgomp ends and restarts threads
-			//	when the number of threads of a parallel region changes
+			// The chunks are calculated in rounds of 'num_workers' chunks, chunk i of a round by thread i. After a round, all threads
+			//	add the matrices of its chunks to 'sum' in the order of the chunks, each thread for a part of the columns, so every
+			//	entry of 'sum' is the same sum in the same order for any number of threads. The 'ordered' construct is not used since
+			//	libomp exports the functions that implement it as weak symbols, which on macOS bind to the functions of another libomp
+			//	that is loaded in the same process (e.g., the one of scikit-learn), and these do not know the threads of this one. The
+			//	threads without a chunk stay in the team since libgomp ends and restarts threads when the number of threads of a
+			//	parallel region changes
 			const int num_threads = omp_get_num_threads();
 			const int num_workers = std::min(num_threads, max_num_concurrent_chunks);
 			const int num_rounds = (num_chunks + num_workers - 1) / num_workers;
-			den_mat_t sum_chunk;
-#pragma omp for ordered schedule(static, 1)
-			for (int i = 0; i < num_rounds * num_threads; ++i) {
-				const int worker = i % num_threads;
-				const int c = (i / num_threads) * num_workers + worker;
-				const bool has_chunk = worker < num_workers && c < num_chunks;
-				if (has_chunk) {
-					sum_chunk.setZero(sum.rows(), sum.cols());
-					const int first_row = c * chunk_size;
-					add_chunk(first_row, std::min(chunk_size, n - first_row), sum_chunk);
+#pragma omp single
+			sums_chunks.resize(std::min(num_workers, num_chunks));
+			for (int round = 0; round < num_rounds; ++round) {
+				const int first_chunk = round * num_workers;
+				const int num_chunks_round = std::min(num_workers, num_chunks - first_chunk);
+#pragma omp for schedule(static, 1)
+				for (int i = 0; i < num_chunks_round; ++i) {
+					const int first_row = (first_chunk + i) * chunk_size;
+					sums_chunks[i].setZero(num_rows_sum, num_cols_sum);
+					add_chunk(first_row, std::min(chunk_size, n - first_row), sums_chunks[i]);
 				}
-#pragma omp ordered
-				{
-					if (has_chunk && lower_triangle) {
-						sum.triangularView<Eigen::Lower>() += sum_chunk;
-					}
-					else if (has_chunk) {
-						sum += sum_chunk;
+#pragma omp for schedule(static)
+				for (int j = 0; j < num_cols_sum; ++j) {
+					const int first_row = lower_triangle ? std::min(j, num_rows_sum) : 0;
+					const int num_rows = num_rows_sum - first_row;
+					for (int i = 0; i < num_chunks_round; ++i) {
+						sum.col(j).tail(num_rows) += sums_chunks[i].col(j).tail(num_rows);
 					}
 				}
 			}

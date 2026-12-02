@@ -10,6 +10,10 @@
 #ifndef EIGEN_CHOLMODSUPPORT_H
 #define EIGEN_CHOLMODSUPPORT_H
 
+//ChangedForGPBoost
+#include <stdexcept>
+#include <string>
+
 namespace Eigen {
 
 namespace internal {
@@ -183,6 +187,21 @@ EIGEN_CHOLMOD_SPECIALIZE1(int, free_sparse, cholmod_sparse*, A)
 
 EIGEN_CHOLMOD_SPECIALIZE1(cholmod_factor*, analyze, cholmod_sparse, A)
 
+//ChangedForGPBoost
+// throws an exception, which the GPBoost interfaces report as an error, for the errors of CHOLMOD (negative status)
+inline void throw_cholmod_error(const cholmod_common& Common)
+{
+  std::string reason;
+  if(Common.status == CHOLMOD_TOO_LARGE)
+    reason = "the Cholesky factor has more nonzero entries than CHOLMOD can index with 32-bit integers (2^31 - 1)";
+  else if(Common.status == CHOLMOD_OUT_OF_MEMORY)
+    reason = "there is not enough memory for the Cholesky factor";
+  else
+    reason = "CHOLMOD reported the error status " + std::to_string(Common.status);
+  throw std::runtime_error("The sparse Cholesky factorization failed because " + reason +
+    ". Where they are available, iterative methods (matrix_inversion_method = 'iterative') do not need this factor");
+}
+
 template<typename _StorageIndex> inline cholmod_dense*  cm_solve         (int sys, cholmod_factor& L, cholmod_dense&  B, cholmod_common &Common) { return cholmod_solve     (sys, &L, &B, &Common); }
 template<>                       inline cholmod_dense*  cm_solve<SuiteSparse_long>   (int sys, cholmod_factor& L, cholmod_dense&  B, cholmod_common &Common) { return cholmod_l_solve   (sys, &L, &B, &Common); }
 
@@ -310,6 +329,14 @@ class CholmodBase : public SparseSolverBase<Derived>
       }
       cholmod_sparse A = viewAsCholmod(matrix.template selfadjointView<UpLo>());
       m_cholmodFactor = internal::cm_analyze<StorageIndex>(A, m_cholmod);
+      //ChangedForGPBoost
+      // no factor, e.g., if it would have too many nonzero entries or there is not enough memory
+      if(m_cholmodFactor == 0)
+      {
+        m_analysisIsOk = false;
+        m_factorizationIsOk = false;
+        internal::throw_cholmod_error(m_cholmod);
+      }
 
       this->m_isInitialized = true;
       this->m_info = Success;
@@ -331,6 +358,13 @@ class CholmodBase : public SparseSolverBase<Derived>
       eigen_assert(m_analysisIsOk && "You must first call analyzePattern()");
       cholmod_sparse A = viewAsCholmod(matrix.template selfadjointView<UpLo>());
       internal::cm_factorize_p<StorageIndex>(&A, m_shiftOffset, 0, 0, m_cholmodFactor, m_cholmod);
+      //ChangedForGPBoost
+      // e.g., not enough memory for the numerical factor; a matrix that is not positive definite is only a warning
+      if(m_cholmod.status < CHOLMOD_OK)
+      {
+        m_factorizationIsOk = false;
+        internal::throw_cholmod_error(m_cholmod);
+      }
 
       // If the factorization failed, minor is the column at which it did. On success minor == n.
       this->m_info = (m_cholmodFactor->minor == m_cholmodFactor->n ? Success : NumericalIssue);
