@@ -7,6 +7,7 @@
 * Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
 */
 #include <GPBoost/CG_utils.h>
+#include <GPBoost/phase_timer.h>
 #include <GPBoost/type_defs.h>
 #include <GPBoost/re_comp.h>
 #include <LightGBM/utils/log.h>
@@ -68,6 +69,7 @@ namespace GPBoost {
 		const sp_mat_rm_t* off_diag_W_rm,
 		int* num_cg_steps,
 		bool* cg_converged) {
+		GPB_PHASE_TIMER("cg_one_rhs");
 		CGStepsReporter cg_steps_reporter(num_cg_steps, cg_converged);
 
 		p = std::min(p, (int)B_rm.cols());
@@ -209,6 +211,7 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params,
 		int* num_cg_steps,
 		bool* cg_converged) {
+		GPB_PHASE_TIMER("cg_tridiag");
 		CGStepsReporter cg_steps_reporter(num_cg_steps, cg_converged);
 
 		p = std::min(p, (int)num_data);
@@ -254,21 +257,27 @@ namespace GPBoost {
 		vec_t r_z = ColumnwiseInnerProducts(R, Z);
 		for (int j = 0; j < p; ++j) {
 			cg_steps_reporter.num_steps = j + 1;
-			//V = (Sigma^(-1) + W) H
+			{
+				GPB_PHASE_TIMER("cg_tridiag_matvec");
+				//V = (Sigma^(-1) + W) H
 #pragma omp parallel for schedule(static)   
-			for (int i = 0; i < t; ++i) {
-				//columns that are not iterated on anymore are zeroed instead of skipped so that no uninitialized memory is read
-				if (conv.IsActive(i)) {
-					V.col(i) = (B_t_D_inv_rm * (B_rm * H.col(i))) + diag_W.cwiseProduct(H.col(i));
-				}
-				else {
-					V.col(i).setZero();
+				for (int i = 0; i < t; ++i) {
+					//columns that are not iterated on anymore are zeroed instead of skipped so that no uninitialized memory is read
+					if (conv.IsActive(i)) {
+						V.col(i) = (B_t_D_inv_rm * (B_rm * H.col(i))) + diag_W.cwiseProduct(H.col(i));
+					}
+					else {
+						V.col(i).setZero();
+					}
 				}
 			}
-			a_old = a;
-			UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
-			early_stop_alg = conv.CheckConvergence(R);
-			mean_R_norm = conv.MeanResidualNorm();
+			{
+				GPB_PHASE_TIMER("cg_tridiag_update");
+				a_old = a;
+				UpdateSolutionAndResidual(conv, r_z, H, V, a, U, R);
+				early_stop_alg = conv.CheckConvergence(R);
+				mean_R_norm = conv.MeanResidualNorm();
+			}
 			if (std::isnan(mean_R_norm) || std::isinf(mean_R_norm)) {
 				NA_or_Inf_found = true;
 				//shrink to the iterations actually carried out (as in the early-convergence case
@@ -277,29 +286,35 @@ namespace GPBoost {
 				return;
 			}
 			//Log::REInfo("Number CG-Tridiag iterations: %i", j + 1);
-			//Z = P^(-1) R
-			if (cg_preconditioner_type == "vadu") {
+			{
+				GPB_PHASE_TIMER("cg_tridiag_precond");
+				//Z = P^(-1) R
+				if (cg_preconditioner_type == "vadu") {
 #pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						continue;
+					for (int i = 0; i < t; ++i) {
+						if (!conv.NeedsUpdate(i)) {
+							continue;
+						}
+						vec_t P_sqrt_invt_R = B_rm.transpose().triangularView<Eigen::UpLoType::UnitUpper>().solve(R.col(i));
+						Z.col(i) = D_inv_plus_W_B_rm.triangularView<Eigen::UpLoType::Lower>().solve(P_sqrt_invt_R);
 					}
-					vec_t P_sqrt_invt_R = B_rm.transpose().triangularView<Eigen::UpLoType::UnitUpper>().solve(R.col(i));
-					Z.col(i) = D_inv_plus_W_B_rm.triangularView<Eigen::UpLoType::Lower>().solve(P_sqrt_invt_R);
+				}
+				else if (cg_preconditioner_type == "incomplete_cholesky") {
+#pragma omp parallel for schedule(static)
+					for (int i = 0; i < t; ++i) {
+						if (!conv.NeedsUpdate(i)) {
+							continue;
+						}
+						vec_t P_sqrt_invt_R = L_SigmaI_plus_W_rm.transpose().triangularView<Eigen::UpLoType::Upper>().solve(R.col(i));
+						Z.col(i) = L_SigmaI_plus_W_rm.triangularView<Eigen::UpLoType::Lower>().solve(P_sqrt_invt_R);
+					}
 				}
 			}
-			else if (cg_preconditioner_type == "incomplete_cholesky") {
-#pragma omp parallel for schedule(static)
-				for (int i = 0; i < t; ++i) {
-					if (!conv.NeedsUpdate(i)) {
-						continue;
-					}
-					vec_t P_sqrt_invt_R = L_SigmaI_plus_W_rm.transpose().triangularView<Eigen::UpLoType::Upper>().solve(R.col(i));
-					Z.col(i) = L_SigmaI_plus_W_rm.triangularView<Eigen::UpLoType::Lower>().solve(P_sqrt_invt_R);
-				}
+			{
+				GPB_PHASE_TIMER("cg_tridiag_update");
+				b_old = b;
+				UpdateSearchDirection(conv, R, Z, b, r_z, H);
 			}
-			b_old = b;
-			UpdateSearchDirection(conv, R, Z, b, r_z, H);
 #pragma omp parallel for schedule(static)
 			for (int i = 0; i < t; ++i) {
 				if (!conv.IsActive(i)) {
@@ -355,6 +370,7 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params,
 		int* num_cg_steps,
 		bool* cg_converged) {
+		GPB_PHASE_TIMER("cg_one_rhs");
 		CGStepsReporter cg_steps_reporter(num_cg_steps, cg_converged);
 		p = std::min(p, (int)B_rm.cols());
 		if (cg_preconditioner_type == "pivoted_cholesky") {
@@ -528,6 +544,7 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params,
 		int* num_cg_steps,
 		bool* cg_converged) {
+		GPB_PHASE_TIMER("cg_tridiag");
 		CGStepsReporter cg_steps_reporter(num_cg_steps, cg_converged);
 
 		p = std::min(p, (int)num_data);
@@ -675,6 +692,7 @@ namespace GPBoost {
 		const string_t cg_preconditioner_type,
 		bool run_in_parallel_do_not_report_non_convergence,
 		const CGConvergenceParams& convergence_params) {
+		GPB_PHASE_TIMER("cg_one_rhs");
 
 		p = std::min(p, (int)B_rm.cols());
 		vec_t r, r_old;
@@ -810,6 +828,7 @@ namespace GPBoost {
 		const double delta_conv,
 		const string_t cg_preconditioner_type,
 		const CGConvergenceParams& convergence_params) {
+		GPB_PHASE_TIMER("cg_tridiag");
 
 		p = std::min(p, (int)num_data);
 		den_mat_t R(num_data, t), Z(num_data, t), H, V(num_data, t);
@@ -983,6 +1002,7 @@ namespace GPBoost {
 		const string_t cg_preconditioner_type,
 		bool run_in_parallel_do_not_report_non_convergence,
 		const CGConvergenceParams& convergence_params) {
+		GPB_PHASE_TIMER("cg_one_rhs");
 
 		p = std::min(p, (int)B_rm.cols());
 		vec_t r, r_old;
@@ -1111,6 +1131,7 @@ namespace GPBoost {
 		const double delta_conv,
 		const string_t cg_preconditioner_type,
 		const CGConvergenceParams& convergence_params) {
+		GPB_PHASE_TIMER("cg_tridiag");
 
 		p = std::min(p, (int)num_data);
 		den_mat_t R(num_data, t), Z(num_data, t), H, V(num_data, t);
@@ -1516,6 +1537,7 @@ namespace GPBoost {
 		//const vec_t& P_SSOR_D2_inv,
 		//const sp_mat_rm_t& P_SSOR_B_rm
 	) {
+		GPB_PHASE_TIMER("cg_one_rhs");
 
 		p = std::min(p, (int)rhs.size());
 		vec_t r, r_old;
@@ -1697,6 +1719,7 @@ namespace GPBoost {
 		//const vec_t& P_SSOR_D2_inv,
 		//const sp_mat_rm_t& P_SSOR_B_rm
 	) {
+		GPB_PHASE_TIMER("cg_tridiag");
 
 		p = std::min(p, (int)num_REs);
 		den_mat_t R(num_REs, t), Z(num_REs, t), H, V(num_REs, t);
@@ -1910,6 +1933,7 @@ namespace GPBoost {
 		const sp_mat_rm_t& L_SigmaI_plus_ZtWZ_rm,
 		const sp_mat_rm_t& P_SSOR_L_D_sqrt_inv_rm,
 		const CGConvergenceParams& convergence_params) {
+		GPB_PHASE_TIMER("cg_multi_rhs");
 
 		p = std::min(p, (int)num_REs);
 		den_mat_t R(num_REs, t), Z(num_REs, t), H, V(num_REs, t);

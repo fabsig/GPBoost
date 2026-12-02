@@ -22,6 +22,7 @@
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/likelihoods.h>
 #include <GPBoost/utils.h>
+#include <GPBoost/phase_timer.h>
 #include <GPBoost/optim_utils.h>
 #include <LBFGSpp/BFGSMat.h>
 //#include <Eigen/src/misc/lapack.h>
@@ -2432,6 +2433,7 @@ namespace GPBoost {
 			bool save_psi_inv_for_FI,
 			const double* fixed_effects,
 			bool call_for_std_dev_coef) {
+			GPB_PHASE_TIMER("gradient_evaluation");
 			if (!gauss_likelihood_ && modes_have_been_reset_) {
 				// The gradients are calculated below without finding the modes of the Laplace approximations anew, i.e.,
 				//	using quantities that have been calculated when the modes have been found the last time
@@ -3345,6 +3347,7 @@ namespace GPBoost {
 		*/
 		void CalcCovFactorOrModeAndNegLL(const vec_t& cov_pars_in,
 			const double* fixed_effects) {
+			GPB_PHASE_TIMER("nll_evaluation");
 			vec_t cov_pars;
 			MaybeKeepVarianceConstant(cov_pars_in, cov_pars);
 			ApplyGaussianNuggetLowerBound(cov_pars, "evaluating the Gaussian likelihood");
@@ -3416,6 +3419,7 @@ namespace GPBoost {
 			bool CalcYAux_already_done,
 			bool CalcYtilde_already_done,
 			bool redetermine_neighbors_vecchia) {
+			GPB_PHASE_TIMER("gauss_nll");
 			CHECK(gauss_likelihood_);
 			CHECK(!(CalcYAux_already_done && !CalcCovFactor_already_done));// CalcYAux_already_done && !CalcCovFactor_already_done makes no sense
 			if (fixed_effects != nullptr) {
@@ -6149,6 +6153,7 @@ namespace GPBoost {
 		* \param force_redermination If true, inducing points/neighbors are redetermined if applicaple irrespective of num_iter_
 		*/
 		void RedetermineNearestNeighborsVecchiaInducingPointsFITC(bool force_redermination) {
+			GPB_PHASE_TIMER("redetermine_neighbors_ind_points");
 			CHECK(ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination));
 			vecchia_gradient_calculated_with_factor_ = false;
 			// redetermine inducing points
@@ -7642,6 +7647,7 @@ namespace GPBoost {
 		template <class T_aux = T_mat, typename std::enable_if <std::is_same<sp_mat_t, T_aux>::value || std::is_same<sp_mat_rm_t, T_aux>::value>::type* = nullptr >
 		void CalcChol(const T_mat& psi, data_size_t cluster_i) {
 			if (!chol_fact_pattern_analyzed_) {
+				GPB_PHASE_TIMER("sparse_chol_analyze");
 				chol_facts_[cluster_i].analyzePattern(psi);
 				if (cluster_i == unique_clusters_.back()) {
 					chol_fact_pattern_analyzed_ = true;
@@ -7659,6 +7665,7 @@ namespace GPBoost {
 					}
 				}
 			}
+			GPB_PHASE_TIMER("sparse_chol_factorize");
 			chol_facts_[cluster_i].factorize(psi);
 		}
 		template <class T_aux = T_mat, typename std::enable_if <std::is_same<den_mat_t, T_aux>::value>::type* = nullptr >
@@ -9162,6 +9169,7 @@ namespace GPBoost {
 			std::vector<std::shared_ptr<RECompGP<T_mat>>>& re_comps_resid_cluster_i,
 			bool for_prediction_new_cluster,
 			bool create_resid_comps = true) {
+			GPB_PHASE_TIMER("ind_points_setup");
 			// Note: 'num_data_per_cluster_' must not be used here since it has no entry for a cluster
 			//		without observed data (i.e., when 'for_prediction_new_cluster' is true)
 			const data_size_t num_data_cluster_i = (data_size_t)data_indices_per_cluster[cluster_i].size();
@@ -11270,6 +11278,7 @@ namespace GPBoost {
 		*/
 		double CalcModePostRandEffCalcMLL(const double* fixed_effects,
 			bool calc_mll) {
+			GPB_PHASE_TIMER("laplace_mode_and_mll");
 			double mll = 0.;
 			double mll_cluster_i;
 			const double* fixed_effects_cluster_i_ptr = nullptr;
@@ -11348,6 +11357,7 @@ namespace GPBoost {
 		*/
 		void CalcCovFactor(bool transf_scale,
 			double nugget_var) {
+			GPB_PHASE_TIMER("cov_factor");
 			if (gp_approx_ == "vecchia" || gp_approx_ == "full_scale_vecchia") {
 				if (!nearest_neighbors_determined_ &&
 					ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
@@ -11831,6 +11841,7 @@ namespace GPBoost {
 		*/
 		void CalcYAux(double marg_variance,
 			bool store_ytilde2) {
+			GPB_PHASE_TIMER("gauss_y_aux");
 			CHECK(gauss_likelihood_);
 			for (const auto& cluster_i : unique_clusters_) {
 				if (y_.find(cluster_i) == y_.end()) {
@@ -12084,6 +12095,7 @@ namespace GPBoost {
 		* \brief Update linear fixed-effect coefficients using generalized least squares (GLS)
 		*/
 		void UpdateCoefGLS() {
+			GPB_PHASE_TIMER("gls_update");
 			CHECK(gauss_likelihood_);
 			vec_t y_aux(num_data_);
 			GetYAux(y_aux);

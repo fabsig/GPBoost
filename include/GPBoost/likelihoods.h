@@ -199,6 +199,7 @@
 #include <GPBoost/DF_utils.h>
 #include <GPBoost/utils.h>
 #include <GPBoost/CG_utils.h>
+#include <GPBoost/phase_timer.h>
 #include <GPBoost/tweedie_utils.h>
 #include <GPBoost/egpd_utils.h>
 
@@ -7616,9 +7617,11 @@ namespace GPBoost {
 			std::is_same<sp_mat_rm_t, T_mat_1>::value>::type* = nullptr >
 		bool TryCalcChol(T_chol& chol_fact, const T_mat_1& psi, bool& chol_fact_pattern_analyzed) {
 			if (!chol_fact_pattern_analyzed) {
+				GPB_PHASE_TIMER("sparse_chol_analyze");
 				chol_fact.analyzePattern(psi);
 				chol_fact_pattern_analyzed = true;
 			}
+			GPB_PHASE_TIMER("sparse_chol_factorize");
 			chol_fact.factorize(psi);
 			return chol_fact.info() == Eigen::Success;
 		}

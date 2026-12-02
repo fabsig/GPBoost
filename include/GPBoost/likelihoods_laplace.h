@@ -32,6 +32,7 @@ namespace GPBoost {
 		const double* fixed_effects,
 		const std::shared_ptr<T_mat>& Sigma,
 		double& approx_marginal_ll) {
+		GPB_PHASE_TIMER("laplace_find_mode");
 		ChecksBeforeModeFinding();
 		fixed_effects_ = fixed_effects;
 		// Initialize variables
@@ -310,6 +311,7 @@ namespace GPBoost {
 		const bool first_update,
 		bool calc_mll,
 		double& approx_marginal_ll) {
+		GPB_PHASE_TIMER("laplace_find_mode");
 		ChecksBeforeModeFinding();
 		CHECK(!kink_cliping_);
 		fixed_effects_ = fixed_effects;
@@ -353,6 +355,7 @@ namespace GPBoost {
 			if (matrix_inversion_method_ == "iterative") {
 				if (it == 0 || information_changes_during_mode_finding_) {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), true);
+					GPB_PHASE_TIMER("re_system_and_preconditioner");
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
 					SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
 					if (cg_preconditioner_type_ == "incomplete_cholesky") {
@@ -390,10 +393,14 @@ namespace GPBoost {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), true);
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_grouped_.analyzePattern(SigmaI_plus_ZtWZ);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_grouped_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + Z^T W Z failed. "
 							"The complete mode-finding curvature matrix is not positive definite ", approx_marginal_ll, has_NA_or_Inf);
@@ -484,6 +491,7 @@ namespace GPBoost {
 					//	this W and the matrices and preconditioners calculated from it
 					information_ll_mode_finding_ = information_ll_;// see 'InformationForPreconditioner()'
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), false);
+					GPB_PHASE_TIMER("re_system_and_preconditioner");
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
 					SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
 					// If the observed Hessian W has negative values, Sigma^-1 + Z^T W Z is only positive definite if the mode is a
@@ -613,7 +621,10 @@ namespace GPBoost {
 				if (information_changes_after_mode_finding_) {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), false);
 					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
-					chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_grouped_.factorize(SigmaI_plus_ZtWZ);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_grouped_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + Z^T W Z failed when "
 							"calculating the Laplace determinant. The observed-Hessian matrix is not positive definite (negative "
@@ -641,6 +652,7 @@ namespace GPBoost {
 		const double* fixed_effects,
 		const double sigma2,
 		double& approx_marginal_ll) {
+		GPB_PHASE_TIMER("laplace_find_mode");
 		ChecksBeforeModeFinding();
 		fixed_effects_ = fixed_effects;
 		// Initialize variables
@@ -754,6 +766,7 @@ namespace GPBoost {
 		const den_mat_t& chol_ip_cross_cov_preconditioner,
 		const chol_den_mat_t& chol_fact_sigma_ip_preconditioner,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_find_mode");
 		ChecksBeforeModeFinding();
 		fixed_effects_ = fixed_effects;
 		const den_mat_t* cross_cov = re_comps_cross_cov_cluster_i[0]->GetSigmaPtr();
@@ -908,10 +921,14 @@ namespace GPBoost {
 					SigmaI_plus_W.makeCompressed();
 					//Calculation of the Cholesky factor is the bottleneck
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + W failed in the mode update. ",
 							approx_marginal_ll, has_NA_or_Inf);
@@ -1183,10 +1200,14 @@ namespace GPBoost {
 					SigmaI_plus_W.diagonal().array() += information_ll_.array();
 					SigmaI_plus_W.makeCompressed();
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization failed because the matrix is not positive "
 							"definite or contains non-finite values ", approx_marginal_ll, has_NA_or_Inf);
@@ -1231,6 +1252,7 @@ namespace GPBoost {
 		const chol_den_mat_t& chol_fact_sigma_ip,
 		data_size_t cluster_i,
 		REModelTemplate<T_mat, T_chol>* re_model) {
+		GPB_PHASE_TIMER("laplace_find_mode");
 		ChecksBeforeModeFinding();
 		fixed_effects_ = fixed_effects;
 		// Initialize variables
@@ -1275,14 +1297,17 @@ namespace GPBoost {
 				cg_max_num_it_tridiag = (int)round(cg_max_num_it_tridiag_ / 3);
 			}
 			//Convert to row-major for parallelization, with B and D^-1 block-diagonal for several sets of random effects
-			std::vector<const sp_mat_t*> B_blocks(num_sets_re_);
-			vec_t D_inv_diag(dim_mode_);
-			for (int igp = 0; igp < num_sets_re_; ++igp) {
-				B_blocks[igp] = &B[igp];
-				D_inv_diag.segment(dim_mode_per_set_re_ * igp, dim_mode_per_set_re_) = D_inv[igp].diagonal();
+			{
+				GPB_PHASE_TIMER("vecchia_laplace_row_major_factors");
+				std::vector<const sp_mat_t*> B_blocks(num_sets_re_);
+				vec_t D_inv_diag(dim_mode_);
+				for (int igp = 0; igp < num_sets_re_; ++igp) {
+					B_blocks[igp] = &B[igp];
+					D_inv_diag.segment(dim_mode_per_set_re_ * igp, dim_mode_per_set_re_) = D_inv[igp].diagonal();
+				}
+				D_inv_rm_ = D_inv_diag.asDiagonal();
+				CalcRowMajorBAndBtD(B_blocks, D_inv_diag, B_rm_, B_t_D_inv_rm_);
 			}
-			D_inv_rm_ = D_inv_diag.asDiagonal();
-			CalcRowMajorBAndBtD(B_blocks, D_inv_diag, B_rm_, B_t_D_inv_rm_);
 			if (cg_preconditioner_type_ == "pivoted_cholesky") {
 				//Store as class variable
 				Sigma_L_k_ = Sigma_L_k;
@@ -1351,10 +1376,14 @@ namespace GPBoost {
 					SigmaI_plus_W.makeCompressed();
 					//Calculation of the Cholesky factor is the bottleneck
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, "Cholesky factorization of Sigma^(-1) + W failed in the mode update. ",
 							approx_marginal_ll, has_NA_or_Inf);
@@ -1584,10 +1613,14 @@ namespace GPBoost {
 					}
 					SigmaI_plus_W.makeCompressed();
 					if (!chol_fact_pattern_analyzed_) {
+						GPB_PHASE_TIMER("sparse_chol_analyze");
 						chol_fact_SigmaI_plus_ZtWZ_vecchia_.analyzePattern(SigmaI_plus_W);
 						chol_fact_pattern_analyzed_ = true;
 					}
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);
+					}
 					if (chol_fact_SigmaI_plus_ZtWZ_vecchia_.info() != Eigen::Success) {
 						SetNAOrInfFailedCholeskyModeFinding(__func__, " (determinant) Cholesky factorization failed because the matrix is "
 							"not positive definite or contains non-finite values ", approx_marginal_ll, has_NA_or_Inf);
@@ -1618,6 +1651,7 @@ namespace GPBoost {
 		const vec_t& fitc_resid_diag,
 		double& approx_marginal_ll,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_find_mode");
 		ChecksBeforeModeFinding();
 		fixed_effects_ = fixed_effects;
 		int num_ip = (int)((*sigma_ip).rows());
@@ -2441,6 +2475,7 @@ namespace GPBoost {
 		bool calc_mode,
 		bool call_for_std_dev_coef,
 		const std::vector<int>& estimate_cov_par_index) {
+		GPB_PHASE_TIMER("laplace_gradient");
 		CheckModeJacobianIsImplemented(__func__);
 		if (calc_mode) {// Calculate mode and Cholesky factor of B = (Id + Wsqrt * Sigma * Wsqrt) at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
@@ -2606,6 +2641,7 @@ namespace GPBoost {
 		bool calc_mode,
 		bool call_for_std_dev_coef,
 		const std::vector<int>& estimate_cov_par_index) {
+		GPB_PHASE_TIMER("laplace_gradient");
 		CheckModeJacobianIsImplemented(__func__);
 		CHECK(cum_num_rand_eff_cluster_i.back() == dim_mode_);
 		const data_size_t num_grouped_RE = has_vecchia_gp ? (data_size_t)cum_num_rand_eff_cluster_i.size() - 2 : (data_size_t)cum_num_rand_eff_cluster_i.size() - 1;//number of different grouped random effect components
@@ -3097,6 +3133,7 @@ namespace GPBoost {
 		bool calc_mode,
 		bool call_for_std_dev_coef,
 		const std::vector<int>& estimate_cov_par_index) {
+		GPB_PHASE_TIMER("laplace_gradient");
 		CheckModeJacobianIsImplemented(__func__);
 		if (calc_mode) {// Calculate mode and Cholesky factor of Sigma^-1 + W at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
@@ -3237,6 +3274,7 @@ namespace GPBoost {
 		const chol_den_mat_t& chol_fact_sigma_ip_preconditioner,
 		const std::vector<int>& estimate_cov_par_index,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_gradient");
 		CheckModeJacobianIsImplemented(__func__);
 		const den_mat_t* cross_cov = re_comps_cross_cov_cluster_i[0]->GetSigmaPtr();
 		den_mat_t sigma_ip = *(re_comps_ip_cluster_i[0]->GetZSigmaZt());
@@ -3349,6 +3387,7 @@ namespace GPBoost {
 				}
 				// Calculate gradient wrt covariance parameters
 				if (calc_cov_grad && some_cov_par_estimated) {
+					GPB_PHASE_TIMER("laplace_grad_cov_pars");
 					double explicit_derivative, d_log_det_Sigma_W_plus_I_d_cov_pars;
 					int num_par = (int)B_grad.size();
 					const vec_t D_inv_diag = D_inv_rm_.diagonal();
@@ -3719,6 +3758,7 @@ namespace GPBoost {
 				}
 				// Calculate gradient wrt covariance parameters
 				if (calc_cov_grad && some_cov_par_estimated) {
+					GPB_PHASE_TIMER("laplace_grad_cov_pars");
 					double explicit_derivative, d_log_det_Sigma_W_plus_I_d_cov_pars;
 					int num_par = (int)B_grad.size();
 					const vec_t D_inv_diag = D_inv_rm_.diagonal();
@@ -4219,6 +4259,7 @@ namespace GPBoost {
 		REModelTemplate<T_mat, T_chol>* re_model,
 		const std::vector<int>& estimate_cov_par_index,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_gradient");
 		if (calc_mode) {// Calculate mode and Cholesky factor of Sigma^-1 + W at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
 			FindModePostRandEffCalcMLLVecchia(y_data, y_data_int, fixed_effects, B, D_inv, false, Sigma_L_k_, true, mll,
@@ -4363,6 +4404,7 @@ namespace GPBoost {
 			// Calculate gradient wrt covariance parameters
 			bool some_cov_par_estimated = std::any_of(estimate_cov_par_index.begin(), estimate_cov_par_index.end(), [](int x) { return x > 0; });
 			if (calc_cov_grad && some_cov_par_estimated) {
+				GPB_PHASE_TIMER("laplace_grad_cov_pars");
 				const vec_t D_inv_diag = D_inv_rm_.diagonal();
 				// Blocks Y and X of the stochastic trace estimators in 'CalcLogDetStochDerivCovParVecchia()' and B Y and B X, which
 				//	do not depend on the parameter
@@ -4741,6 +4783,7 @@ namespace GPBoost {
 		bool call_for_std_dev_coef,
 		const std::vector<int>& estimate_cov_par_index,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_gradient");
 		CheckModeJacobianIsImplemented(__func__);
 		int num_ip = (int)((*sigma_ip).rows());
 		CHECK((int)((*cross_cov).rows()) == dim_mode_);
@@ -4930,6 +4973,7 @@ namespace GPBoost {
 		bool calc_pred_cov,
 		bool calc_pred_var,
 		bool calc_mode) {
+		GPB_PHASE_TIMER("laplace_predict");
 		if (calc_mode) {// Calculate mode and Cholesky factor of B = (Id + Wsqrt * ZSigmaZt * Wsqrt) at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
 			FindModePostRandEffCalcMLLStable(y_data, y_data_int, fixed_effects, ZSigmaZt, mll);
@@ -5011,6 +5055,7 @@ namespace GPBoost {
 		bool calc_pred_cov,
 		bool calc_pred_var,
 		bool calc_mode) {
+		GPB_PHASE_TIMER("laplace_predict");
 		if (calc_mode) {// Calculate mode and Cholesky factor of B = (Id + Wsqrt * ZSigmaZt * Wsqrt) at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
 			FindModePostRandEffCalcMLLGroupedRE(y_data, y_data_int, fixed_effects, SigmaI, has_vecchia_gp, B, D_inv, false, false, mll);
@@ -5497,6 +5542,7 @@ namespace GPBoost {
 		bool calc_pred_cov,
 		bool calc_pred_var,
 		bool calc_mode) {
+		GPB_PHASE_TIMER("laplace_predict");
 		if (calc_mode) {// Calculate mode and Cholesky factor of B = (Id + Wsqrt * ZSigmaZt * Wsqrt) at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
 			FindModePostRandEffCalcMLLOnlyOneGroupedRECalculationsOnREScale(y_data, y_data_int, fixed_effects, sigma2, mll);
@@ -5580,6 +5626,7 @@ namespace GPBoost {
 		bool calc_mode,
 		bool CondObsOnly,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_predict");
 		const den_mat_t* cross_cov = re_comps_cross_cov_cluster_i[0]->GetSigmaPtr();
 		if (calc_mode) {// Calculate mode and Cholesky factor of Sigma^-1 + W at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
@@ -6196,6 +6243,7 @@ namespace GPBoost {
 		int num_gp,
 		data_size_t cluster_i,
 		REModelTemplate<T_mat, T_chol>* re_model) {
+		GPB_PHASE_TIMER("laplace_predict");
 		CHECK(num_gp <= num_sets_re_);
 		if (calc_mode) {// Calculate mode and Cholesky factor of Sigma^-1 + W at mode
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
@@ -6227,7 +6275,10 @@ namespace GPBoost {
 					sp_mat_t SigmaI_plus_W = B[0].transpose() * D_inv[0] * B[0];
 					SigmaI_plus_W.diagonal().array() += information_ll_.array();
 					SigmaI_plus_W.makeCompressed();
-					chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					{
+						GPB_PHASE_TIMER("sparse_chol_factorize");
+						chol_fact_SigmaI_plus_ZtWZ_vecchia_.factorize(SigmaI_plus_W);//This is the bottleneck for large data
+					}
 					CheckCholeskyFactorization(chol_fact_SigmaI_plus_ZtWZ_vecchia_, "PredictLaplaceApproxVecchia");
 				}
 				diag_information_variance_correction_for_prediction_ = false;
@@ -6918,6 +6969,7 @@ namespace GPBoost {
 		bool calc_pred_var,
 		bool calc_mode,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("laplace_predict");
 		if (calc_mode) {// Calculate mode and Cholesky factor 
 			double mll;//approximate marginal likelihood. This is a by-product that is not used here.
 			FindModePostRandEffCalcMLLFITC(y_data, y_data_int, fixed_effects, sigma_ip, chol_fact_sigma_ip,
@@ -7002,6 +7054,7 @@ namespace GPBoost {
 
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::CalcVarLaplaceApproxGroupedRE(vec_t& pred_var) {
+		GPB_PHASE_TIMER("laplace_pred_var");
 		CHECK(num_sets_re_ == 1);
 		if (na_or_inf_during_last_call_to_find_mode_) {
 			LogFatalNAOrInfModeFinding();
@@ -7128,6 +7181,7 @@ namespace GPBoost {
 
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::CalcVarLaplaceApproxOnlyOneGroupedRECalculationsOnREScale(vec_t& pred_var) {
+		GPB_PHASE_TIMER("laplace_pred_var");
 		if (na_or_inf_during_last_call_to_find_mode_) {
 			LogFatalNAOrInfModeFinding();
 		}
@@ -7139,6 +7193,7 @@ namespace GPBoost {
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::CalcVarLaplaceApproxVecchia(vec_t& pred_var,
 		const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_cross_cov_cluster_i) {
+		GPB_PHASE_TIMER("laplace_pred_var");
 		if (na_or_inf_during_last_call_to_find_mode_) {
 			LogFatalNAOrInfModeFinding();
 		}
@@ -7373,6 +7428,7 @@ namespace GPBoost {
 		else if (cg_preconditioner_type_ == "vadu" || cg_preconditioner_type_ == "incomplete_cholesky") {
 			if (calculate_preconditioners) {
 				if (cg_preconditioner_type_ == "vadu") {
+					GPB_PHASE_TIMER("vadu_preconditioner");
 					ScaleRows(D_inv_rm_.diagonal() + InformationForPreconditioner(), B_rm_, D_inv_plus_W_B_rm_);
 				}
 				else if (cg_preconditioner_type_ == "incomplete_cholesky") {
@@ -7520,6 +7576,7 @@ namespace GPBoost {
 			std::vector<vec_t> Tsubdiags_PI_SigmaI_plus_W(num_rand_vec_trace_, vec_t(cg_max_num_it_tridiag - 1));
 			//Get random vectors (z_1, ..., z_t) with Cov(z_i) = P:
 			if (cg_preconditioner_type_ == "vadu") {
+				GPB_PHASE_TIMER("slq_probe_vectors_and_preconditioner");
 				//For P = B^T (D^(-1) + W) B: z_i = B^T (D^(-1) + W)^0.5 r_i, where r_i ~ N(0,I)
 				D_inv_plus_W_diag = D_inv_rm_.diagonal() + InformationForPreconditioner();
 				CalcBtDX(B_rm_, D_inv_plus_W_diag.cwiseSqrt(), rand_vec_trace_I_, rand_vec_trace_P_);
@@ -7738,6 +7795,7 @@ namespace GPBoost {
 		const den_mat_t& trace_X,
 		const den_mat_t& B_trace_X,
 		double& d_log_det_Sigma_W_plus_I_d_cov_pars) const {
+		GPB_PHASE_TIMER("laplace_grad_stoch_trace_cov_par");
 		den_mat_t B_grad_X, B_grad_Y;
 		SigmaI_deriv.MultiplyBGrad(trace_X, B_grad_X);
 		SigmaI_deriv.MultiplyBGrad(trace_Y, B_grad_Y);

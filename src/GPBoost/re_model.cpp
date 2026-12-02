@@ -7,6 +7,7 @@
 * Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
 */
 #include <GPBoost/re_model.h>
+#include <GPBoost/phase_timer.h>
 #include <LightGBM/utils/log.h>
 #include <algorithm>
 using LightGBM::Log;
@@ -77,6 +78,7 @@ namespace GPBoost {
 		seed_ = seed;
 		num_parallel_threads_ = num_parallel_threads;
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
+		GPB_PHASE_REPORT("create");
 		GPU_use_ = GPU_use;
 		has_weights_ = has_weights;
 		if (has_weights_ && weights != nullptr) {
@@ -553,6 +555,7 @@ namespace GPBoost {
 		bool called_in_GPBoost_algorithm,
 		bool reuse_learning_rates_from_previous_call) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
+		GPB_PHASE_REPORT("fit");
 		boosting_state_is_current_ = false;
 		RestoreAuxParsBeforeEvaluation();
 		if (y_data != nullptr) {
@@ -626,6 +629,7 @@ namespace GPBoost {
 		int num_covariates,
 		const double* fixed_effects) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
+		GPB_PHASE_REPORT("fit");
 		boosting_state_is_current_ = false;
 		RestoreAuxParsBeforeEvaluation();
 		InitializeCovParsIfNotDefined(y_data, fixed_effects, covariate_data, num_covariates);
@@ -866,6 +870,7 @@ namespace GPBoost {
 		bool CalcModePostRandEff_already_done,
 		const double* aux_pars) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
+		GPB_PHASE_REPORT("nll");
 		if (y_data != nullptr || cov_pars != nullptr || aux_pars != nullptr) {
 			boosting_state_is_current_ = false;
 		}
@@ -930,6 +935,7 @@ namespace GPBoost {
 
 	void REModel::CalcGradient(double* y, const double* fixed_effects, bool calc_cov_factor) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
+		GPB_PHASE_REPORT("gradient");
 		if (y != nullptr) {
 			InitializeCovParsIfNotDefined(y, fixed_effects);
 		}
@@ -1246,6 +1252,7 @@ namespace GPBoost {
 		const double* fixed_effects_pred,
 		bool suppress_calc_cov_factor) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
+		GPB_PHASE_REPORT("predict");
 		bool calc_cov_factor = true;
 		vec_t cov_pars_pred_trans;
 		if (cov_pars_pred != nullptr) {

@@ -8,6 +8,7 @@
 */
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/utils.h>
+#include <GPBoost/phase_timer.h>
 #include <GPBoost/sparse_matrix_utils.h>
 #include <cmath>
 #include <algorithm> // std::set_difference, std::lower_bound
@@ -27,6 +28,7 @@ namespace GPBoost {
 #ifndef USE_CUDA_GP
 	// Matrix multiplication
 	void matmul(const den_mat_t& A, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+		GPB_PHASE_TIMER("dense_matmul");
 		if (GPU_use) {
 			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
 			GPU_use = false;
@@ -35,6 +37,7 @@ namespace GPBoost {
 	}
 
 	void spmatmul(const sp_mat_rm_t& A, const sp_mat_rm_t& B, sp_mat_rm_t& C, bool GPU_use) {
+		GPB_PHASE_TIMER("sparse_matmul");
 		if (GPU_use) {
 			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
 			GPU_use = false;
@@ -43,6 +46,7 @@ namespace GPBoost {
 	}
 
 	void solve_lower_triangular(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host, bool GPU_use) {
+		GPB_PHASE_TIMER("dense_solve");
 		if (GPU_use) {
 			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
 			GPU_use = false;
@@ -52,6 +56,7 @@ namespace GPBoost {
 	}
 
 	void solve_linear_sys(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host, bool GPU_use) {
+		GPB_PHASE_TIMER("dense_solve");
 		if (GPU_use) {
 			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
 			GPU_use = false;
@@ -63,6 +68,7 @@ namespace GPBoost {
 	bool try_matmul_gpu(const den_mat_t& A, const den_mat_t& B, den_mat_t& C);
 
 	void matmul(const den_mat_t& A, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+		GPB_PHASE_TIMER("dense_matmul");
 		if (!GPU_use) {
 			//Log::REInfo("[Fallback] Forced Eigen matrix-multiplication.");
 			C = A * B;
@@ -86,6 +92,7 @@ namespace GPBoost {
 	bool try_spmatmul_gpu(const sp_mat_rm_t& A, const sp_mat_rm_t& B, sp_mat_rm_t& C);
 
 	void spmatmul(const sp_mat_rm_t& A, const sp_mat_rm_t& B, sp_mat_rm_t& C, bool GPU_use) {
+		GPB_PHASE_TIMER("sparse_matmul");
 		if (!GPU_use) {
 			//Log::REInfo("[Fallback] Forced Eigen matrix-multiplication.");
 			C = A * B;
@@ -109,6 +116,7 @@ namespace GPBoost {
 	bool try_solve_lower_triangular_gpu(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host);
 
 	void solve_lower_triangular(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host, bool GPU_use) {
+		GPB_PHASE_TIMER("dense_solve");
 		if (!GPU_use) {
 			//Log::REInfo("[Fallback] Forced Eigen triangular solve.");
 			TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(chol,
@@ -135,6 +143,7 @@ namespace GPBoost {
 	bool try_solve_cholesky_gpu(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host);
 
 	void solve_linear_sys(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host, bool GPU_use) {
+		GPB_PHASE_TIMER("dense_solve");
 		if (!GPU_use) {
 			//Log::REInfo("[Fallback] Forced Eigen linear solve.");
 			X_host = chol.solve(R_host);
@@ -172,6 +181,7 @@ namespace GPBoost {
 			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
 		}
 #endif
+		GPB_PHASE_TIMER("dense_matmul");
 		CalcAtDB(A_transposed.nestedExpression(), nullptr, B, C);
 	}
 

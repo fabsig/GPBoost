@@ -7,6 +7,7 @@
 * Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
 */
 #include <GPBoost/sparse_matrix_utils.h>
+#include <GPBoost/phase_timer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1154,6 +1155,7 @@ namespace GPBoost {
 	}//end SelectedInversionSupernode
 
 	void SelectedInversionCholesky(const sp_mat_t& L, sp_mat_t& Z_lower, int max_num_rows_dense) {
+		GPB_PHASE_TIMER("selected_inversion");
 		CHECK(L.isCompressed());
 		CHECK(L.rows() == L.cols());
 		CHECK(max_num_rows_dense > 0);

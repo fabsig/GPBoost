@@ -8,6 +8,7 @@
 */
 #include <GPBoost/Vecchia_utils.h>
 #include <GPBoost/utils.h>
+#include <GPBoost/phase_timer.h>
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/CG_utils.h>
 #include <cmath>
@@ -332,6 +333,7 @@ namespace GPBoost {
 		bool cond_on_all,
 		const int& num_data_obs,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("neighbor_search_correlation");
 		string_t dist_function = "residual_correlation_FSA";
 		if (vecchia_neighbor_selection == "correlation") {
 			dist_function = "correlation_Vecchia";
@@ -725,6 +727,7 @@ namespace GPBoost {
 		RNG_t& gen,
 		bool save_distances,
 		bool GPU_use) {
+		GPB_PHASE_TIMER("neighbor_search");
 		CHECK((int)neighbors.size() == (num_data - start_at));
 		if (save_distances) {
 			CHECK((int)dist_obs_neighbors.size() == (num_data - start_at));
@@ -1135,6 +1138,7 @@ namespace GPBoost {
 		bool& nearest_neighbors_determined,
 		bool GPU_use,
 		bool grouped_RE_and_vecchia_GP) {
+		GPB_PHASE_TIMER("vecchia_setup");
 		if ((vecchia_ordering == "random" || vecchia_ordering == "time_random_space") && gp_approx != "full_scale_vecchia") {
 			std::shuffle(data_indices_per_cluster[cluster_i].begin(), data_indices_per_cluster[cluster_i].end(), rng);//Note: shuffling has been already done if gp_approx == "full_scale_vecchia"
 		}
@@ -1451,6 +1455,7 @@ namespace GPBoost {
 		const std::vector<int>& estimate_cov_par_index,
 		bool nearest_neighbors_determined,
 		bool exclude_marg_var_grad) {
+		GPB_PHASE_TIMER(calc_gradient ? "vecchia_B_D_grad" : "vecchia_B_D");
 		if (!nearest_neighbors_determined) {
 			Log::REFatal("CalcCovFactorGradientVecchia: Nearest neighbors for the Vecchia approximation have not been determined ");
 		}
