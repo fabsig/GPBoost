@@ -266,10 +266,14 @@ namespace GPBoost {
         if (!context.Available() || num_neighbors > MAX_K) {
             return false;
         }
+        // one block per query point; the points before 'brute_force_threshold' are searched on the CPU, which covers all
+        //	points for small data
+        const int num_queries = num_data - brute_force_threshold;
+        if (num_queries <= 0) {
+            return true;
+        }
         std::lock_guard<std::mutex> lock(context.Mutex());
         cudaStream_t stream = context.Stream();
-        // one block per query point
-        const int num_queries = num_data - brute_force_threshold;
         const size_t num_neighbor_entries = (size_t)num_queries * num_neighbors;
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> coords_row = coords;
         DeviceBuffer d_coords(stream), d_corr_diag(stream), d_chol_ip_cross_cov(stream), d_pars(stream), d_neighbors(stream);
