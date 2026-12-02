@@ -213,6 +213,127 @@ namespace GPBoost {
 		C.triangularView<Eigen::StrictlyUpper>() = C.transpose();
 	}
 
+	void CalcRowMajorBAndBtD(const std::vector<const sp_mat_t*>& B_blocks,
+		const vec_t& d,
+		sp_mat_rm_t& B_rm,
+		sp_mat_rm_t& Bt_D_rm) {
+		int num_rows = 0;
+		int num_cols = 0;
+		int nnz = 0;
+		for (const sp_mat_t* block : B_blocks) {
+			CHECK(block->isCompressed());
+			num_rows += (int)block->rows();
+			num_cols += (int)block->cols();
+			nnz += (int)block->nonZeros();
+		}
+		CHECK((int)d.size() == num_rows);
+		Bt_D_rm.resize(num_cols, num_rows);
+		Bt_D_rm.resizeNonZeros(nnz);
+		B_rm.resize(num_rows, num_cols);
+		B_rm.resizeNonZeros(nnz);
+		int* Bt_outer = Bt_D_rm.outerIndexPtr();
+		int* Bt_inner = Bt_D_rm.innerIndexPtr();
+		double* Bt_values = Bt_D_rm.valuePtr();
+		int* B_outer = B_rm.outerIndexPtr();// zero after resize()
+		int* B_inner = B_rm.innerIndexPtr();
+		double* B_values = B_rm.valuePtr();
+		// B^T diag(d): the column-major storage of the blocks one after another, with every entry B_ij multiplied by d_i
+		int first_row = 0;
+		int first_col = 0;
+		int first_entry = 0;
+		for (const sp_mat_t* block : B_blocks) {
+			const int* outer = block->outerIndexPtr();
+			const int* inner = block->innerIndexPtr();
+			const double* values = block->valuePtr();
+			const int num_cols_block = (int)block->cols();
+			const int nnz_block = (int)block->nonZeros();
+#pragma omp parallel for schedule(static)
+			for (int j = 0; j < num_cols_block; ++j) {
+				Bt_outer[first_col + j + 1] = first_entry + outer[j + 1];
+			}
+#pragma omp parallel for schedule(static)
+			for (int k = 0; k < nnz_block; ++k) {
+				const int i = first_row + inner[k];
+				Bt_inner[first_entry + k] = i;
+				Bt_values[first_entry + k] = values[k] * d[i];
+			}
+			for (int k = 0; k < nnz_block; ++k) {
+				++B_outer[first_row + inner[k] + 1];// number of entries in every row of B
+			}
+			first_row += (int)block->rows();
+			first_col += num_cols_block;
+			first_entry += nnz_block;
+		}
+		// B by a counting transposition, with the entries of every row in the order of the columns. The positions of the entries
+		// of B in B_rm are calculated in every call: storing them for later calls with the same sparsity pattern would save little
+		// time but add 4 bytes per nonzero to the peak memory of a fit
+		for (int i = 0; i < num_rows; ++i) {
+			B_outer[i + 1] += B_outer[i];
+		}
+		std::vector<int> next_position(B_outer, B_outer + num_rows);
+		first_col = 0;
+		first_entry = 0;
+		for (const sp_mat_t* block : B_blocks) {
+			const double* values = block->valuePtr();
+			for (int j = first_col; j < first_col + (int)block->cols(); ++j) {
+				for (int k = Bt_outer[j]; k < Bt_outer[j + 1]; ++k) {
+					const int p = next_position[Bt_inner[k]]++;
+					B_inner[p] = j;
+					B_values[p] = values[k - first_entry];
+				}
+			}
+			first_col += (int)block->cols();
+			first_entry += (int)block->nonZeros();
+		}
+	}//end CalcRowMajorBAndBtD
+
+	void ScaleRows(const vec_t& d,
+		const sp_mat_rm_t& A,
+		sp_mat_rm_t& DA) {
+		CHECK(A.isCompressed());
+		CHECK((int)d.size() == (int)A.rows());
+		const int* outer = A.outerIndexPtr();
+		const int* inner = A.innerIndexPtr();
+		const double* values = A.valuePtr();
+		DA.resize(A.rows(), A.cols());
+		DA.resizeNonZeros(A.nonZeros());
+		int* DA_outer = DA.outerIndexPtr();
+		int* DA_inner = DA.innerIndexPtr();
+		double* DA_values = DA.valuePtr();
+#pragma omp parallel for schedule(static)
+		for (int i = 0; i < (int)A.rows(); ++i) {
+			DA_outer[i + 1] = outer[i + 1];
+			for (int k = outer[i]; k < outer[i + 1]; ++k) {
+				DA_inner[k] = inner[k];
+				DA_values[k] = d[i] * values[k];
+			}
+		}
+	}//end ScaleRows
+
+	void CalcBtDX(const sp_mat_rm_t& B,
+		const vec_t& d,
+		const den_mat_t& X,
+		den_mat_t& BtDX) {
+		CHECK(B.isCompressed());
+		CHECK((int)d.size() == (int)B.rows());
+		CHECK((int)X.rows() == (int)B.rows());
+		const int* outer = B.outerIndexPtr();
+		const int* inner = B.innerIndexPtr();
+		const double* values = B.valuePtr();
+		BtDX.resize(B.cols(), X.cols());
+#pragma omp parallel for schedule(static)
+		for (int l = 0; l < (int)X.cols(); ++l) {
+			const double* x = X.col(l).data();
+			double* y = BtDX.col(l).data();
+			std::fill(y, y + B.cols(), 0.);
+			for (int i = 0; i < (int)B.rows(); ++i) {
+				for (int k = outer[i]; k < outer[i + 1]; ++k) {
+					y[inner[k]] += (values[k] * d[i]) * x[i];
+				}
+			}
+		}
+	}//end CalcBtDX
+
 	void sp_L_solve(const double* val, const int* row_idx, const int* col_ptr, const int ncol, double* x) {
 		for (int j = 0; j < ncol; ++j) {
 			if (x[j] != 0) {
