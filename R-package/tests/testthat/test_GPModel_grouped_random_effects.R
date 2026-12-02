@@ -1386,4 +1386,19 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
   })
 
+  test_that("An error instead of a crash if the sparse Cholesky factor is too large for CHOLMOD ", {
+    # Randomly crossed grouped random effects: the Cholesky factor of Sigma^-1 + Z^T W Z of the Laplace approximation
+    #   has more than 2^31 - 1 nonzero entries, which the 32-bit integers of CHOLMOD cannot index. CHOLMOD finds this in
+    #   the symbolic analysis (a few seconds), before the numerical factorization
+    set.seed(1)
+    num_levels <- 80000
+    n <- 8 * num_levels
+    group_data_large <- cbind(sample.int(num_levels, n, replace = TRUE), sample.int(num_levels, n, replace = TRUE))
+    y_large <- as.numeric(runif(n) < 0.5)
+    gp_model <- GPModel(group_data = group_data_large, likelihood = "bernoulli_logit",
+                        matrix_inversion_method = "cholesky")
+    expect_error(gp_model$neg_log_likelihood(cov_pars = c(1, 1), y = y_large),
+                 "more nonzero entries than CHOLMOD can index")
+  })
+
 }
