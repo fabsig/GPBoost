@@ -400,14 +400,16 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                         vecchia_ordering = "none"), file='NUL')
     capture.output( nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_gneiting_fixed_nu,y=y), file='NUL')
     expect_lt(abs(nll-nll_exact),TOLERANCE_STRICT)
-    # Default initial values: alpha in the interior of (0,1], since the temporal covariance is analytic for alpha = 1
-    # (an almost singular covariance matrix and a huge gradient for time series that are long compared to their time step),
-    # and a such that 1 + a * |u|^(2 * alpha) = 20^(2 / d) at half the median temporal distance u
+    # Default initial values: alpha = beta = delta = 0.5, with alpha in the interior of (0,1], since the temporal
+    # covariance is analytic for alpha = 1 (an almost singular covariance matrix and a huge gradient for time series
+    # that are long compared to their time step), and a such that the correlation at the time step u = 1 is 0.5, but
+    # at least 0.05 at half the median temporal distance u. With d = 2, delta + beta * d / 2 = 1, i.e.,
+    # 1 + a * |u|^(2 * alpha) = 2 and 20, respectively
     capture.output( gp_model <- fitGPModel(gp_coords = cbind(time, coords), cov_function = "space_time_gneiting",
                                            y = y, X = X, params = list(maxit = 0)), file='NUL')
     init_cov_pars <- as.vector(gp_model$get_optim_params()$init_cov_pars)
-    expect_equal(init_cov_pars[5], 0.5)
-    expect_lt(abs(init_cov_pars[3] - (20 - 1) / (median(dist(time)) / 2)), TOLERANCE_STRICT)
+    expect_equal(init_cov_pars[c(5,7,8)], c(0.5, 0.5, 0.5))
+    expect_lt(abs(init_cov_pars[3] - min((2 - 1) / 1, (20 - 1) / (median(dist(time)) / 2))), TOLERANCE_STRICT)
 
     cov_pars_nll_gneiting <- c(0.1,1,0.2,2,0.5,1.5,0.5,2)
     nll_exp <- 604.779654987741
@@ -420,33 +422,39 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     capture.output( gp_model <- fitGPModel(gp_coords = cbind(time, coords), cov_function = "space_time_gneiting", cov_fct_shape = 0.5,
                                            y = y, X = X, params = params_ST), 
                     file='NUL')
-    cov_pars <- c(0.01118145407, 0.0706784179, 1.011610758, 0.1712266547, 0.6000896681,
-                  4.96597885, 58.1221253, 389.6355703, 1, 3.311186856,
-                  11.36187168, 146.5728909, 1, 6.713882064, 0.2419453856, 2.012656799)
-    coef <- c(1.965266269, 0.1455411065, 2.114409594, 0.131615534)
-    nrounds <- 26
-    nll_opt <- 137.428674247055
-    # Absolute sum over 16 values, the largest of which are the standard errors of the range
-    # parameters (up to ~390), so a budget of 1e-3 is a reference-platform tolerance: with another
-    # compiler or another order of summation, the same stationary point is reached (identical iteration
-    # count, and the negative log-likelihood and the coefficients still agree to 1e-5 below) with a sum
-    # of the order of 1e-3
-    expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = TRUE))-cov_pars)),relax_tolerance(TOLERANCE_MEDIUM, cov_pars))
-    expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = TRUE))-coef)),TOLERANCE_STRICT)
-    expect_equal(gp_model$get_num_optim_iter(), nrounds)
-    expect_lt(abs(gp_model$get_current_neg_log_likelihood()-nll_opt), TOLERANCE_STRICT)
+    cov_pars <- c(0.000436269919, 1.015425414)# error variance and marginal variance
+    coef <- c(1.931073074, 2.154455276)
+    nll_opt <- 136.879240230055
+    # The optimum lies on a flat ridge: the error variance is almost zero, alpha is close to 1, and a, c, and nu are hardly
+    # identified (standard errors in the thousands). Where on this ridge the optimizer stops depends on the rounding of the
+    # floating point arithmetic, and thus on the compiler and on the number of threads. With 1 to 8 threads, the three fits of
+    # this model stop after different numbers of iterations, their negative log-likelihoods differ by up to 0.01, and their
+    # coefficients and predictive means by up to 0.013 (sum of absolute differences). The following tolerances are about two
+    # and four times these differences, and the iteration counts and the estimates of a, c, and nu are not checked. A fit that
+    # stops at alpha = beta = 1 has a negative log-likelihood of 137.43, clearly above the bound below
+    tol_ridge_nll <- 0.02
+    tol_ridge <- 0.05
+    nll_fit <- gp_model$get_current_neg_log_likelihood()
+    cov_pars_est <- as.vector(gp_model$get_cov_pars(std_err = FALSE))
+    expect_lt(nll_fit, 137)
+    expect_lt(abs(nll_fit-nll_opt), tol_ridge_nll)
+    expect_true(all(cov_pars_est[c(5,7)] <= 1))# alpha and beta
+    expect_false(all(cov_pars_est[c(5,7)] >= 0.9999))
+    expect_lt(sum(abs(cov_pars_est[1:2]-cov_pars)),TOLERANCE_LOOSE)
+    expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = FALSE))-coef)),tol_ridge)
     # Prediction 
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, predict_cov_mat = TRUE, cov_pars = cov_pars_nll_gneiting)
-    expected_mu <- c(1.965266, 1.865088, 2.441091)
+    expected_mu <- c(1.931073, 1.856137, 2.429722)
     expected_cov <- c(1.100000e+00, -5.406416e-11, -2.934254e-11, 
                       -5.406416e-11,  1.610924e-01,  5.727994e-05, 
                       -2.934254e-11,  5.727994e-05, 1.460070e-01)
-    expect_lt(sum(abs(pred$mu-expected_mu)), TOLERANCE_STRICT)
+    expect_lt(sum(abs(pred$mu-expected_mu)), tol_ridge)
+    # The predictive (co-)variances do not depend on the estimates since the covariance parameters are given
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov)),TOLERANCE_STRICT)
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, predict_var = TRUE, cov_pars = cov_pars_nll_gneiting)
-    expect_lt(sum(abs(pred$mu-expected_mu)), TOLERANCE_STRICT)
+    expect_lt(sum(abs(pred$mu-expected_mu)), tol_ridge)
     expect_lt(sum(abs(as.vector(pred$var)-expected_cov[c(1,5,9)])),TOLERANCE_STRICT)
     
     ##############
@@ -464,23 +472,23 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                            gp_approx = "vecchia_euclidean_based", num_neighbors = num_neighbors, vecchia_ordering = "none",
                                            y = y, X = X, params = params_ST), 
                     file='NUL')
-    cov_pars_nn <- c(1.920056e-03, 4.691929e-02, 1.015382e+00, 1.608047e-01, 1.156587e+00, 
-                     1.526540e+01, 1.271204e+02, 3.842982e+03, 1, 5.499628e+00, 
-                     6.151744e+01, 3.687555e+03, 1, 9.283513e+00, 1.608771e-01, 1.815412e+00)
-    coef_nn <- c(1.9676559, 0.1448350, 2.1328759, 0.1315564)
-    nrounds_nn <- 29
-    nll_opt_nn <- 137.140644557018
-    capture.output( expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7)]-cov_pars_nn[c(1,3,5,7)])),TOLERANCE_LOOSE), file='NUL')
-    expect_true(all(as.vector(gp_model$get_cov_pars(std_err = FALSE))[c(5,7)] <= 1))# alpha and beta
-    expect_lt(sum(abs(as.vector((gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7)+1]-cov_pars_nn[c(1,3,5,7)+1])/cov_pars_nn[c(1,3,5,7)+1])),0.2)
-    capture.output( expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = TRUE))-coef_nn)),TOLERANCE_STRICT), file='NUL')
-    expect_equal(gp_model$get_num_optim_iter(), nrounds_nn)
-    expect_lt(abs(gp_model$get_current_neg_log_likelihood()-nll_opt_nn), TOLERANCE_STRICT)
+    cov_pars_nn <- c(3.633139e-04, 1.021357e+00)# error variance and marginal variance
+    coef_nn <- c(1.9661086, 2.1412461)
+    nll_opt_nn <- 137.028359150655
+    # As for the exact calculations, the optimum lies on a flat ridge. A fit that stops at alpha = beta = 1 ends at 137.14
+    nll_fit <- gp_model$get_current_neg_log_likelihood()
+    cov_pars_est <- as.vector(gp_model$get_cov_pars(std_err = FALSE))
+    expect_lt(nll_fit, 137.1)
+    expect_lt(abs(nll_fit-nll_opt_nn), tol_ridge_nll)
+    expect_true(all(cov_pars_est[c(5,7)] <= 1))# alpha and beta
+    expect_false(all(cov_pars_est[c(5,7)] >= 0.9999))
+    expect_lt(sum(abs(cov_pars_est[1:2]-cov_pars_nn)),TOLERANCE_LOOSE)
+    expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = FALSE))-coef_nn)),tol_ridge)
     # Prediction 
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, cov_pars = cov_pars_nll_gneiting)
-    expected_mu <- c(1.967656, 1.860779, 2.435741)
-    expect_lt(sum(abs(pred$mu-expected_mu)), TOLERANCE_STRICT)
+    expected_mu <- c(1.966109, 1.858852, 2.433331)
+    expect_lt(sum(abs(pred$mu-expected_mu)), tol_ridge)
     
     ## Correlation-based neighbor search 
     # Evaluate negative log-likelihood
@@ -501,23 +509,23 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                            gp_approx = "vecchia_correlation_based", num_neighbors = num_neighbors, vecchia_ordering = "none",
                                            y = y, X = X, params = params_ST), 
                     file='NUL')
-    cov_pars_nn <- c(0.02114328, 0.14890136, 1.00313912,0.21692871,0.23757860,1.25912716,
-                     55.81628997, 270.55795042, 1, 2.26817998, 6.59072999,
-                     61.29507043, 1, 5.32202902, 0.25530661, 1.87121857)
-    coef_nn <- c(1.9795317, 0.1424944, 2.2360390, 0.1323973)
-    nrounds_nn <- 23
-    nll_opt_nn <- 138.089095556994
-    expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7)]-cov_pars_nn[c(1,3,5,7)])),TOLERANCE_MEDIUM)
-    expect_true(all(as.vector(gp_model$get_cov_pars(std_err = FALSE))[c(5,7)] <= 1))# alpha and beta
-    expect_lt(sum(abs(as.vector((gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7)+1]-cov_pars_nn[c(1,3,5,7)+1])/cov_pars_nn[c(1,3,5,7)+1])),0.2)
-    expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = TRUE))-coef_nn)),TOLERANCE_STRICT)
-    expect_equal(gp_model$get_num_optim_iter(), nrounds_nn)
-    expect_lt(abs(gp_model$get_current_neg_log_likelihood()-nll_opt_nn), TOLERANCE_STRICT)
+    cov_pars_nn <- c(0.0009201608055, 1.017875035)# error variance and marginal variance
+    coef_nn <- c(1.926560991, 2.14873241)
+    nll_opt_nn <- 136.917170233458
+    # As above, the optimum lies on a flat ridge. A fit that stops at alpha = beta = 1 ends at 138.09
+    nll_fit <- gp_model$get_current_neg_log_likelihood()
+    cov_pars_est <- as.vector(gp_model$get_cov_pars(std_err = FALSE))
+    expect_lt(nll_fit, 137)
+    expect_lt(abs(nll_fit-nll_opt_nn), tol_ridge_nll)
+    expect_true(all(cov_pars_est[c(5,7)] <= 1))# alpha and beta
+    expect_false(all(cov_pars_est[c(5,7)] >= 0.9999))
+    expect_lt(sum(abs(cov_pars_est[1:2]-cov_pars_nn)),TOLERANCE_LOOSE)
+    expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = FALSE))-coef_nn)),tol_ridge)
     # Prediction 
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, cov_pars = cov_pars_nll_gneiting)
-    expected_mu <- c(1.979532, 1.836721, 2.405857)
-    expect_lt(sum(abs(pred$mu-expected_mu)), TOLERANCE_STRICT)
+    expected_mu <- c(1.926561, 1.857511, 2.431403)
+    expect_lt(sum(abs(pred$mu-expected_mu)), tol_ridge)
     
     ##############
     ## With FITC approximation (space-time separated kMeans++)
