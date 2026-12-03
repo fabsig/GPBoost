@@ -553,8 +553,8 @@ int CHOLMOD(super_symbolic2)
                 double xtotsize  = (xns * (xns+1) / 2) + xns * (lnz1 - nscol1) ;
                 double z = xtotzeros / xtotsize ;
 
-                Int totsize ;
-                totsize  = (ns * (ns+1) / 2) + ns * (Snz [s+1] - nscol1) ;
+                // GPBoost modification: no unused Int copy of xtotsize, which
+                // overflows (undefined behavior) for more than 46340 columns
 
                 PRINT2 (("oldzeros "ID" newzeros "ID" xtotsize %g z %g\n",
                             Zeros [s+1], newzeros, xtotsize, z)) ;
