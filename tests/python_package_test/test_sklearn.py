@@ -477,7 +477,7 @@ def test_feature_importances_type():
     assert importance_split_top1 != importance_gain_top1
 
 
-def test_pandas_categorical():
+def test_pandas_categorical(tmp_path):
     pd = pytest.importorskip("pandas")
     np.random.seed(42)  # sometimes there is no difference how cols are treated (cat or not cat)
     X = pd.DataFrame({"A": np.random.permutation(['a', 'b', 'c', 'd'] * 75),  # str
@@ -511,8 +511,9 @@ def test_pandas_categorical():
     pred2 = gbm2.predict(X_test, raw_score=True)
     gbm3 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y, categorical_feature=['A', 'B', 'C', 'D'])
     pred3 = gbm3.predict(X_test, raw_score=True)
-    gbm3.booster_.save_model('categorical.model')
-    gbm4 = gpb.Booster(model_file='categorical.model')
+    model_file = str(tmp_path / 'categorical.model')
+    gbm3.booster_.save_model(model_file)
+    gbm4 = gpb.Booster(model_file=model_file)
     pred4 = gbm4.predict(X_test)
     gbm5 = gpb.sklearn.GPBoostClassifier(**params).fit(X, y, categorical_feature=['A', 'B', 'C', 'D', 'E'])
     pred5 = gbm5.predict(X_test, raw_score=True)
@@ -1099,7 +1100,10 @@ def test_class_weight():
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
     y_train_str = y_train.astype('str')
     y_test_str = y_test.astype('str')
-    gbm = gpb.GPBoostClassifier(n_estimators=10, class_weight='balanced', silent=True)
+    # The histogram algorithm is otherwise chosen by timing, separately for every training, and the two
+    # algorithms can give different trees
+    params = {'n_estimators': 10, 'class_weight': 'balanced', 'silent': True, 'force_col_wise': True}
+    gbm = gpb.GPBoostClassifier(**params)
     gbm.fit(X_train, y_train,
             eval_set=[(X_train, y_train), (X_test, y_test), (X_test, y_test),
                       (X_test, y_test), (X_test, y_test)],
@@ -1111,7 +1115,7 @@ def test_class_weight():
                                      np.testing.assert_allclose,
                                      gbm.evals_result_[eval_set1][metric],
                                      gbm.evals_result_[eval_set2][metric])
-    gbm_str = gpb.GPBoostClassifier(n_estimators=10, class_weight='balanced', silent=True)
+    gbm_str = gpb.GPBoostClassifier(**params)
     gbm_str.fit(X_train, y_train_str,
                 eval_set=[(X_train, y_train_str), (X_test, y_test_str),
                           (X_test, y_test_str), (X_test, y_test_str), (X_test, y_test_str)],

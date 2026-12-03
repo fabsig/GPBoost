@@ -623,7 +623,7 @@ def test_early_stopping():
     assert 'binary_logloss' in gbm.best_score[valid_set_name]
 
 
-def test_continue_train():
+def test_continue_train(tmp_path):
     X, y = load_boston(return_X_y=True)
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
     params = {
@@ -634,7 +634,7 @@ def test_continue_train():
     gpb_train = gpb.Dataset(X_train, y_train, free_raw_data=False)
     gpb_eval = gpb.Dataset(X_test, y_test, reference=gpb_train, free_raw_data=False)
     init_gbm = gpb.train(params, gpb_train, num_boost_round=20)
-    model_name = 'model.txt'
+    model_name = str(tmp_path / 'model.txt')
     init_gbm.save_model(model_name)
     evals_result = {}
     gbm = gpb.train(params, gpb_train,
@@ -644,7 +644,7 @@ def test_continue_train():
                     # test custom eval metrics
                     feval=(lambda p, d: ('custom_mae', mean_absolute_error(p, d.get_label()), False)),
                     evals_result=evals_result,
-                    init_model='model.txt')
+                    init_model=model_name)
     ret = mean_absolute_error(y_test, gbm.predict(X_test))
     assert ret < 2.0
     assert evals_result['valid_0']['l1'][-1] == pytest.approx(ret)
@@ -832,7 +832,7 @@ def test_feature_name():
     assert feature_names == gbm.feature_name()
 
 
-def test_feature_name_with_non_ascii():
+def test_feature_name_with_non_ascii(tmp_path):
     X_train = np.random.normal(size=(100, 4))
     y_train = np.random.random(100)
     # This has non-ascii strings.
@@ -842,20 +842,24 @@ def test_feature_name_with_non_ascii():
 
     gbm = gpb.train(params, gpb_train, num_boost_round=5, feature_name=feature_names)
     assert feature_names == gbm.feature_name()
-    gbm.save_model('gpb.model')
+    model_file = str(tmp_path / 'gpb.model')
+    gbm.save_model(model_file)
 
-    gbm2 = gpb.Booster(model_file='gpb.model')
+    gbm2 = gpb.Booster(model_file=model_file)
     assert feature_names == gbm2.feature_name()
 
 
-def test_save_load_copy_pickle():
+def test_save_load_copy_pickle(tmp_path):
     def train_and_predict(init_model=None, return_model=False):
         X, y = load_boston(return_X_y=True)
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
+        # The histogram algorithm is otherwise chosen by timing, separately for every training, and the two
+        # algorithms can give different trees
         params = {
             'objective': 'regression',
             'metric': 'l2',
-            'verbose': -1
+            'verbose': -1,
+            'force_col_wise': True
         }
         gpb_train = gpb.Dataset(X_train, y_train)
         gbm_template = gpb.train(params, gpb_train, num_boost_round=10, init_model=init_model)
@@ -864,17 +868,19 @@ def test_save_load_copy_pickle():
     gbm = train_and_predict(return_model=True)
     ret_origin = train_and_predict(init_model=gbm)
     other_ret = []
-    gbm.save_model('gpb.model')
-    with open('gpb.model') as f:  # check all params are logged into model file correctly
+    model_file = str(tmp_path / 'gpb.model')
+    gbm.save_model(model_file)
+    with open(model_file) as f:  # check all params are logged into model file correctly
         assert f.read().find("[num_iterations: 10]") != -1
-    other_ret.append(train_and_predict(init_model='gpb.model'))
-    gbm_load = gpb.Booster(model_file='gpb.model')
+    other_ret.append(train_and_predict(init_model=model_file))
+    gbm_load = gpb.Booster(model_file=model_file)
     other_ret.append(train_and_predict(init_model=gbm_load))
     other_ret.append(train_and_predict(init_model=copy.copy(gbm)))
     other_ret.append(train_and_predict(init_model=copy.deepcopy(gbm)))
-    with open('gpb.pkl', 'wb') as f:
+    pickle_file = tmp_path / 'gpb.pkl'
+    with open(pickle_file, 'wb') as f:
         pickle.dump(gbm, f)
-    with open('gpb.pkl', 'rb') as f:
+    with open(pickle_file, 'rb') as f:
         gbm_pickle = pickle.load(f)
     other_ret.append(train_and_predict(init_model=gbm_pickle))
     gbm_pickles = pickle.loads(pickle.dumps(gbm))
@@ -883,7 +889,7 @@ def test_save_load_copy_pickle():
         assert ret_origin == pytest.approx(ret)
 
 
-def test_pandas_categorical():
+def test_pandas_categorical(tmp_path):
     pd = pytest.importorskip("pandas")
     np.random.seed(42)  # sometimes there is no difference how cols are treated (cat or not cat)
     X = pd.DataFrame({"A": np.random.permutation(['a', 'b', 'c', 'd'] * 75),  # str
@@ -929,8 +935,9 @@ def test_pandas_categorical():
     gbm3 = gpb.train(params, gpb_train, num_boost_round=10, categorical_feature=['A', 'B', 'C', 'D'])
     pred3 = gbm3.predict(X_test)
     assert gpb_train.categorical_feature == ['A', 'B', 'C', 'D']
-    gbm3.save_model('categorical.model')
-    gbm4 = gpb.Booster(model_file='categorical.model')
+    model_file = str(tmp_path / 'categorical.model')
+    gbm3.save_model(model_file)
+    gbm4 = gpb.Booster(model_file=model_file)
     pred4 = gbm4.predict(X_test)
     model_str = gbm4.model_to_string()
     gbm4.model_from_string(model_str, False)
@@ -1133,10 +1140,13 @@ def test_int32_max_sparse_contribs():
 def test_sliced_data():
     def train_and_get_predictions(features, labels):
         dataset = gpb.Dataset(features, label=labels)
+        # The histogram algorithm is otherwise chosen by timing, separately for every training, and the two
+        # algorithms can give different trees
         gpb_params = {
             'application': 'binary',
             'verbose': -1,
             'min_data': 5,
+            'force_col_wise': True
         }
         gbm = gpb.train(
             params=gpb_params,
