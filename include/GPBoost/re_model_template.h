@@ -830,6 +830,49 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief Indicates whether the covariance parameters are optimized by 'lbfgs' in the coordinates of 'GneitingCovParsToOptimCoords'
+		*		(optim_utils.h) instead of on the log-scale. This is the case for a single 'space_time_gneiting' GP without other
+		*		random effects (gp_approx = "none" or "vecchia") when all covariance parameters are estimated. 'OptimExternal'
+		*		uses these coordinates only with 'lbfgs' and not with 'lbfgs_linesearch_nocedal_wright': outside the parameter space,
+		*		the coordinates return +Inf, which the backtracking line search of 'lbfgs' handles with a shorter step, and they have
+		*		been tested with this line search only
+		* \param profile_out_error_variance If true, the error variance (nugget effect) is profiled out
+		*/
+		bool UseGneitingOptimCoords(bool profile_out_error_variance) const {
+			if (num_comps_total_ != 1 || num_gp_total_ != 1 || num_sets_re_ != 1 || (gp_approx_ != "none" && gp_approx_ != "vecchia")) {
+				return(false);
+			}
+			if (CovFunctionName() != "space_time_gneiting") {
+				return(false);
+			}
+			if (gauss_likelihood_ && !profile_out_error_variance) {
+				return(false);
+			}
+			return(std::all_of(estimate_cov_par_index_.begin(), estimate_cov_par_index_.end(), [](int x) { return x > 0; }));
+		}
+
+		/*!
+		* \brief Set whether the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and delta are on the
+		*		natural scale (see 'CovFunction::SetGradNaturalScaleGneiting')
+		* \param grad_natural_scale If true, the gradients w.r.t. alpha, beta, and delta are on the natural scale
+		*/
+		void SetGradNaturalScaleGneiting(bool grad_natural_scale) {
+			for (const auto& cluster_i : unique_clusters_) {
+				for (int j = 0; j < num_comps_total_; ++j) {
+					if (gp_approx_ == "vecchia") {
+						GetForCluster(re_comps_vecchia_, cluster_i, 0)[j]->SetGradNaturalScaleGneiting(grad_natural_scale);
+					}
+					else {
+						std::shared_ptr<RECompGP<T_mat>> re_comp_gp = std::dynamic_pointer_cast<RECompGP<T_mat>>(GetForCluster(re_comps_, cluster_i, 0)[j]);
+						if (re_comp_gp) {
+							re_comp_gp->SetGradNaturalScaleGneiting(grad_natural_scale);
+						}
+					}
+				}
+			}
+		}
+
+		/*!
 		* \brief Reset the modes of the Laplace approximations to zero (does nothing for a Gaussian likelihood).
 		*		This is used, e.g., for restarts of the optimizer ('max_num_restarts_lbfgs') to make sure that
 		*		the modes are not warm-started differently in different restarts
