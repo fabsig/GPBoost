@@ -2943,6 +2943,12 @@ namespace GPBoost {
 					LInvZtZj_[cluster_i].clear();
 					LInvZtZj_cluster_i = std::vector<T_mat>(num_comps_total_);
 				}
+				// The trace term sigma_j^2 * tr(Psi^-1 Z_j Z_j^T) of component j equals tr(E_j^T Z^T R^-1 Z M^-1 E_j) with
+				//	M = Sigma^-1 + Z^T R^-1 Z and the columns E_j of the identity matrix that belong to component j, since
+				//	Z^T R^-1 Z_j = (M - Sigma^-1) E_j. This needs M^-1 only on the sparsity pattern of Z^T R^-1 Z. L^-1 P Z^T R^-1 Z_j,
+				//	whose fill-in can be large, is calculated only if it is saved for the Fisher information or if M is diagonal
+				const bool calc_LInvZtZj = save_psi_inv_for_FI || (num_re_group_total_ == 1 && num_comps_total_ == 1);
+				vec_t diag_ZtZ_MInv;
 				for (int j = 0; j < num_comps_total_; ++j) {
 					if (NeedCovParGrad(ind_par_[j])) {
 						vec_t y_tilde_j, y_tilde2_j;
@@ -2964,25 +2970,35 @@ namespace GPBoost {
 						}
 						double yTPsiIGradPsiPsiIy = y_tilde_j.transpose() * y_tilde_j - 2. * (double)(y_tilde_j.transpose() * y_tilde2_j) + y_tilde2_j.transpose() * y_tilde2_j;
 						yTPsiIGradPsiPsiIy *= cov_pars[j + 1];
-						T_mat LInvZtZj;
-						if (num_re_group_total_ == 1 && num_comps_total_ == 1) {//only one random effect -> ZtZ_ == ZtZj_ and L_inv are diagonal  
-							LInvZtZj = ZtZ_[cluster_i];
-							LInvZtZj.diagonal().array() /= sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array();
-						}
-						else {
-							// Note: the following is often the bottleneck (= slower than Cholesky dec.) when there are multiple REs and the number of random effects is large
-							if (CholeskyHasPermutation<T_chol>(chol_facts_[cluster_i])) {
-								TriangularSolve<T_mat, sp_mat_t, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), P_ZtZj_[cluster_i][j], LInvZtZj, false);
+						double trace_PsiInvGradPsi;
+						if (calc_LInvZtZj) {
+							T_mat LInvZtZj;
+							if (num_re_group_total_ == 1 && num_comps_total_ == 1) {//only one random effect -> ZtZ_ == ZtZj_ and L_inv are diagonal
+								LInvZtZj = ZtZ_[cluster_i];
+								LInvZtZj.diagonal().array() /= sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array();
 							}
 							else {
-								TriangularSolve<T_mat, sp_mat_t, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), ZtZj_[cluster_i][j], LInvZtZj, false);
+								// Note: the following is often the bottleneck (= slower than Cholesky dec.) when there are multiple REs and the number of random effects is large
+								if (CholeskyHasPermutation<T_chol>(chol_facts_[cluster_i])) {
+									TriangularSolve<T_mat, sp_mat_t, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), P_ZtZj_[cluster_i][j], LInvZtZj, false);
+								}
+								else {
+									TriangularSolve<T_mat, sp_mat_t, T_mat>(chol_facts_[cluster_i].CholFactMatrix(), ZtZj_[cluster_i][j], LInvZtZj, false);
+								}
 							}
+							if (save_psi_inv_for_FI) {//save for latter use when calculating the Fisher information
+								LInvZtZj_cluster_i[j] = LInvZtZj;
+							}
+							trace_PsiInvGradPsi = Zj_square_sum_[cluster_i][j] - LInvZtZj.squaredNorm();
+							trace_PsiInvGradPsi *= cov_pars[j + 1];
 						}
-						if (save_psi_inv_for_FI) {//save for latter use when calculating the Fisher information
-							LInvZtZj_cluster_i[j] = LInvZtZj;
+						else {
+							if (diag_ZtZ_MInv.size() == 0) {
+								CalcDiagSymMatTimesInverse<T_chol>(chol_facts_[cluster_i], ZtZ_[cluster_i], diag_ZtZ_MInv);
+							}
+							const int first_re = cum_num_rand_eff_[cluster_i][j];
+							trace_PsiInvGradPsi = diag_ZtZ_MInv.segment(first_re, cum_num_rand_eff_[cluster_i][j + 1] - first_re).sum();
 						}
-						double trace_PsiInvGradPsi = Zj_square_sum_[cluster_i][j] - LInvZtZj.squaredNorm();
-						trace_PsiInvGradPsi *= cov_pars[j + 1];
 						grad_cov_aux_par[first_cov_par + j] += -1. * yTPsiIGradPsiPsiIy / cov_pars[0] / 2. + trace_PsiInvGradPsi / 2.;
 					}// end NeedCovParGrad(ind_par_[j])
 				}//end loop over comps

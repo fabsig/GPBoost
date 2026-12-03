@@ -836,6 +836,33 @@ namespace GPBoost {
 	}//end CalcInverseOnSparsityPattern
 
 	/*!
+	* \brief Calculate the diagonal of B * A^(-1) for a symmetric matrix B given a Cholesky factorization of A. Entry i is the
+	*		sum of column i of B multiplied elementwise with A^(-1). For a sparse factorization, A^(-1) is therefore only
+	*		needed on the sparsity pattern of B, see 'CalcInverseOnSparsityPattern', which is cheap if this pattern is
+	*		contained in that of A
+	* \param chol Cholesky factorization of A
+	* \param B Symmetric matrix
+	* \param[out] diag Diagonal of B * A^(-1)
+	*/
+	template <class T_chol, typename std::enable_if <std::is_same<chol_den_mat_t, T_chol>::value>::type* = nullptr >
+	void CalcDiagSymMatTimesInverse(const T_chol& chol, const sp_mat_t& B, vec_t& diag) {
+		den_mat_t A_inv;
+		CalcInverseGivenCholeskyFactor(chol.CholFactMatrix(), A_inv);
+		diag.resize(B.cols());
+#pragma omp parallel for schedule(static)
+		for (int i = 0; i < (int)B.cols(); ++i) {
+			diag[i] = B.col(i).dot(A_inv.col(i));
+		}
+	}
+	template <class T_chol, typename std::enable_if <is_sparse_chol<T_chol>::value>::type* = nullptr >
+	void CalcDiagSymMatTimesInverse(const T_chol& chol, const sp_mat_t& B, vec_t& diag) {
+		sp_mat_t A_inv_on_B = B;
+		CalcInverseOnSparsityPattern<T_chol, sp_mat_t>(chol, A_inv_on_B);
+		const sp_mat_t B_A_inv_entries = B.cwiseProduct(A_inv_on_B);
+		diag = B_A_inv_entries.transpose() * vec_t::Ones(B.rows());
+	}//end CalcDiagSymMatTimesInverse
+
+	/*!
 	* \brief Solve a linear system L*L^T * X = R given a lower Cholesky factor
 	* \param chol Lower Cholesky factor
 	* \param R RHS
