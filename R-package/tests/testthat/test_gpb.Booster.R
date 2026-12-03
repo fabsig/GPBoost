@@ -270,6 +270,29 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_identical(pred, pred2)
   })
   
+  test_that("Infinite thresholds are kept when a Booster is saved and loaded", {
+    # A split of all non-missing values from the missing ones has the threshold inf. The negative values make
+    # this split different from the one of the missing values and the lowest bin
+    set.seed(1L)
+    n <- 1000L
+    x <- rnorm(n)
+    is_missing <- runif(n) < 0.3
+    x[is_missing] <- NA
+    y <- ifelse(is_missing, 0, 1) + 0.1 * rnorm(n)
+    X <- matrix(x, ncol = 1L)
+    bst <- gpb.train(
+      data = gpb.Dataset(X, label = y)
+      , params = list(objective = "regression", num_leaves = 2L, verbose = -1L)
+      , nrounds = 10L
+      , verbose = 0
+    )
+    pred <- predict(bst, X)
+    model_string <- bst$save_model_to_string()
+    expect_true(grepl("threshold=inf", model_string, fixed = TRUE))
+    bst2 <- gpb.load(model_str = model_string)
+    expect_identical(predict(bst2, X), pred)
+  })
+  
   test_that("If a string and a file are both passed to gpb.load() the file is used model_str is totally ignored", {
     set.seed(708L)
     data(agaricus.train, package = "gpboost")

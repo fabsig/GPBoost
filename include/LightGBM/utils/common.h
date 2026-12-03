@@ -16,6 +16,7 @@
 #include <limits>
 #include <string>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1152,12 +1153,23 @@ struct __StringToTHelper<T, true> {
     // Fast (common) path: For numeric inputs in RFC 7159 format:
     const bool fast_parse_succeeded = fast_double_parser::parse_number(str.c_str(), &tmp);
 
-    // Rare path: Not in RFC 7159 format. Possible "inf", "nan", etc. Fallback to standard library:
+    // Rare path: not in RFC 7159 format, e.g., the non-finite values "inf", "-inf", and "nan", which
+    // std::stringstream cannot parse
     if (!fast_parse_succeeded) {
-      std::stringstream ss;
-      Common::C_stringstream(ss);
-      ss << str;
-      ss >> tmp;
+      std::string str_lower(str);
+      std::transform(str_lower.begin(), str_lower.end(), str_lower.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (str_lower == "inf") {
+        tmp = std::numeric_limits<double>::infinity();
+      } else if (str_lower == "-inf") {
+        tmp = -std::numeric_limits<double>::infinity();
+      } else if (str_lower == "nan") {
+        tmp = std::numeric_limits<double>::quiet_NaN();
+      } else if (str_lower == "-nan") {
+        tmp = -std::numeric_limits<double>::quiet_NaN();
+      } else {
+        Log::Fatal("Failed to parse double: %s", str.c_str());
+      }
     }
 
     return static_cast<T>(tmp);
