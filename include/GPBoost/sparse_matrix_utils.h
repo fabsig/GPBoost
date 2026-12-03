@@ -863,6 +863,25 @@ namespace GPBoost {
 	}//end CalcDiagSymMatTimesInverse
 
 	/*!
+	* \brief Calculate the diagonal of A^(-1) given a Cholesky factorization of A, for a sparse factorization with
+	*		'SparseInverseEntries::Diagonal'
+	* \param chol Cholesky factorization of A
+	* \param[out] diag Diagonal of A^(-1)
+	*/
+	template <class T_chol, typename std::enable_if <std::is_same<chol_den_mat_t, T_chol>::value>::type* = nullptr >
+	void CalcDiagInverse(const T_chol& chol, vec_t& diag) {
+		den_mat_t A_inv;
+		CalcInverseGivenCholeskyFactor(chol.CholFactMatrix(), A_inv);
+		diag = A_inv.diagonal();
+	}
+	template <class T_chol, typename std::enable_if <is_sparse_chol<T_chol>::value>::type* = nullptr >
+	void CalcDiagInverse(const T_chol& chol, vec_t& diag) {
+		sp_mat_t L_storage;
+		const sp_mat_t& L = ColMajorCholFactor(chol.CholFactMatrix(), L_storage);
+		diag = SparseInverseEntries(L, chol.permutationP().indices()).Diagonal();
+	}//end CalcDiagInverse
+
+	/*!
 	* \brief Solve a linear system L*L^T * X = R given a lower Cholesky factor
 	* \param chol Lower Cholesky factor
 	* \param R RHS

@@ -5561,6 +5561,7 @@ namespace GPBoost {
 						if (calc_var) {
 							var_pred_id = vec_t(num_data_per_cluster_[cluster_i]);
 						}
+						vec_t diag_SigmaI_plus_ZtZ_inv;// calculated when it is first needed
 						//Grouped random effects
 						for (int j = 0; j < num_re_group_total_; ++j) {
 							double sigma = GetForCluster(re_comps_, cluster_i, 0)[cn]->cov_pars_[0];
@@ -5615,14 +5616,12 @@ namespace GPBoost {
 												matrix_inversion_method_.c_str());
 										} //end iterative
 										else { //start Cholesky
-											//diagonal of Z_j^T * R^-1 * Z_j, where R is the diagonal error covariance after profiling out sigma2, consistent with 'ZtZj_'
-											vec_t ZjtZj_diag = (has_weights_ && gauss_likelihood_) ?
-												(vec_t)((*Z_j).cwiseAbs2().transpose() * weights_[cluster_i]) :
-												(vec_t)((*Z_j).cwiseAbs2().transpose() * vec_t::Ones(num_data_per_cluster_[cluster_i]));
-											// squared norms of the columns of L^-1 * P * Z^T * R^-1 * Z_j
-											vec_t col_norms;
-											CalcColSquaredNormsCholFactorInvPRLowMemory<T_chol, sp_mat_t>(chol_facts_[cluster_i], ZtZj_[cluster_i][cn], col_norms);
-											post_var_re = (sigma * sigma * (col_norms - ZjtZj_diag).array() + sigma).matrix();
+											// The posterior covariance matrix of the random effects relative to the error variance is
+											//	(SigmaI + Z^T R^-1 Z)^-1, where R is the diagonal error covariance after profiling out sigma2
+											if (diag_SigmaI_plus_ZtZ_inv.size() == 0) {
+												CalcDiagInverse<T_chol>(chol_facts_[cluster_i], diag_SigmaI_plus_ZtZ_inv);
+											}
+											post_var_re = diag_SigmaI_plus_ZtZ_inv.segment(cum_num_rand_eff_[cluster_i][cn], (*Z_j).cols());
 										} //end Cholesky
 									}//end use_woodbury_identity_
 									else {//!use_woodbury_identity_
