@@ -79,7 +79,6 @@ namespace LightGBM {
 		nesterov_acc_rate_ = config_->nesterov_acc_rate;
 		momentum_offset_ = config_->momentum_offset;
 		leaves_newton_update_ = config_->leaves_newton_update;
-		optimal_lr_ = 1.;
 
 		if (config_->device_type == std::string("cuda")) {
 			LGBM_config_::current_learner = use_cuda_learner;
@@ -107,6 +106,7 @@ namespace LightGBM {
 				Log::Fatal("Cannot use ``monotone_constraints`` in %s objective, please disable it.", objective_function_->GetName());
 			}
 		}
+		optimal_lr_ = std::vector<double>(num_tree_per_iteration_, 1.);
 
 		is_constant_hessian_ = GetIsConstHessian(objective_function);
 
@@ -487,17 +487,15 @@ namespace LightGBM {
 				}
 				//Find optimal step length using a line search
 				if (objective_function_->HasGPModel() && config_->line_search_step_length) {
-					if (num_tree_per_iteration_ > 1) {
-						Log::Fatal("the option 'line_search_step_length' is currently no implemented for this likelihood ");
-					}
 					CHECK(!is_use_subset_);//if not true, this is not yet implemented, see 'UpdateScore' how to extend to this
 					CHECK(num_data_ == bag_data_cnt_);//if not true, this is not yet implemented, see 'UpdateScore' how to extend to this
 					std::vector<double> new_score(num_data_, 0.0);
 					tree_learner_->AddPredictionToScore(new_tree.get(), new_score.data());
 					int64_t num_score = 0;
 					const double* train_score = GetTrainingScore(&num_score);
-					objective_function_->LineSearchLearningRate(train_score, new_score.data(), optimal_lr_);
-					new_tree->Shrinkage(optimal_lr_);
+					// the tree changes only the score of its own parameter (e.g., the location or the log-scale)
+					objective_function_->LineSearchLearningRate(train_score, new_score.data(), cur_tree_id, optimal_lr_[cur_tree_id]);
+					new_tree->Shrinkage(optimal_lr_[cur_tree_id]);
 				}
 				// shrinkage by learning rate
 				new_tree->Shrinkage(shrinkage_rate_);

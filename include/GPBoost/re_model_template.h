@@ -1195,6 +1195,9 @@ namespace GPBoost {
 		*			not re-initialized (can only be set to true if called_in_GPBoost_algorithm is true). This option is only used for "gradient_descent"
 		* \param only_intercept_for_GPBoost_algo True if the covariates contain only an intercept and this function is called from the GPBoost algorithm for finding an initial score
 		* \param find_learning_rate_for_GPBoost_algo True if this function is called from the GPBoost algorithm for finding an optimal learning rate
+		* \param set_fixed_effects_learning_rate Index of the set of fixed effects whose score the new base learner changes when
+		*			find_learning_rate_for_GPBoost_algo is true. The base learner is the only covariate, and its coefficients for
+		*			the other sets remain zero
 		*/
 		void OptimLinRegrCoefCovPar(const double* y_data,
 			const double* covariate_data,
@@ -1209,7 +1212,8 @@ namespace GPBoost {
 			bool called_in_GPBoost_algorithm,
 			bool reuse_learning_rates_from_previous_call,
 			bool only_intercept_for_GPBoost_algo,
-			bool find_learning_rate_for_GPBoost_algo) {
+			bool find_learning_rate_for_GPBoost_algo,
+			int set_fixed_effects_learning_rate = 0) {
 			if (iid_model_) {
 				if (gauss_likelihood_) {
 					estimate_cov_par_index_[1] = 0;
@@ -1395,6 +1399,10 @@ namespace GPBoost {
 			}
 			if (find_learning_rate_for_GPBoost_algo) {
 				CHECK(!only_intercept_for_GPBoost_algo);
+				set_fixed_effects_with_covariates_ = set_fixed_effects_learning_rate;
+			}
+			else {
+				set_fixed_effects_with_covariates_ = -1;
 			}
 			if (only_intercept_for_GPBoost_algo || find_learning_rate_for_GPBoost_algo) {
 				CHECK(has_covariates_);
@@ -2636,7 +2644,12 @@ namespace GPBoost {
 				if (calc_beta_grad) {
 					grad_beta = vec_t(num_sets_fixed_effects_ * num_covariates_);
 					for (int igp = 0; igp < num_sets_fixed_effects_; ++igp) {
-						grad_beta.segment(igp * num_covariates_, num_covariates_) = (X_.transpose()) * (grad_F.segment(igp * num_data_, num_data_));
+						if (CovariatesEnterSetFixedEffects(igp)) {
+							grad_beta.segment(igp * num_covariates_, num_covariates_) = (X_.transpose()) * (grad_F.segment(igp * num_data_, num_data_));
+						}
+						else {
+							grad_beta.segment(igp * num_covariates_, num_covariates_).setZero();
+						}
 					}
 				}
 			}//end not gauss_likelihood_
@@ -3384,6 +3397,13 @@ namespace GPBoost {
 		}//end CalcCovFactorOrModeAndNegLL
 
 		/*!
+		* \brief True if the covariates enter the linear predictor of the set of fixed effects 'igp', see 'set_fixed_effects_with_covariates_'
+		*/
+		bool CovariatesEnterSetFixedEffects(int igp) const {
+			return set_fixed_effects_with_covariates_ < 0 || igp == set_fixed_effects_with_covariates_;
+		}
+
+		/*!
 		* \brief Update fixed effects with new linear regression coefficients
 		* \param beta Linear regression coefficients
 		* \param fixed_effects Externally provided fixed effects component of location parameter (only used for non-Gaussian likelihoods)
@@ -3405,7 +3425,12 @@ namespace GPBoost {
 			else {
 				fixed_effects_vec = vec_t(num_data_ * num_sets_fixed_effects_);
 				for (int igp = 0; igp < num_sets_fixed_effects_; ++igp) {
-					fixed_effects_vec.segment(igp * num_data_, num_data_) = X_ * (beta.segment(num_covariates_ * igp, num_covariates_));
+					if (CovariatesEnterSetFixedEffects(igp)) {
+						fixed_effects_vec.segment(igp * num_data_, num_data_) = X_ * (beta.segment(num_covariates_ * igp, num_covariates_));
+					}
+					else {
+						fixed_effects_vec.segment(igp * num_data_, num_data_).setZero();
+					}
 				}
 				if (fixed_effects != nullptr) {//add external fixed effects to linear predictor
 #pragma omp parallel for schedule(static)
@@ -6478,6 +6503,9 @@ namespace GPBoost {
 			}
 			double max_lr = std::numeric_limits<double>::infinity();
 			for (int igp = 0; igp < num_sets_fixed_effects_; ++igp) {
+				if (!CovariatesEnterSetFixedEffects(igp)) {
+					continue;
+				}
 				double max_change_mean, max_change_var;
 				if (igp == 0) {
 					max_change_mean = C_mu_ * C_MAX_CHANGE_COEF_;
@@ -6662,6 +6690,9 @@ namespace GPBoost {
 		int num_cov_par_per_set_re_;
 		/*! \brief Number of fixed effects sets (>1 e.g. for heteroscedastic models) */
 		int num_sets_fixed_effects_ = 1;
+		/*! \brief The set of fixed effects that the covariates enter, -1 if they enter all sets. The covariates enter only one
+		*		set in the line search for the step length in the GPBoost algorithm, where the new tree is the covariate */
+		int set_fixed_effects_with_covariates_ = -1;
 
 		// SPECIAL CASES OF RE MODELS FOR FASTER CALCULATIONS
 		/*! \brief If true, the Woodbury, Sherman and Morrison matrix inversion formula is used for calculating the inverse of the covariance matrix (only used if there are only grouped REs and no Gaussian processes) */

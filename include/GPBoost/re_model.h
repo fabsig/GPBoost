@@ -312,12 +312,14 @@ namespace GPBoost {
 		/*!
 		* \brief Does a line search as, e.g., in Friedman (2001) to find the optimal step length for every boosting update (only used when has_gp_model_ == true)
 		* \param score Current score
-		* \param new_score Number of leaves
+		* \param new_score Predictions of the new base learner
+		* \param set_fixed_effects Index of the set of fixed effects (e.g., the location or the log-scale parameter) whose score the new base learner changes
 		* \param reuse_learning_rates_from_previous_call If true, the learning rates for the covariance and potential auxiliary parameters are kept at the values from the previous call and not re-initialized (can only be set to true if called_in_GPBoost_algorithm is true)
-		* \param[out] lr Optimal learning rate
+		* \param[in,out] lr Optimal learning rate, the start value of the search on input
 		*/
 		void LineSearchLearningRate(const double* score,
 			const double* new_score,
+			int set_fixed_effects,
 			bool reuse_learning_rates_from_previous_call,
 			double& lr);
 

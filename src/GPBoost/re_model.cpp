@@ -808,58 +808,66 @@ namespace GPBoost {
 
 	void REModel::LineSearchLearningRate(const double* score,
 		const double* new_score,
+		int set_fixed_effects,
 		bool reuse_learning_rates_from_previous_call,
 		double& lr) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h
 		CHECK(cov_pars_initialized_);
+		// the new base learner has one coefficient per set of fixed effects, only the one of 'set_fixed_effects' is not zero
+		std::vector<double> coef(num_sets_fixed_effects_, 0.);
+		coef[set_fixed_effects] = lr;
 		if (matrix_format_ == "sp_mat_t") {
 			re_model_sp_->OptimLinRegrCoefCovPar(nullptr,
 				new_score,
 				1,
 				cov_pars_.data(),
-				&lr,
+				coef.data(),
 				num_it_,
 				cov_pars_.data(),
-				&lr,
+				coef.data(),
 				score,
 				/*learn_covariance_parameters = */ false,
 				/*called_in_GPBoost_algorithm = */ true,
 				/*reuse_learning_rates_from_previous_call = */ reuse_learning_rates_from_previous_call,
 				/*only_intercept_for_GPBoost_algo = */ false,
-				/*find_learning_rate_for_GPBoost_algo = */ true);
+				/*find_learning_rate_for_GPBoost_algo = */ true,
+				set_fixed_effects);
 		}
 		else if (matrix_format_ == "sp_mat_rm_t") {
 			re_model_sp_rm_->OptimLinRegrCoefCovPar(nullptr,
 				new_score,
 				1,
 				cov_pars_.data(),
-				&lr,
+				coef.data(),
 				num_it_,
 				cov_pars_.data(),
-				&lr,
+				coef.data(),
 				score,
 				/*learn_covariance_parameters = */ false,
 				/*called_in_GPBoost_algorithm = */ true,
 				/*reuse_learning_rates_from_previous_call = */ reuse_learning_rates_from_previous_call,
 				/*only_intercept_for_GPBoost_algo = */ false,
-				/*find_learning_rate_for_GPBoost_algo = */ true);
+				/*find_learning_rate_for_GPBoost_algo = */ true,
+				set_fixed_effects);
 		}
 		else {
 			re_model_den_->OptimLinRegrCoefCovPar(nullptr,
 				new_score,
 				1,
 				cov_pars_.data(),
-				&lr,
+				coef.data(),
 				num_it_,
 				cov_pars_.data(),
-				&lr,
+				coef.data(),
 				score,
 				/*learn_covariance_parameters = */ false,
 				/*called_in_GPBoost_algorithm = */ true,
 				/*reuse_learning_rates_from_previous_call = */ reuse_learning_rates_from_previous_call,
 				/*only_intercept_for_GPBoost_algo = */ false,
-				/*find_learning_rate_for_GPBoost_algo = */ true);
+				/*find_learning_rate_for_GPBoost_algo = */ true,
+				set_fixed_effects);
 		}
+		lr = coef[set_fixed_effects];
 	}//end LineSearchLearningRate
 
 	void REModel::EvalNegLogLikelihood(const double* y_data,
