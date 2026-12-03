@@ -487,10 +487,10 @@ gpb.suppress.num.threads.message <- function() {
 #' @title Get the BLAS library used for dense matrix calculations
 #' @description Returns the BLAS and LAPACK library that GPBoost uses for dense Cholesky
 #'              factorizations, inverses, and triangular solves, and for the dense parts of sparse
-#'              Cholesky factorizations. This is OpenBLAS or Intel MKL if R uses it as its BLAS library,
-#'              OpenBLAS if the package has been built with it (as on Windows if Rtools provides
-#'              OpenBLAS), Apple's Accelerate on macOS 13.3 or later, and GPBoost's own code based on
-#'              Eigen otherwise.
+#'              Cholesky factorizations, in this order: Apple's Accelerate on Apple silicon with macOS
+#'              13.3 or later, OpenBLAS if the package has been built with it (as on Windows if Rtools
+#'              provides OpenBLAS), OpenBLAS or Intel MKL if R uses it as its BLAS library, Accelerate
+#'              on Intel Macs with macOS 13.3 or later, and GPBoost's own code based on Eigen.
 #'
 #'              Such a library is considerably faster for large dense matrices, e.g., for Gaussian
 #'              processes without approximation, and for Cholesky factorizations of sparse matrices with
@@ -535,7 +535,8 @@ gpb.set.blas <- function(blas) {
   return(invisible(NULL))
 }
 
-# Uses OpenBLAS or MKL if R uses it, unless the package links OpenBLAS itself, and Accelerate on macOS otherwise.
+# Uses OpenBLAS or MKL if R uses it, unless the package links OpenBLAS itself, and Accelerate on macOS otherwise. On
+# Apple silicon, Accelerate is tried first, since it is faster than OpenBLAS there.
 # On Debian and Ubuntu, the BLAS library of OpenBLAS that R reports contains only the BLAS routines, and the complete
 # OpenBLAS library is R's LAPACK library. With FlexiBLAS (e.g., on Fedora and RHEL), R reports the name of the BLAS
 # backend instead of a file, and the OpenBLAS library of the backend is found among the files that are mapped into the
@@ -560,7 +561,12 @@ gpb.set.blas <- function(blas) {
         }
       }
       if (Sys.info()[["sysname"]] == "Darwin") {
-        blas_libraries <- c(blas_libraries, "/System/Library/Frameworks/Accelerate.framework/Accelerate")
+        accelerate <- "/System/Library/Frameworks/Accelerate.framework/Accelerate"
+        if (Sys.info()[["machine"]] == "arm64") {
+          blas_libraries <- c(accelerate, blas_libraries)
+        } else {
+          blas_libraries <- c(blas_libraries, accelerate)
+        }
       }
     }
     for (blas_library in blas_libraries[nzchar(blas_libraries)]) {

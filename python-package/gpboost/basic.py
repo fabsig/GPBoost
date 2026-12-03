@@ -10,6 +10,7 @@ import ctypes
 import gc
 import json
 import os
+import platform
 import sys
 import time
 import warnings
@@ -223,9 +224,10 @@ def get_blas():
     """Get the BLAS library used for dense matrix calculations.
 
     This is the BLAS and LAPACK library that GPBoost uses for dense Cholesky factorizations, inverses,
-    and triangular solves, and for the dense parts of sparse Cholesky factorizations: the library of
-    scipy if it is OpenBLAS or Intel MKL, Apple's Accelerate on macOS 13.3 or later, and GPBoost's own
-    code based on Eigen otherwise.
+    and triangular solves, and for the dense parts of sparse Cholesky factorizations, in this order:
+    Apple's Accelerate on Apple silicon with macOS 13.3 or later, the library of scipy if it is
+    OpenBLAS or Intel MKL, Accelerate on Intel Macs with macOS 13.3 or later, and GPBoost's own code
+    based on Eigen.
 
     Such a library is considerably faster for large dense matrices, e.g., for Gaussian processes
     without approximation, and for Cholesky factorizations of sparse matrices with dense parts, e.g.,
@@ -889,12 +891,17 @@ def _load_blas(lib):
     threadpoolctl lists the BLAS libraries that are loaded in the process, and GPBoost uses the first
     OpenBLAS or MKL with 32-bit integers among them, e.g., the OpenBLAS of scipy but not the one of
     numpy. On macOS, Apple's Accelerate is used otherwise, which is also the library of the scipy
-    wheels for macOS 14 and later.
+    wheels for macOS 14 and later. On Apple silicon, Accelerate is tried first, since it is faster
+    than OpenBLAS there.
     """
     library_paths = [blas_library["filepath"] for blas_library in threadpool_info()
                      if blas_library["internal_api"] in ("openblas", "mkl")]
     if sys.platform == "darwin":
-        library_paths.append("/System/Library/Frameworks/Accelerate.framework/Accelerate")
+        accelerate = "/System/Library/Frameworks/Accelerate.framework/Accelerate"
+        if platform.machine() == "arm64":
+            library_paths.insert(0, accelerate)
+        else:
+            library_paths.append(accelerate)
     for library_path in library_paths:
         success = ctypes.c_int(0)
         path = ctypes.c_char_p(library_path.encode('utf-8'))
