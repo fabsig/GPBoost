@@ -164,6 +164,22 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     
   })
   
+  test_that("gpb.load() gives an error for a model string with an invalid tree", {
+    # The trees are parsed in a parallel loop, from which the error has to propagate
+    set.seed(708L)
+    X <- matrix(rnorm(200L), ncol = 1L)
+    bst <- gpb.train(
+      data = gpb.Dataset(X, label = rnorm(200L))
+      , params = list(objective = "regression", num_leaves = 2L, verbose = -1L)
+      , nrounds = 1L
+      , verbose = 0
+    )
+    model_string <- sub("threshold=[^\n]*", "threshold=abc", bst$save_model_to_string())
+    expect_error({
+      capture.output(gpb.load(model_str = model_string), file = "NUL")
+    }, regexp = "Failed to parse double: abc")
+  })
+  
   test_that("Loading a Booster from a text file works", {
     set.seed(708L)
     data(agaricus.train, package = "gpboost")

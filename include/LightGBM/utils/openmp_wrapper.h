@@ -34,15 +34,14 @@ inline int OMP_NUM_THREADS() {
   return ret;
 }
 
+// The captured exception is rethrown by OMP_THROW_EX() after the loop, not by the destructor: an exception
+// thrown by a destructor terminates the program
 class ThreadExceptionHelper {
  public:
   ThreadExceptionHelper() {
     ex_ptr_ = nullptr;
   }
 
-  ~ThreadExceptionHelper() {
-    ReThrow();
-  }
   void ReThrow() {
     if (ex_ptr_ != nullptr) {
       std::rethrow_exception(ex_ptr_);
