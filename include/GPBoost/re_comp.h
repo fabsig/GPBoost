@@ -1911,6 +1911,15 @@ namespace GPBoost {
 			cov_function_->CapPars(pars, estimate_par_index);
 		}
 
+		/*!
+		* \brief Set whether the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and delta are on the
+		*		natural scale (see 'CovFunction::SetGradNaturalScaleGneiting')
+		* \param grad_natural_scale If true, the gradients w.r.t. alpha, beta, and delta are on the natural scale
+		*/
+		void SetGradNaturalScaleGneiting(bool grad_natural_scale) {
+			cov_function_->SetGradNaturalScaleGneiting(grad_natural_scale);
+		}
+
 	private:
 		/*! \brief Coordinates (=features) */
 		den_mat_t coords_;
