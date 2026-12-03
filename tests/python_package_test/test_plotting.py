@@ -130,7 +130,7 @@ def test_plot_tree(breast_cancer_split):
 
 
 @pytest.mark.skipif(not GRAPHVIZ_INSTALLED, reason='graphviz is not installed')
-def test_create_tree_digraph(breast_cancer_split):
+def test_create_tree_digraph(breast_cancer_split, tmp_path):
     X_train, _, y_train, _ = breast_cancer_split
 
     constraints = [-1, 1] * int(X_train.shape[1] / 2)
@@ -143,7 +143,7 @@ def test_create_tree_digraph(breast_cancer_split):
     graph = gpb.create_tree_digraph(gbm, tree_index=3,
                                     show_info=['split_gain', 'internal_value', 'internal_weight'],
                                     name='Tree4', node_attr={'color': 'red'})
-    graph.render(view=False)
+    graph.render(directory=str(tmp_path), view=False)
     assert isinstance(graph, graphviz.Digraph)
     assert graph.name == 'Tree4'
     assert graph.filename == 'Tree4.gv'

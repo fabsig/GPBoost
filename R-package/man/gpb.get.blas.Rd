@@ -14,10 +14,10 @@ A \code{character} of length one: the configuration of OpenBLAS as reported by O
 \description{
 Returns the BLAS and LAPACK library that GPBoost uses for dense Cholesky
              factorizations, inverses, and triangular solves, and for the dense parts of sparse
-             Cholesky factorizations. This is OpenBLAS or Intel MKL if R uses it as its BLAS library,
-             OpenBLAS if the package has been built with it (as on Windows if Rtools provides
-             OpenBLAS), Apple's Accelerate on macOS 13.3 or later, and GPBoost's own code based on
-             Eigen otherwise.
+             Cholesky factorizations, in this order: Apple's Accelerate on Apple silicon with macOS
+             13.3 or later, OpenBLAS if the package has been built with it (as on Windows if Rtools
+             provides OpenBLAS), OpenBLAS or Intel MKL if R uses it as its BLAS library, Accelerate
+             on Intel Macs with macOS 13.3 or later, and GPBoost's own code based on Eigen.
 
              Such a library is considerably faster for large dense matrices, e.g., for Gaussian
              processes without approximation, and for Cholesky factorizations of sparse matrices with
