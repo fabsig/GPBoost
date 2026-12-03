@@ -38,6 +38,7 @@ parsed_args <- .parse_args(args)
 
 USING_GPU <- "--use-gpu" %in% parsed_args[["flags"]]
 USING_CUDA_GP <- "--use-cudagp" %in% parsed_args[["flags"]]
+USING_CUDSS <- "--use-cudss" %in% parsed_args[["flags"]]
 USING_MINGW <- "--use-mingw" %in% parsed_args[["flags"]]
 USING_MSYS2 <- "--use-msys2" %in% parsed_args[["flags"]]
 
@@ -55,6 +56,7 @@ recognized_args <- c(
   "--skip-install"
   , "--use-gpu"
   , "--use-cudagp"
+  , "--use-cudss"
   , "--use-mingw"
   , "--use-msys2"
   , names(ARGS_TO_DEFINES)
@@ -88,6 +90,7 @@ install_libs_content <- readLines(
 )
 install_libs_content <- .replace_flag("use_gpu", USING_GPU, install_libs_content)
 install_libs_content <- .replace_flag("use_cudagp", USING_CUDA_GP, install_libs_content)
+install_libs_content <- .replace_flag("use_cudss", USING_CUDSS, install_libs_content)
 install_libs_content <- .replace_flag("use_mingw", USING_MINGW, install_libs_content)
 install_libs_content <- .replace_flag("use_msys2", USING_MSYS2, install_libs_content)
 

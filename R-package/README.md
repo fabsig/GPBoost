@@ -117,6 +117,8 @@ The `build_r.R` script builds the package in a temporary directory called `gpboo
 - `--skip-install`: Build the package tarball, but do not install it
 - `--use-mingw`: Force the use of MinGW toolchain, regardless of R version
 - `--use-msys2`: Force the use of MSYS2 toolchain, regardless of R version
+- `--use-cudagp`: Build the CUDA version for the Gaussian process and mixed effects model parts (see below)
+- `--use-cudss`: Compute sparse Cholesky factorizations on the GPU with NVIDIA cuDSS (requires `--use-cudagp`, see below)
 <!-- - `--use-gpu`: Build a GPU-enabled version of the library -->
 
 Note: for the build with Visual Studio/VS Build Tools in Windows, you should use the Windows CMD or PowerShell.
@@ -147,6 +149,12 @@ export CUDAToolkit_ROOT=/path/to/cuda
 git clone --recursive https://github.com/fabsig/GPBoost
 cd GPBoost
 Rscript build_r.R --use-cudagp
+```
+
+With `--use-cudss` in addition to `--use-cudagp`, the sparse Cholesky factorizations of Vecchia-Laplace approximations are computed on the GPU with NVIDIA cuDSS. cuDSS has to be installed separately, and the environment variable `CUDSS_ROOT` gives its installation directory, see the [Installation Guide](https://github.com/fabsig/GPBoost/blob/master/docs/Installation_guide.rst#cudss):
+
+```sh
+CUDSS_ROOT=/path/to/cudss Rscript build_r.R --use-cudagp --use-cudss
 ```
 
 For **macOS** and **Windows** users, the CUDA version is not supported.

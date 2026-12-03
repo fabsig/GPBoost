@@ -678,17 +678,14 @@ if(USE_CUDA_GP)
       CUDA_RESOLVE_DEVICE_SYMBOLS ON
   )
 
-  TARGET_LINK_LIBRARIES(
-    _gpboost
-    CUDA::cudart
-    CUDA::cublas
-    CUDA::cusparse
-    CUDA::cusolver
-  )
+  set(CUDA_GP_LIBRARIES CUDA::cudart CUDA::cublas CUDA::cusparse CUDA::cusolver)
+  TARGET_LINK_LIBRARIES(gpboost ${CUDA_GP_LIBRARIES})
+  TARGET_LINK_LIBRARIES(_gpboost ${CUDA_GP_LIBRARIES})
 
 endif(USE_CUDA_GP)
 
 if(USE_CUDSS)
+  TARGET_LINK_LIBRARIES(gpboost ${CUDSS_LIBRARY})
   TARGET_LINK_LIBRARIES(_gpboost ${CUDSS_LIBRARY})
 endif(USE_CUDSS)
 

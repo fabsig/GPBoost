@@ -30,6 +30,7 @@ GPBOOST_OPTIONS = [
     ('gpu', 'g', 'Compile GPU version'),
     ('cuda', None, 'Compile CUDA version'),
     ('cudagp', None, 'Compile CUDA version for GP'),
+    ('cudss', None, 'Use NVIDIA cuDSS for sparse Cholesky factorizations in the CUDA version for GP'),
     ('mpi', None, 'Compile MPI version'),
     ('nomp', None, 'Compile version without OpenMP support'),
     ('hdfs', 'h', 'Compile HDFS version'),
@@ -152,6 +153,7 @@ def compile_cpp(
     use_gpu: bool = False,
     use_cuda: bool = False,
     use_cudagp: bool = False,
+    use_cudss: bool = False,
     use_mpi: bool = False,
     use_hdfs: bool = False,
     boost_root: Optional[str] = None,
@@ -173,6 +175,8 @@ def compile_cpp(
 
     logger.info("Starting to compile the library.")
 
+    if use_cudss and not use_cudagp:
+        raise Exception("The option cudss requires the option cudagp")
     cmake_cmd = ["cmake", str(CURRENT_DIR / "compile")]
     if integrated_opencl:
         use_gpu = False
@@ -195,6 +199,8 @@ def compile_cpp(
         cmake_cmd.append("-DUSE_CUDA=ON")
     elif use_cudagp:
         cmake_cmd.append("-DUSE_CUDA_GP=ON")
+        if use_cudss:
+            cmake_cmd.append("-DUSE_CUDSS=ON")
     if use_mpi:
         cmake_cmd.append("-DUSE_MPI=ON")
     if nomp:
@@ -290,6 +296,7 @@ class CustomBuildPy(build_py):
         self.gpu = False
         self.cuda = False
         self.cudagp = False
+        self.cudss = False
         self.boost_root = None
         self.boost_dir = None
         self.boost_include_dir = None
@@ -314,8 +321,8 @@ class CustomBuildPy(build_py):
         LOG_PATH.touch()
         if not self.precompile:
             copy_files(integrated_opencl=self.integrated_opencl, use_gpu=self.gpu)
-            compile_cpp(use_mingw=self.mingw, use_gpu=self.gpu, use_cuda=self.cuda, use_cudagp=self.cudagp, use_mpi=self.mpi,
-                        use_hdfs=self.hdfs, boost_root=self.boost_root, boost_dir=self.boost_dir,
+            compile_cpp(use_mingw=self.mingw, use_gpu=self.gpu, use_cuda=self.cuda, use_cudagp=self.cudagp,
+                        use_cudss=self.cudss, use_mpi=self.mpi, use_hdfs=self.hdfs, boost_root=self.boost_root, boost_dir=self.boost_dir,
                         boost_include_dir=self.boost_include_dir, boost_librarydir=self.boost_librarydir,
                         opencl_include_dir=self.opencl_include_dir, opencl_library=self.opencl_library,
                         nomp=self.nomp, bit32=self.bit32, integrated_opencl=self.integrated_opencl)
@@ -335,6 +342,7 @@ class CustomBdistWheel(bdist_wheel):
         self.gpu = False
         self.cuda = False
         self.cudagp = False
+        self.cudss = False
         self.boost_root = None
         self.boost_dir = None
         self.boost_include_dir = None
@@ -358,6 +366,7 @@ class CustomBdistWheel(bdist_wheel):
         build_py.gpu = self.gpu
         build_py.cuda = self.cuda
         build_py.cudagp = self.cudagp
+        build_py.cudss = self.cudss
         build_py.boost_root = self.boost_root
         build_py.boost_dir = self.boost_dir
         build_py.boost_include_dir = self.boost_include_dir

@@ -202,6 +202,20 @@ Clang
      cmake .. -DUSE_CUDA_GP=ON
      make -j4
 
+cuDSS
+*****
+
+With the additional CMake option ``USE_CUDSS``, a model with ``GPU_use = True`` computes the sparse Cholesky factorizations of Vecchia-Laplace approximations on the GPU with NVIDIA cuDSS.
+This applies to non-Gaussian likelihoods with ``matrix_inversion_method = "cholesky"`` and to the likelihood ``gaussian_heteroscedastic_fixed_and_random``.
+The factorizations that gradients, predictive variances, and posterior samples need are computed on the CPU.
+cuDSS is not part of CUDA and has to be installed separately (`cuDSS`_, version 1.0).
+``CUDSS_ROOT`` gives its installation directory, which contains ``include/cudss.h`` and ``lib/libcudss.so``:
+
+   .. code:: sh
+
+     cmake .. -DUSE_CUDA_GP=ON -DUSE_CUDSS=ON -DCUDSS_ROOT=/path/to/cudss
+     make -j4
+
 macOS
 ^^^^^
 
@@ -222,5 +236,7 @@ The CUDA version is not supported on macOS.
 .. _MinGW-w64: https://www.mingw-w64.org/downloads/
 
 .. _this detailed guide: https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html
+
+.. _cuDSS: https://developer.nvidia.com/cudss-downloads
 
 

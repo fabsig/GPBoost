@@ -1,6 +1,7 @@
 # User options
 use_gpu <- FALSE
 use_cudagp <- FALSE
+use_cudss <- FALSE
 
 # For Windows, the package will be built with Visual Studio
 # unless you set one of these to TRUE
@@ -218,6 +219,12 @@ if (use_gpu) {
 }
 if (use_cudagp) {
   cmake_args <- c(cmake_args, "-DUSE_CUDA_GP=ON")
+}
+if (use_cudss) {
+  if (!use_cudagp) {
+    stop("The option use_cudss requires use_cudagp")
+  }
+  cmake_args <- c(cmake_args, "-DUSE_CUDSS=ON")
 }
 cmake_args <- c(cmake_args, "-D__BUILD_FOR_R=ON")
 

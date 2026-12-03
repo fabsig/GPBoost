@@ -134,6 +134,12 @@ GPBOOST_CUDAGP=1 python -m pip install .
 
 ``GPBOOST_CUDAGP=1`` (CMake option ``USE_CUDA_GP``) enables CUDA acceleration for the Gaussian process and mixed effects model parts, which is what the ``GPU_use = True`` argument of ``GPModel`` requires. This is different from ``GPBOOST_CUDA=1`` (CMake option ``USE_CUDA``), which enables the experimental CUDA version of the tree boosting part inherited from LightGBM.
 
+With ``GPBOOST_CUDSS=1`` in addition to ``GPBOOST_CUDAGP=1`` (CMake option ``USE_CUDSS``), the sparse Cholesky factorizations of Vecchia-Laplace approximations are computed on the GPU with NVIDIA cuDSS. cuDSS has to be installed separately, and the environment variable ``CUDSS_ROOT`` gives its installation directory, see the [Installation Guide](https://github.com/fabsig/GPBoost/blob/master/docs/Installation_guide.rst#cudss):
+
+```sh
+CUDSS_ROOT=/path/to/cudss GPBOOST_CUDAGP=1 GPBOOST_CUDSS=1 python -m pip install .
+```
+
 For **macOS** and **Windows** users, the CUDA version is not supported.
 
 **CUDA** library is needed: details for installation can be found in [Installation Guide](https://github.com/fabsig/GPBoost/blob/master/docs/Installation_guide.rst#Build-CUDA-Version).
