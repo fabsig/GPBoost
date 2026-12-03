@@ -419,7 +419,6 @@ if __name__ == "__main__":
           long_description_content_type='text/markdown',
           python_requires=">=3.7",
           install_requires=[
-              'wheel',
               'numpy',
               'pandas',
               'scipy',
