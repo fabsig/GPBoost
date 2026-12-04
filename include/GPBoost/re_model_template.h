@@ -10210,7 +10210,8 @@ namespace GPBoost {
 						GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).compute(sigma_ip_stable);
 						const den_mat_t* cross_cov = GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->GetSigmaPtr();
 						if (gp_approx_ == "fitc") {
-							den_mat_t sigma_ip_Ihalf_sigma_cross_covT = (*cross_cov).transpose();
+							den_mat_t sigma_ip_Ihalf_sigma_cross_covT;
+							CalcTranspose(*cross_cov, sigma_ip_Ihalf_sigma_cross_covT);
 							//TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
 							//	sigma_ip_Ihalf_sigma_cross_covT, sigma_ip_Ihalf_sigma_cross_covT, false);
 							GPBoost::solve_lower_triangular(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
@@ -10238,7 +10239,7 @@ namespace GPBoost {
 						}
 						else if (gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
 							// Subtract predictive process covariance
-							GetForCluster(chol_ip_cross_cov_, cluster_i, 0) = (*cross_cov).transpose();
+							CalcTranspose(*cross_cov, GetForCluster(chol_ip_cross_cov_, cluster_i, 0));
 							//TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
 							//	GetForCluster(chol_ip_cross_cov_, cluster_i, 0), GetForCluster(chol_ip_cross_cov_, cluster_i, 0), false);
 							GPBoost::solve_lower_triangular(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
@@ -11688,7 +11689,7 @@ namespace GPBoost {
 					sigma_ip_stable.diagonal().array() *= JitterMultInducingPoints(sigma_ip_stable, gauss_likelihood_);
 					GetForCluster(chol_fact_sigma_ip_preconditioner_, cluster_i, 0).compute(sigma_ip_stable);
 					const den_mat_t* cross_cov_p = GetForCluster(re_comps_cross_cov_preconditioner_, cluster_i, 0)[j]->GetSigmaPtr();
-					GetForCluster(chol_ip_cross_cov_preconditioner_, cluster_i, 0) = (*cross_cov_p).transpose();
+					CalcTranspose(*cross_cov_p, GetForCluster(chol_ip_cross_cov_preconditioner_, cluster_i, 0));
 					//TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(GetForCluster(chol_fact_sigma_ip_preconditioner_, cluster_i, 0),
 					//	GetForCluster(chol_ip_cross_cov_preconditioner_, cluster_i, 0), GetForCluster(chol_ip_cross_cov_preconditioner_, cluster_i, 0), false);
 					GPBoost::solve_lower_triangular(GetForCluster(chol_fact_sigma_ip_preconditioner_, cluster_i, 0),

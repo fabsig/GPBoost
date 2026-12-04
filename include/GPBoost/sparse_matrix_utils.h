@@ -156,6 +156,15 @@ namespace GPBoost {
 		den_mat_t& C);
 
 	/*!
+	* \brief Copy a dense matrix to its transpose in parallel and in tiles. For a large matrix, e.g., an n x k cross-covariance, this
+	*		is much faster than the assignment of 'A.transpose()', which Eigen does on one thread and with strided reads of A
+	* \param A Matrix
+	* \param[out] At A^T, a different matrix than A
+	*/
+	void CalcTranspose(const den_mat_t& A,
+		den_mat_t& At);
+
+	/*!
 	* \brief Calculate the row-major storage of a block-diagonal sparse matrix B, which is given by its column-major diagonal blocks,
 	*		and of B^T diag(d). Row j of B^T diag(d) is column j of B with every entry B_ij multiplied by d_i, so its row-major storage
 	*		is the column-major storage of B, which is calculated in parallel. B in row-major storage is obtained from it by a counting

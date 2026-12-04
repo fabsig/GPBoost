@@ -236,6 +236,24 @@ namespace GPBoost {
 		ParallelSumOfRowChunks(n, max_num_concurrent_chunks, add_chunk, false, C);
 	}
 
+	void CalcTranspose(const den_mat_t& A,
+		den_mat_t& At) {
+		CHECK(&A != &At);
+		const int num_rows = (int)A.rows();
+		const int num_cols = (int)A.cols();
+		At.resize(num_cols, num_rows);
+		// square tiles, whose rows of A and columns of A^T stay in the cache while the tile is copied
+		const int tile_size = 32;
+#pragma omp parallel for schedule(static)
+		for (int first_row = 0; first_row < num_rows; first_row += tile_size) {
+			const int tile_rows = std::min(tile_size, num_rows - first_row);
+			for (int first_col = 0; first_col < num_cols; first_col += tile_size) {
+				const int tile_cols = std::min(tile_size, num_cols - first_col);
+				At.block(first_col, first_row, tile_cols, tile_rows) = A.block(first_row, first_col, tile_rows, tile_cols).transpose();
+			}
+		}
+	}
+
 	void CalcRowMajorBAndBtD(const std::vector<const sp_mat_t*>& B_blocks,
 		const vec_t& d,
 		sp_mat_rm_t& B_rm,

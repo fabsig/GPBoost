@@ -3570,7 +3570,8 @@ namespace GPBoost {
 			bool some_cov_par_estimated = std::any_of(estimate_cov_par_index.begin(), estimate_cov_par_index.end(), [](int x) { return x > 0; });
 			if (cg_preconditioner_type_ == "fitc") {
 				const den_mat_t* cross_cov_preconditioner = re_comps_cross_cov_preconditioner_cluster_i[0]->GetSigmaPtr();
-				den_mat_t cross_cov_preconditioner_t = (*cross_cov_preconditioner).transpose();
+				den_mat_t cross_cov_preconditioner_t;
+				CalcTranspose(*cross_cov_preconditioner, cross_cov_preconditioner_t);
 				// P^-1 rand_vec
 				den_mat_t WI_SigmaI_plus_W_inv_Z = diag_WI.asDiagonal() * SigmaI_plus_W_inv_Z_;
 				den_mat_t P_diag_inv_rand_vect = diagonal_approx_inv_preconditioner_.asDiagonal() * rand_vec_trace_I_;

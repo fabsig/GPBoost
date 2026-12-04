@@ -1564,7 +1564,6 @@ namespace GPBoost {
 			if (!sigma_defined_) {
 				Log::REFatal("Sigma has not been calculated");
 			}
-			T_mat Z_sigma_grad_Zt;
 			T_mat sigma_grad;
 			//see 'CalcSigma()': 'dist_' is a null pointer if no distances have been saved, and '*dist_' on a null
 			//	pointer is undefined behavior even if 'CalculateGradientCovMatFull' does not read the distances
@@ -1584,12 +1583,10 @@ namespace GPBoost {
 				(*cov_function_).template MultiplyWendlandCorrelationTaper<T_mat>(dist_ref, sigma_grad, !is_cross_covariance_IP_);
 			}
 			if (this->has_Z_) {
-				Z_sigma_grad_Zt = this->Z_ * sigma_grad * this->Z_.transpose();
+				return(std::make_shared<T_mat>(this->Z_ * sigma_grad * this->Z_.transpose()));
 			}
-			else {
-				Z_sigma_grad_Zt = sigma_grad;
-			}
-			return(std::make_shared<T_mat>(Z_sigma_grad_Zt));
+			// moved and not copied, since it can be a large dense matrix (e.g., the n x k cross-covariance of inducing points)
+			return(std::make_shared<T_mat>(std::move(sigma_grad)));
 		}//end GetZSigmaZtGrad
 
 		//Note: the following function is only called for T_mat == den_mat_t
