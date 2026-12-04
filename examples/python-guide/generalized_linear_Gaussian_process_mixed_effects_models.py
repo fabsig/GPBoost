@@ -424,12 +424,12 @@ for d in range(21, num_days + 1):
 # gp_model.set_conditioning_data(y=y_st[in_window], gp_coords=coords_time_space[in_window], X=X_st[in_window])
 if likelihood in ("bernoulli_probit", "bernoulli_logit"):
     print("Test error of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
-    print([np.mean((pred_one_day_ahead > 0.5) != y_st[time > 20]),
-           np.mean((pred_cond_first_20_days['mu'] > 0.5) != y_st[time > 20])])
+    print(np.array([np.mean((pred_one_day_ahead > 0.5) != y_st[time > 20]),
+                    np.mean((pred_cond_first_20_days['mu'] > 0.5) != y_st[time > 20])]))
 else:
     print("Test RMSE of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
-    print([np.sqrt(np.mean((pred_one_day_ahead - y_st[time > 20]) ** 2)),
-           np.sqrt(np.mean((pred_cond_first_20_days['mu'] - y_st[time > 20]) ** 2))])
+    print(np.array([np.sqrt(np.mean((pred_one_day_ahead - y_st[time > 20]) ** 2)),
+                    np.sqrt(np.mean((pred_cond_first_20_days['mu'] - y_st[time > 20]) ** 2))]))
 
 # --------------------Gaussian process model with a Vecchia approximation----------------
 gp_model = gpb.GPModel(gp_coords=coords_train, cov_function="matern", cov_fct_shape=1.5,
