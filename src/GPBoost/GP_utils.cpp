@@ -15,6 +15,7 @@
 #include <iterator> // std::inserter, std::begin, std::end
 #include <numeric> // std::iota
 #include <limits> // std::numeric_limits
+#include <atomic>
 
 namespace GPBoost {
 
@@ -28,6 +29,21 @@ namespace GPBoost {
 		}
 	}
 
+	// C = A^T diag(d) B (d = nullptr for the identity, B = nullptr for B = A) on the CPU
+	static void MatmulAtDBCPU(const den_mat_t& A, const vec_t* d, const den_mat_t* B, den_mat_t& C) {
+		if (B == nullptr) {
+			CalcAtDA(A, d, C);
+		}
+		else {
+			CalcAtDB(A, d, *B, C);
+		}
+	}
+
+	int64_t NewMatrixVersion() {
+		static std::atomic<int64_t> last_version(0);
+		return ++last_version;
+	}
+
 #ifndef USE_CUDA_GP
 	static void MatmulDense(const den_mat_t& A, bool transpose_A, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
 		GPB_PHASE_TIMER("dense_matmul");
@@ -35,6 +51,15 @@ namespace GPBoost {
 			Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
 		}
 		MatmulDenseCPU(A, transpose_A, B, C);
+	}
+
+	static void MatmulAtDB(const den_mat_t& A, int64_t, const vec_t* d, const den_mat_t* B, den_mat_t& C) {
+		GPB_PHASE_TIMER("dense_matmul");
+		Log::REInfo("[Fallback] Not able to compile CUDA Code. Continuing with CPU support.");
+		MatmulAtDBCPU(A, d, B, C);
+	}
+
+	void ReleaseMatrixOnGPU(int64_t) {
 	}
 
 	void spmatmul(const sp_mat_rm_t& A, const sp_mat_rm_t& B, sp_mat_rm_t& C, bool GPU_use) {
@@ -84,6 +109,23 @@ namespace GPBoost {
 		if (!try_matmul_gpu(A, transpose_A, B, C)) {
 			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for matrix-multiplication.");
 			MatmulDenseCPU(A, transpose_A, B, C);
+		}
+	}
+
+	bool try_matmul_AtDB_gpu(const den_mat_t& A, int64_t A_version, const vec_t* d, const den_mat_t* B, den_mat_t& C);
+
+	// C = A^T diag(d) B (d = nullptr for the identity, B = nullptr for B = A) on the GPU, with the copy of A kept there if
+	//	A_version >= 0
+	static void MatmulAtDB(const den_mat_t& A, int64_t A_version, const vec_t* d, const den_mat_t* B, den_mat_t& C) {
+		GPB_PHASE_TIMER("dense_matmul");
+		if (!gpu_context_available()) {
+			Log::REInfo("[Fallback] No CUDA devices found. Using Eigen for matrix-multiplication.");
+			MatmulAtDBCPU(A, d, B, C);
+			return;
+		}
+		if (!try_matmul_AtDB_gpu(A, A_version, d, B, C)) {
+			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for matrix-multiplication.");
+			MatmulAtDBCPU(A, d, B, C);
 		}
 	}
 
@@ -167,24 +209,21 @@ namespace GPBoost {
 		MatmulDense(A_transposed.nestedExpression(), true, B, C, GPU_use);
 	}
 
-	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
+	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use, int64_t A_version) {
 		if (GPU_use) {
-			MatmulDense(A, true, den_mat_t(d.asDiagonal() * B), C, GPU_use);
+			MatmulAtDB(A, A_version, &d, &B, C);
 		}
 		else {
 			CalcAtDB(A, &d, B, C);
 		}
 	}
 
-	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use) {
-		if (!GPU_use) {
-			CalcAtDA(A, d, C);
-		}
-		else if (d == nullptr) {
-			MatmulDense(A, true, A, C, GPU_use);
+	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use, int64_t A_version) {
+		if (GPU_use) {
+			MatmulAtDB(A, A_version, d, nullptr, C);
 		}
 		else {
-			MatmulDense(A, true, den_mat_t(d->asDiagonal() * A), C, GPU_use);
+			CalcAtDA(A, d, C);
 		}
 	}
 

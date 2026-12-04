@@ -2827,7 +2827,8 @@ namespace GPBoost {
 									// Cmn * diag(Cs)^-1 * diag(Cs)_grad * diag(Cs)^-1 * Cnm
 									const vec_t diag_inv_grad_diag_inv = diagonal_approx_inv_preconditioner_[cluster_i].cwiseProduct(diagonal_approx_grad_preconditioner).cwiseProduct(diagonal_approx_inv_preconditioner_[cluster_i]);
 									den_mat_t cross_cov_d_inv_grad_cross_cov;
-									GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diag_inv_grad_diag_inv, cross_cov_d_inv_grad_cross_cov, GPU_use_);
+									GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diag_inv_grad_diag_inv, cross_cov_d_inv_grad_cross_cov, GPU_use_,
+										GetForCluster(re_comps_cross_cov_preconditioner_, cluster_i, 0)[j]->SigmaVersion());
 									sigma_woodbury_preconditioner_grad = sigma_ip_stable_grad_preconditioner + cross_cov_grad_d_inv_cross_cov + cross_cov_grad_d_inv_cross_cov.transpose() - cross_cov_d_inv_grad_cross_cov;
 								}
 								den_mat_t sigma_ip_inv_sigma_ip_stable_grad;
@@ -2899,12 +2900,14 @@ namespace GPBoost {
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] += 0.5 * FITC_Diag_grad.dot(fitc_resid_diag_[cluster_i].cwiseInverse());
 							// Derivative of Woodbury Matrix
 							vec_t fitc_resid_diag_I = fitc_resid_diag_[cluster_i].cwiseInverse();
-							GPBoost::matmul_AtDB(*cross_cov, fitc_resid_diag_I, *cross_cov_grad, cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_);
+							GPBoost::matmul_AtDB(*cross_cov, fitc_resid_diag_I, *cross_cov_grad, cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_,
+								GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->SigmaVersion());
 							sigma_woodbury_grad = cross_cov_grad_sigma_resid_inv_cross_cov_T + cross_cov_grad_sigma_resid_inv_cross_cov_T.transpose();
 							fitc_resid_diag_I.array() *= fitc_resid_diag_I.array();
 							fitc_resid_diag_I.array() *= FITC_Diag_grad.array();
 							den_mat_t cross_cov_D_cross_cov;
-							GPBoost::matmul_AtDA(*cross_cov, &fitc_resid_diag_I, cross_cov_D_cross_cov, GPU_use_);
+							GPBoost::matmul_AtDA(*cross_cov, &fitc_resid_diag_I, cross_cov_D_cross_cov, GPU_use_,
+								GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->SigmaVersion());
 							sigma_woodbury_grad -= cross_cov_D_cross_cov;
 						}
 						// sigma_woodbury^-1 * sigma_woodbury_grad
@@ -11792,7 +11795,8 @@ namespace GPBoost {
 							diagonal_approx_preconditioner_[cluster_i] = (*sigma_resid).diagonal();
 							sigma_ip_stable_preconditioner.diagonal().array() *= JitterMultInducingPoints(sigma_ip_stable_preconditioner, gauss_likelihood_);
 							diagonal_approx_inv_preconditioner_[cluster_i] = diagonal_approx_preconditioner_[cluster_i].cwiseInverse();
-							GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diagonal_approx_inv_preconditioner_[cluster_i], sigma_woodbury_preconditioner, GPU_use_);
+							GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diagonal_approx_inv_preconditioner_[cluster_i], sigma_woodbury_preconditioner, GPU_use_,
+								GetForCluster(re_comps_cross_cov_preconditioner_, cluster_i, 0)[0]->SigmaVersion());
 							sigma_woodbury_preconditioner += sigma_ip_stable_preconditioner;
 							chol_fact_woodbury_preconditioner_[cluster_i].compute(sigma_woodbury_preconditioner);
 						}
@@ -11810,7 +11814,8 @@ namespace GPBoost {
 					den_mat_t sigma_woodbury;// sigma_woodbury = sigma_ip + cross_cov^T * sigma_resid^-1 * cross_cov or for Preconditioner sigma_ip + cross_cov^T * D^-1 * cross_cov
 					if (gp_approx_ == "fitc") {
 						const vec_t fitc_resid_diag_inv = fitc_resid_diag_[cluster_i].cwiseInverse();
-						GPBoost::matmul_AtDA(*cross_cov, &fitc_resid_diag_inv, sigma_woodbury, GPU_use_);
+						GPBoost::matmul_AtDA(*cross_cov, &fitc_resid_diag_inv, sigma_woodbury, GPU_use_,
+							GetForCluster(re_comps_cross_cov_, cluster_i, 0)[0]->SigmaVersion());
 					}
 					else if (gp_approx_ == "full_scale_tapering") {
 						// factorize residual covariance matrix

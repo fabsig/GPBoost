@@ -857,6 +857,7 @@ namespace GPBoost {
 			cov_function_(other.cov_function_ ? std::make_shared<CovFunction<T_mat>>(*other.cov_function_) : nullptr),
 			sigma_(other.sigma_),
 			sigma_defined_(other.sigma_defined_),
+			sigma_version_(other.sigma_version_),
 			is_cross_covariance_IP_(other.is_cross_covariance_IP_),
 			num_random_effects_(other.num_random_effects_),
 			apply_tapering_(other.apply_tapering_),
@@ -1169,6 +1170,7 @@ namespace GPBoost {
 
 		/*! \brief Destructor */
 		~RECompGP() {
+			ReleaseMatrixOnGPU(sigma_version_);
 		}
 
 		string_t CovFunctionName() const {
@@ -1361,6 +1363,7 @@ namespace GPBoost {
 				(*cov_function_).template CalculateCovMat<T_mat>(dist_ref, coords_, coords_, this->cov_pars_, sigma_, true);
 			}
 			sigma_defined_ = true;
+			NewSigmaVersion();
 			if (apply_tapering_) {
 				tapering_has_been_applied_ = false;
 				if (!apply_tapering_manually_) {
@@ -1377,6 +1380,7 @@ namespace GPBoost {
 			const bool only_triangular) {
 			CHECK(sigma_defined_);
 			SubtractInnerProdFromMat<T_mat>(sigma_, sigma_ip_Ihalf_sigma_cross_cov, only_triangular);
+			NewSigmaVersion();
 		}
 
 		/*!
@@ -1386,6 +1390,7 @@ namespace GPBoost {
 		void SubtractMatFromSigmaForResidInFullScale(const den_mat_t& M) {
 			CHECK(sigma_defined_);
 			SubtractMatFromMat<T_mat>(sigma_, M);
+			NewSigmaVersion();
 		}
 
 		/*!
@@ -1396,6 +1401,7 @@ namespace GPBoost {
 			CHECK(sigma_defined_);
 			CHECK(c >= 0.);
 			sigma_.diagonal().array() += c;
+			NewSigmaVersion();
 		}
 
 		/*!
@@ -1409,6 +1415,7 @@ namespace GPBoost {
 			for (int i = 0; i < diag.size(); ++i) {
 				sigma_.coeffRef(i, i) += diag[i];
 			}
+			NewSigmaVersion();
 		}
 
 		/*!
@@ -1421,6 +1428,7 @@ namespace GPBoost {
 			CHECK(dist_saved_);
 			(*cov_function_).template MultiplyWendlandCorrelationTaper<T_mat>(*dist_, sigma_, !is_cross_covariance_IP_);
 			tapering_has_been_applied_ = true;
+			NewSigmaVersion();
 		}
 
 		/*!
@@ -1436,6 +1444,11 @@ namespace GPBoost {
 
 		const T_mat* GetSigmaPtr() const {
 			return(&sigma_);
+		}
+
+		/*! \brief Version of the covariance matrix from NewMatrixVersion(), with which its copy on the GPU is kept for several products */
+		int64_t SigmaVersion() const {
+			return sigma_version_;
 		}
 
 		/*!
@@ -1912,6 +1925,12 @@ namespace GPBoost {
 		}
 
 	private:
+		/*! \brief A new version of sigma_ after it has changed; the copy of the old one on the GPU is released */
+		void NewSigmaVersion() {
+			ReleaseMatrixOnGPU(sigma_version_);
+			sigma_version_ = NewMatrixVersion();
+		}
+
 		/*! \brief Coordinates (=features) */
 		den_mat_t coords_;
 		/*! \brief Coordinates of inducing points */
@@ -1928,6 +1947,8 @@ namespace GPBoost {
 		T_mat sigma_;
 		/*! \brief Indicates whether sigma_ has been defined or not */
 		bool sigma_defined_ = false;
+		/*! \brief Version of sigma_ from NewMatrixVersion(), a new one whenever sigma_ changes */
+		int64_t sigma_version_ = -1;
 		/*! \brief If true, this is a cross-covariance component for inducint points and sigma_ is not symmetric, otherwise sigma_ is symmetric */
 		bool is_cross_covariance_IP_ = false;
 		/*! \brief Number of random effects (usually, number of unique random effects except for the Vecchia approximation where unique locations are not separately modelled) */

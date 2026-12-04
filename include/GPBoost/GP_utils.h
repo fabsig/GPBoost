@@ -603,14 +603,25 @@ namespace GPBoost {
 	void matmul(const Eigen::Transpose<const den_mat_t>& A_transposed, const den_mat_t& B, den_mat_t& C, bool GPU_use);
 
 	/*!
+	* \brief A version number that is unique in the process. A matrix that is used in several products on the GPU gets a new one
+	*		whenever it changes, so that a product reuses the copy on the GPU of the matrix with the same version
+	*/
+	int64_t NewMatrixVersion();
+
+	/*! \brief Releases the copy on the GPU of the matrix with version 'version', if there is one */
+	void ReleaseMatrixOnGPU(int64_t version);
+
+	/*!
 	* \brief Matrix-multiplication A^T * diag(d) * B = C (dense) for matrices with many more rows than columns, see 'CalcAtDB()'
 	* \param A First Matrix
 	* \param d Diagonal of the weight matrix
 	* \param B Second Matrix
 	* \param[out] C = A^T * diag(d) * B
 	* \param GPU_use if false Use CPU
+	* \param A_version Version of A from NewMatrixVersion(), with which its copy on the GPU is kept for later products, or -1 if
+	*		the copy is not kept
 	*/
-	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use);
+	void matmul_AtDB(const den_mat_t& A, const vec_t& d, const den_mat_t& B, den_mat_t& C, bool GPU_use, int64_t A_version = -1);
 
 	/*!
 	* \brief Symmetric matrix-multiplication A^T * diag(d) * A = C (dense) for a matrix with many more rows than columns, see 'CalcAtDA()'
@@ -618,8 +629,9 @@ namespace GPBoost {
 	* \param d Diagonal of the weight matrix, nullptr for the identity
 	* \param[out] C = A^T * diag(d) * A
 	* \param GPU_use if false Use CPU
+	* \param A_version Version of A, see matmul_AtDB()
 	*/
-	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use);
+	void matmul_AtDA(const den_mat_t& A, const vec_t* d, den_mat_t& C, bool GPU_use, int64_t A_version = -1);
 
 	/*!
 	* \brief Matrix-multiplication A * B = C (sparse)
