@@ -1388,6 +1388,37 @@ SEXP GPB_PredictREModelTrainingDataRandomEffects_R(SEXP handle,
 	return R_NilValue;
 }
 
+SEXP GPB_SetConditioningData_R(SEXP handle,
+	SEXP num_data,
+	SEXP cluster_ids_data,
+	SEXP re_group_data,
+	SEXP re_group_rand_coef_data,
+	SEXP gp_coords_data,
+	SEXP gp_rand_coef_data,
+	SEXP weights,
+	SEXP num_additional_likelihood_data,
+	SEXP additional_likelihood_data,
+	SEXP y_data,
+	SEXP covariate_data,
+	SEXP fixed_effects) {
+	R_API_BEGIN();
+	CHECK_CALL(GPB_SetConditioningData(R_ExternalPtrAddr(handle),
+		static_cast<int32_t>(Rf_asInteger(num_data)),
+		R_INT_PTR(cluster_ids_data),
+		R_CHAR_PTR_FROM_RAW(re_group_data),
+		R_REAL_PTR(re_group_rand_coef_data),
+		R_REAL_PTR(gp_coords_data),
+		R_REAL_PTR(gp_rand_coef_data),
+		R_REAL_PTR(weights),
+		Rf_asInteger(num_additional_likelihood_data),
+		R_REAL_PTR(additional_likelihood_data),
+		R_REAL_PTR(y_data),
+		R_REAL_PTR(covariate_data),
+		R_REAL_PTR(fixed_effects)));
+	R_API_END();
+	return R_NilValue;
+}
+
 SEXP GPB_GetLikelihoodName_R(SEXP handle) {
 	SEXP ret;
 	std::vector<char> inner_char_buf(128);
@@ -1633,6 +1664,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"GPB_PredictREModel_R"             , (DL_FUNC)&GPB_PredictREModel_R             , 21},
   {"GPB_CheckNumSimulatedVectorsPred_R", (DL_FUNC)&GPB_CheckNumSimulatedVectorsPred_R, 9},
   {"GPB_PredictREModelTrainingDataRandomEffects_R", (DL_FUNC)&GPB_PredictREModelTrainingDataRandomEffects_R, 6},
+  {"GPB_SetConditioningData_R"        , (DL_FUNC)&GPB_SetConditioningData_R        , 13},
   {"GPB_GetLikelihoodName_R"          , (DL_FUNC)&GPB_GetLikelihoodName_R          , 1},
   {"GPB_GetOptimizerCovPars_R"        , (DL_FUNC)&GPB_GetOptimizerCovPars_R        , 1},
   {"GPB_GetOptimizerCoef_R"           , (DL_FUNC)&GPB_GetOptimizerCoef_R           , 1},

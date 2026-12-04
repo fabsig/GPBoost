@@ -667,7 +667,9 @@ Booster <- R6::R6Class(
       
       if (private$has_gp_model) {
         
-        if (is.null(private$train_set$.__enclos_env__$private$raw_data)) {
+        # The data on which the predictions of the gp_model are conditioned is saved as training data
+        cond_data <- private$gp_model_conditioning_data()
+        if (is.null(cond_data$data)) {
           stop("Cannot save to file or string when " , sQuote("free_raw_data = TRUE"), ".",
                " Set ", sQuote("free_raw_data = FALSE"), " when you construct the gpb.Dataset")
         }
@@ -681,16 +683,16 @@ Booster <- R6::R6Class(
         save_data[["booster_str"]] <- bst_model_str
         save_data[["gp_model_str"]] <- private$gp_model$model_to_list(include_response_data = FALSE)
         # The number of training features is needed for fidelity-specific means, also when the raw data is not saved
-        save_data[["num_features_train"]] <- as.integer(private$train_set$dim()[2])
+        save_data[["num_features_train"]] <- private$num_features_train()
 
         if (save_raw_data) {
           
           save_data[["raw_data"]] <- list()
-          save_data[["raw_data"]][["label"]] <- as.vector(private$train_set$.__enclos_env__$private$info$label)
+          save_data[["raw_data"]][["label"]] <- as.vector(cond_data$label)
           # The offset supplied as 'init_score' to gpb.Dataset() for the training data is not part of the
           #   tree ensemble and thus has to be saved separately
-          save_data[["raw_data"]][["init_score"]] <- private$train_set$.__enclos_env__$private$info$init_score
-          save_data[["raw_data"]][["data"]] <- private$train_set$.__enclos_env__$private$raw_data
+          save_data[["raw_data"]][["init_score"]] <- cond_data$init_score
+          save_data[["raw_data"]][["data"]] <- cond_data$data
           if (is.matrix(save_data[["raw_data"]][["data"]])) {
             if (dim(save_data[["raw_data"]][["data"]])[2] == 1) {
               save_data[["raw_data"]][["data"]] <- as.vector(save_data[["raw_data"]][["data"]])
@@ -702,32 +704,15 @@ Booster <- R6::R6Class(
         } else {# do not save raw_data
           
           predictor <- Predictor$new(private$handle, ...)
-          fixed_effect_train = predictor$predict( data = private$train_set$.__enclos_env__$private$raw_data
-                                                  , start_iteration = start_iteration
-                                                  , num_iteration = num_iteration
-                                                  , rawscore = TRUE
-                                                  , predleaf = FALSE
-                                                  , predcontrib = FALSE
-                                                  , header = FALSE
-                                                  , reshape = FALSE )
-          # Note: 'predictor$predict()' only returns the sum of the trees. The offset supplied as
-          #   'init_score' to gpb.Dataset() for the training data is not part of the tree ensemble and needs to be added back here
-          init_score_train <- private$train_set$.__enclos_env__$private$info$init_score
-          nsf <- private$gp_model$.__enclos_env__$private$num_sets_fe
-          if (nsf > 1) {
-            nt <- length(fixed_effect_train) / nsf
-            fixed_effect_train <- fixed_effect_train[as.vector(sapply(1:nsf, function(k) (1:nt) * nsf - nsf + k))]
-          }
-          if (!is.null(init_score_train)) {
-            fixed_effect_train <- fixed_effect_train + init_score_train
-          }
+          fixed_effect_train <- private$fixed_effect_conditioning_data(predictor, start_iteration, num_iteration,
+                                                                       header = FALSE)
           if (private$gp_model$get_likelihood_name() == "gaussian" &
               private$gp_model$.__enclos_env__$private$gp_approx != "vecchia_latent") {
-            residual = private$train_set$.__enclos_env__$private$info$label - fixed_effect_train
+            residual = cond_data$label - fixed_effect_train
             save_data[["residual"]] <- as.vector(residual)
           } else {
             save_data[["fixed_effect_train"]] <- as.vector(fixed_effect_train)
-            save_data[["label"]] <- as.vector(private$train_set$.__enclos_env__$private$info$label)
+            save_data[["label"]] <- as.vector(cond_data$label)
           }
           
         }# end !save_raw_data
@@ -777,7 +762,7 @@ Booster <- R6::R6Class(
           private$gp_model$.__enclos_env__$private$gp_approx != "vecchia_latent") {
         stop("predict_training_data_random_effects.gpb.Booster is currently only implemented for non-Gaussian likelihoods")
       }
-      if (is.null(private$train_set$.__enclos_env__$private$raw_data)) {
+      if (is.null(private$gp_model_conditioning_data()$data)) {
         stop("predict_training_data_random_effects.gpb.Booster: cannot calculate training fixed effects. Set ",
              sQuote("free_raw_data = FALSE"), " when you construct the gpb.Dataset")
       }
@@ -794,26 +779,61 @@ Booster <- R6::R6Class(
         modelfile = private$handle
         , params = list(...)
       )
-      fixed_effect_train <- predictor$predict( data = private$train_set$.__enclos_env__$private$raw_data
-                                               , start_iteration = start_iteration
-                                               , num_iteration = num_iteration
-                                               , rawscore = TRUE
-                                               , predleaf = FALSE
-                                               , predcontrib = FALSE
-                                               , header = header
-                                               , reshape = FALSE )
-      nsf <- private$gp_model$.__enclos_env__$private$num_sets_fe
-      if (nsf > 1) {
-        nt <- length(fixed_effect_train) / nsf
-        fixed_effect_train <- fixed_effect_train[as.vector(sapply(1:nsf, function(k) (1:nt) * nsf - nsf + k))]
-      }
-      init_score_train <- private$train_set$.__enclos_env__$private$info$init_score
-      if (!is.null(init_score_train)) {
-        fixed_effect_train <- fixed_effect_train + init_score_train
-      }
+      fixed_effect_train <- private$fixed_effect_conditioning_data(predictor, start_iteration, num_iteration, header)
 
       return(private$gp_model$predict_training_data_random_effects(predict_var = predict_var,
                                                                    offset = fixed_effect_train))
+    },
+
+    # Replace the data on which the predictions of the gp_model are conditioned without changing the tree ensemble
+    #   and the parameters of the gp_model
+    set_conditioning_data = function(data,
+                                     label,
+                                     group_data = NULL,
+                                     group_rand_coef_data = NULL,
+                                     gp_coords = NULL,
+                                     gp_rand_coef_data = NULL,
+                                     cluster_ids = NULL,
+                                     offset = NULL,
+                                     weights = NULL,
+                                     additional_likelihood_data = NULL) {
+
+      if (!private$has_gp_model) {
+        stop("set_conditioning_data.gpb.Booster: Booster has no gp_model")
+      }
+      if (!(is.matrix(data) || methods::is(data, "dgCMatrix"))) {
+        stop("set_conditioning_data.gpb.Booster: Can only use a ", sQuote("matrix"), " or a ",
+             sQuote("dgCMatrix"), " as ", sQuote("data"))
+      }
+      if (!(is.vector(label) || (is.matrix(label) && dim(label)[2] == 1))) {
+        stop("set_conditioning_data.gpb.Booster: Can only use ", sQuote("vector"), " as ", sQuote("label"))
+      }
+      label <- as.vector(label)
+      if (nrow(data) != length(label)) {
+        stop("set_conditioning_data.gpb.Booster: Number of rows of ", sQuote("data"), " does not match the length of ",
+             sQuote("label"))
+      }
+      num_sets_fe <- private$gp_model$.__enclos_env__$private$num_sets_fe
+      if (!is.null(offset)) {
+        offset <- as.vector(offset)
+        if (length(offset) != length(label) * num_sets_fe) {
+          stop("set_conditioning_data.gpb.Booster: Length of ", sQuote("offset"), " is incorrect. Expected ",
+               length(label) * num_sets_fe, " (= number of data points * number of fixed-effect sets)")
+        }
+      }
+      if (private$gp_model$has_fidelity_specific_mean()) {
+        if (is.null(gp_coords)) {
+          stop("set_conditioning_data.gpb.Booster: ", sQuote("gp_coords"), " is missing")
+        }
+        data <- private$add_fidelity_feature(data, gp_coords)
+      }
+      # The fixed effects of the tree ensemble at the new data are passed to the gp_model when making predictions
+      private$gp_model$.__enclos_env__$private$replace_conditioning_data(
+        y = label, group_data = group_data, group_rand_coef_data = group_rand_coef_data, gp_coords = gp_coords,
+        gp_rand_coef_data = gp_rand_coef_data, cluster_ids = cluster_ids, X = NULL, offset = NULL,
+        weights = weights, additional_likelihood_data = additional_likelihood_data)
+      private$conditioning_data <- list(data = data, label = label, init_score = offset)
+      return(invisible(self))
     },
 
     # Predict on new data
@@ -868,35 +888,7 @@ Booster <- R6::R6Class(
       # Predict on new data
       params <- list(...)
       if (private$has_gp_model && private$gp_model$has_fidelity_specific_mean()) {
-        if (!(is.matrix(data) || methods::is(data, "dgCMatrix"))) {
-          stop("Independent fidelity-specific GPBoost means require prediction data to be a numeric matrix")
-        }
-        if (!is.null(private$train_set)) {
-          num_features_train <- private$train_set$dim()[2]
-        } else {
-          num_features_train <- private$num_features_train_loaded_from_file
-        }
-        if (is.null(num_features_train)) {
-          stop("predict: the number of training features of the fidelity-specific GPBoost mean is not available. ",
-               "Set ", sQuote("save_raw_data = TRUE"), " when you save the model")
-        }
-        num_features_train <- as.integer(num_features_train)
-        if (ncol(data) == num_features_train - 1L) {
-          fidelity_pred <- if (!is.null(gp_coords_pred)) {
-            as.matrix(gp_coords_pred)[, ncol(as.matrix(gp_coords_pred))]
-          } else {
-            private$gp_model$get_fidelity_indicator(prediction = TRUE)
-          }
-          if (is.null(fidelity_pred)) {
-            stop("Independent fidelity-specific GPBoost means require 'gp_coords_pred', including the fidelity indicator")
-          }
-          if (length(fidelity_pred) != nrow(data) || any(!(fidelity_pred %in% c(0, 1)))) {
-            stop("The prediction fidelity indicator must contain one value (0 or 1) for every prediction row")
-          }
-          data <- cbind(data, AR1_MF_fidelity = fidelity_pred)
-        } else if (ncol(data) != num_features_train) {
-          stop("The number of prediction features is incompatible with the fitted fidelity-specific GPBoost mean")
-        }
+        data <- private$add_fidelity_feature(data, gp_coords_pred)
       }
       predictor <- Predictor$new(
         modelfile = private$handle
@@ -911,12 +903,11 @@ Booster <- R6::R6Class(
           on.exit(restore_gp_model_pars(), add = TRUE)
         }
 
-        if (is.null(private$train_set$.__enclos_env__$private$raw_data) & 
-            !private$gp_model_prediction_data_loaded_from_file) {
+        cond_data <- private$gp_model_conditioning_data()
+        if (is.null(cond_data$data) & !private$gp_model_prediction_data_loaded_from_file) {
           stop("predict: cannot make predictions for random effects.
                 Set ", sQuote("free_raw_data = FALSE"), " when you construct the gpb.Dataset")
-        } else if (is.null(private$train_set$.__enclos_env__$private$raw_data) & 
-                   private$gp_model_prediction_data_loaded_from_file) {
+        } else if (is.null(cond_data$data) & private$gp_model_prediction_data_loaded_from_file) {
           if (start_iteration != 0L) {
             stop("predict: cannot use the option ", sQuote("start_iteration")," after loading 
                  from file without raw data. Set ", sQuote("save_raw_data = TRUE"), " when you save the model")
@@ -937,28 +928,13 @@ Booster <- R6::R6Class(
         if(private$gp_model$get_likelihood_name() == "gaussian" & 
            private$gp_model$.__enclos_env__$private$gp_approx != "vecchia_latent"){
           
-          # Either use raw_data or data loaded from file for determining residual
-          if (private$gp_model_prediction_data_loaded_from_file & 
-              is.null(private$train_set$.__enclos_env__$private$raw_data)) {
+          # Either use the conditioning data or the residual loaded from file
+          if (private$gp_model_prediction_data_loaded_from_file & is.null(cond_data$data)) {
             # Do not use raw_data but saved residual
             residual = private$residual_loaded_from_file
           } else {
-            # Use raw_data
-            fixed_effect_train = predictor$predict( data = private$train_set$.__enclos_env__$private$raw_data
-                                                    , start_iteration = start_iteration
-                                                    , num_iteration = num_iteration
-                                                    , rawscore = TRUE
-                                                    , predleaf = FALSE
-                                                    , predcontrib = FALSE
-                                                    , header = header
-                                                    , reshape = FALSE )
-            # Note: 'predictor$predict()' only returns the sum of the trees. The offset supplied as
-            #   'init_score' to gpb.Dataset() for the training data is not part of the tree ensemble and needs to be added back here
-            init_score_train <- private$train_set$.__enclos_env__$private$info$init_score
-            if (!is.null(init_score_train)) {
-              fixed_effect_train <- fixed_effect_train + init_score_train
-            }
-            residual = private$train_set$.__enclos_env__$private$info$label - fixed_effect_train
+            fixed_effect_train <- private$fixed_effect_conditioning_data(predictor, start_iteration, num_iteration, header)
+            residual = cond_data$label - fixed_effect_train
           }
           
           # Note: we need to provide the response variable y as this was not saved
@@ -1024,36 +1000,16 @@ Booster <- R6::R6Class(
         else{# non-Gaussian likelihood
           
           y <- NULL
-          # Either use raw_data or data loaded from file for determining fixed_effect_train
-          if (private$gp_model_prediction_data_loaded_from_file & 
-              is.null(private$train_set$.__enclos_env__$private$raw_data)) {
+          # Either use the conditioning data or the fixed effects and the label loaded from file
+          if (private$gp_model_prediction_data_loaded_from_file & is.null(cond_data$data)) {
             # Do not use raw_data but used saved fixed_effect_train and label
             fixed_effect_train = private$fixed_effect_train_loaded_from_file
             y <- private$label_loaded_from_file
           } else {
-            # Use raw_data
-            fixed_effect_train = predictor$predict( data = private$train_set$.__enclos_env__$private$raw_data
-                                                    , start_iteration = start_iteration
-                                                    , num_iteration = num_iteration
-                                                    , rawscore = TRUE
-                                                    , predleaf = FALSE
-                                                    , predcontrib = FALSE
-                                                    , header = header
-                                                    , reshape = FALSE )
-            # Note: 'predictor$predict()' only returns the sum of the trees. The offset supplied as
-            #   'init_score' to gpb.Dataset() for the training data is not part of the tree ensemble and needs to be added back here
-            init_score_train <- private$train_set$.__enclos_env__$private$info$init_score
-            nsf <- private$gp_model$.__enclos_env__$private$num_sets_fe
-            if (nsf > 1) {
-              nt <- length(fixed_effect_train) / nsf
-              fixed_effect_train <- fixed_effect_train[as.vector(sapply(1:nsf, function(k) (1:nt) * nsf - nsf + k))]
-            }
-            if (!is.null(init_score_train)) {
-              fixed_effect_train <- fixed_effect_train + init_score_train
-            }
+            fixed_effect_train <- private$fixed_effect_conditioning_data(predictor, start_iteration, num_iteration, header)
             if (private$gp_model$.__enclos_env__$private$model_has_been_loaded_from_saved_file){
               # The label is never saved in the gp_model, so we need to provide it to the predict function when the model as loaded from file
-              y <- private$train_set$.__enclos_env__$private$info$label
+              y <- cond_data$label
             }
           }
           
@@ -1242,6 +1198,8 @@ Booster <- R6::R6Class(
     fixed_effect_train_loaded_from_file = NULL,
     gp_model_pars_of_iteration_loaded_from_file = NULL,
     gp_model_prediction_data_loaded_from_file = FALSE,
+    # Features, response variable, and offset given to 'set_conditioning_data' (NULL if it has not been called)
+    conditioning_data = NULL,
     valid_sets = list(),
     name_valid_sets = list(),
     predict_buffer = list(),
@@ -1255,6 +1213,80 @@ Booster <- R6::R6Class(
     train_set_version = 0L,
     is_mean_scale_regression = FALSE,
     
+    # Features ('data'), response variable ('label'), and offset ('init_score') of the data on which the predictions
+    #   of the gp_model are conditioned: the data given to 'set_conditioning_data', otherwise the training data
+    gp_model_conditioning_data = function() {
+      if (!is.null(private$conditioning_data)) {
+        return(private$conditioning_data)
+      }
+      return(list(data = private$train_set$.__enclos_env__$private$raw_data,
+                  label = private$train_set$.__enclos_env__$private$info$label,
+                  init_score = private$train_set$.__enclos_env__$private$info$init_score))
+    },
+
+    # Fixed effects at the data on which the predictions of the gp_model are conditioned: the tree ensemble plus the
+    #   offset, one location parameter after the other
+    fixed_effect_conditioning_data = function(predictor, start_iteration, num_iteration, header) {
+      cond_data <- private$gp_model_conditioning_data()
+      fixed_effect <- predictor$predict( data = cond_data$data
+                                         , start_iteration = start_iteration
+                                         , num_iteration = num_iteration
+                                         , rawscore = TRUE
+                                         , predleaf = FALSE
+                                         , predcontrib = FALSE
+                                         , header = header
+                                         , reshape = FALSE )
+      nsf <- private$gp_model$.__enclos_env__$private$num_sets_fe
+      if (nsf > 1) {
+        nt <- length(fixed_effect) / nsf
+        fixed_effect <- fixed_effect[as.vector(sapply(1:nsf, function(k) (1:nt) * nsf - nsf + k))]
+      }
+      # Note: 'predictor$predict()' only returns the sum of the trees. The offset supplied as 'init_score' to
+      #   gpb.Dataset() for the training data is not part of the tree ensemble and needs to be added back here
+      if (!is.null(cond_data$init_score)) {
+        fixed_effect <- fixed_effect + cond_data$init_score
+      }
+      return(fixed_effect)
+    },
+
+    num_features_train = function() {
+      if (!is.null(private$train_set)) {
+        return(as.integer(private$train_set$dim()[2]))
+      }
+      return(private$num_features_train_loaded_from_file)
+    },
+
+    # The trees of independent fidelity-specific GPBoost means use the fidelity indicator, the last column of the
+    #   coordinates of a two-level autoregressive multifidelity GP, as their last feature. It is appended to 'data'
+    #   if 'data' does not contain it
+    add_fidelity_feature = function(data, gp_coords) {
+      if (!(is.matrix(data) || methods::is(data, "dgCMatrix"))) {
+        stop("Independent fidelity-specific GPBoost means require prediction data to be a numeric matrix")
+      }
+      num_features_train <- private$num_features_train()
+      if (is.null(num_features_train)) {
+        stop("predict: the number of training features of the fidelity-specific GPBoost mean is not available. ",
+             "Set ", sQuote("save_raw_data = TRUE"), " when you save the model")
+      }
+      if (ncol(data) == num_features_train - 1L) {
+        fidelity <- if (!is.null(gp_coords)) {
+          as.matrix(gp_coords)[, ncol(as.matrix(gp_coords))]
+        } else {
+          private$gp_model$get_fidelity_indicator(prediction = TRUE)
+        }
+        if (is.null(fidelity)) {
+          stop("Independent fidelity-specific GPBoost means require 'gp_coords_pred', including the fidelity indicator")
+        }
+        if (length(fidelity) != nrow(data) || any(!(fidelity %in% c(0, 1)))) {
+          stop("The prediction fidelity indicator must contain one value (0 or 1) for every prediction row")
+        }
+        data <- cbind(data, AR1_MF_fidelity = fidelity)
+      } else if (ncol(data) != num_features_train) {
+        stop("The number of prediction features is incompatible with the fitted fidelity-specific GPBoost mean")
+      }
+      return(data)
+    },
+
     # Finalize will free up the handles
     finalize = function() {
       .Call(

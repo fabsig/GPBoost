@@ -495,6 +495,13 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 				boosting_->SetGPModelParsOfIteration(num_iteration);
 		}
 
+		/*! \brief Fatal error if the data of the GPModel is not the training data anymore, see 'REModel::CheckConditioningDataHasNotBeenSet()' */
+		void CheckGPModelHasTrainingData() const {
+			if (re_model_ != nullptr) {
+				re_model_->CheckConditioningDataHasNotBeenSet();
+			}
+		}
+
 		void SetSingleRowPredictor(int start_iteration, int num_iteration, int predict_type, const Config& config) {
 			UNIQUE_LOCK(mutex_)
 				if (single_row_predictor_[predict_type].get() == nullptr ||
@@ -1912,6 +1919,7 @@ int LGBM_BoosterGetEval(BoosterHandle handle,
 	double* out_results) {
 	API_BEGIN();
 	Booster* ref_booster = reinterpret_cast<Booster*>(handle);
+	ref_booster->CheckGPModelHasTrainingData();
 	auto boosting = ref_booster->GetBoosting();
 	auto result_buf = boosting->GetEvalAt(data_idx);
 	*out_len = static_cast<int>(result_buf.size());
@@ -3146,6 +3154,26 @@ int GPB_PredictREModelTrainingDataRandomEffects(REModelHandle handle,
 	REModel* ref_remodel = reinterpret_cast<REModel*>(handle);
 	ref_remodel->PredictTrainingDataRandomEffects(cov_pars_pred,
 		y_obs, out_predict, fixed_effects, calc_var);
+	API_END();
+}
+
+int GPB_SetConditioningData(REModelHandle handle,
+	int32_t num_data,
+	const int32_t* cluster_ids_data,
+	const char* re_group_data,
+	const double* re_group_rand_coef_data,
+	const double* gp_coords_data,
+	const double* gp_rand_coef_data,
+	const double* weights,
+	int num_additional_likelihood_data,
+	const double* additional_likelihood_data,
+	const double* y_data,
+	const double* covariate_data,
+	const double* fixed_effects) {
+	API_BEGIN();
+	REModel* ref_remodel = reinterpret_cast<REModel*>(handle);
+	ref_remodel->SetConditioningData(num_data, cluster_ids_data, re_group_data, re_group_rand_coef_data, gp_coords_data,
+		gp_rand_coef_data, weights, num_additional_likelihood_data, additional_likelihood_data, y_data, covariate_data, fixed_effects);
 	API_END();
 }
 

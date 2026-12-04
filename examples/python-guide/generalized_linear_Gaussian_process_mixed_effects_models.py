@@ -385,6 +385,52 @@ gp_model = gpb.GPModel(gp_coords=coords_time_space, cov_function="matern_space_t
 gp_model.fit(y=y_train)
 gp_model.summary()
 
+#--------------------Conditioning on new data without re-estimating parameters----------------
+# One-day-ahead predictions with a spatio-temporal model with linear fixed effects whose parameters
+#   (covariance parameters and regression coefficients) are estimated only once
+# Simulate a spatio-temporal Gaussian process at 50 locations on 30 days
+num_locations = 50
+num_days = 30
+coords_space = np.random.uniform(size=(num_locations, 2))
+time = np.repeat(np.arange(1, num_days + 1), num_locations)
+coords_time_space = np.column_stack((time, np.tile(coords_space, (num_days, 1))))
+n_st = len(time)
+# Exponential space-time covariance function with temporal range 5 and spatial range 0.2
+coords_scaled = coords_time_space / np.array([5., 0.2, 0.2])
+D_st = np.sqrt(((coords_scaled[:, np.newaxis, :] - coords_scaled[np.newaxis, :, :]) ** 2).sum(axis=2))
+Sigma_st = np.exp(-D_st) + np.diag(np.zeros(n_st) + 1e-10)
+b_st = np.linalg.cholesky(Sigma_st).dot(np.random.normal(size=n_st))
+# Linear fixed effects with an intercept and one covariate
+X_st = np.column_stack((np.ones(n_st), np.random.uniform(size=n_st) - 0.5))
+y_st = simulate_response_variable(lp=X_st.dot(np.array([0, 2])), rand_eff=b_st, likelihood=likelihood)
+# Estimate the parameters with the data of the first 20 days
+gp_model = gpb.GPModel(gp_coords=coords_time_space[time <= 20], cov_function="matern_space_time",
+                       cov_fct_shape=0.5, gp_approx="vecchia", likelihood=likelihood)
+gp_model.fit(y=y_st[time <= 20], X=X_st[time <= 20])
+gp_model.summary()
+pred_cond_first_20_days = gp_model.predict(gp_coords_pred=coords_time_space[time > 20], X_pred=X_st[time > 20],
+                                           predict_response=True)
+# Predictions for every day 'd' after day 20 are conditioned on all observations up to day 'd - 1'
+#   without re-estimating the parameters (expanding window). The covariates of the new conditioning
+#   data are given in 'X'
+pred_one_day_ahead = np.zeros(np.sum(time > 20))
+for d in range(21, num_days + 1):
+    gp_model.set_conditioning_data(y=y_st[time < d], gp_coords=coords_time_space[time < d], X=X_st[time < d])
+    pred = gp_model.predict(gp_coords_pred=coords_time_space[time == d], X_pred=X_st[time == d],
+                            predict_response=True)
+    pred_one_day_ahead[time[time > 20] == d] = pred['mu']
+# For a rolling window of, e.g., ten days, the observations of the days d - 10 to d - 1 are used instead:
+# in_window = (time < d) & (time >= d - 10)
+# gp_model.set_conditioning_data(y=y_st[in_window], gp_coords=coords_time_space[in_window], X=X_st[in_window])
+if likelihood in ("bernoulli_probit", "bernoulli_logit"):
+    print("Test error of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
+    print([np.mean((pred_one_day_ahead > 0.5) != y_st[time > 20]),
+           np.mean((pred_cond_first_20_days['mu'] > 0.5) != y_st[time > 20])])
+else:
+    print("Test RMSE of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
+    print([np.sqrt(np.mean((pred_one_day_ahead - y_st[time > 20]) ** 2)),
+           np.sqrt(np.mean((pred_cond_first_20_days['mu'] - y_st[time > 20]) ** 2))])
+
 # --------------------Gaussian process model with a Vecchia approximation----------------
 gp_model = gpb.GPModel(gp_coords=coords_train, cov_function="matern", cov_fct_shape=1.5,
                        gp_approx="vecchia", num_neighbors=20, likelihood=likelihood)

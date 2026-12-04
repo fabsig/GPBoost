@@ -7312,7 +7312,7 @@ namespace GPBoost {
 		/*! \brief Covariate data for linear regression term */
 		std::vector<double> covariate_data_pred_;
 		/*! \brief Number of prediction points */
-		data_size_t num_data_pred_;
+		data_size_t num_data_pred_ = 0;
 
 		/*! Random number generator */
 		RNG_t rng_;
@@ -7542,6 +7542,35 @@ namespace GPBoost {
 		void SetOffsetData(const double* fixed_effects) {//note 'offset' is otherwise called 'fixed_effects' in this file for historical reasons ...
 			has_fixed_effects_ = true;
 			fixed_effects_ = Eigen::Map<const vec_t>(fixed_effects, num_data_ * num_sets_fixed_effects_);
+		}
+
+		/*!
+		* \brief Set the response variable data, the covariate data of the linear predictor, and the offset that predictions use, as
+		*		'OptimLinRegrCoefCovPar()' does, but without estimating anything (used when the data of a model is replaced)
+		* \param y_data Response variable data
+		* \param covariate_data Covariate data (column-major, nullptr if there is no linear predictor)
+		* \param num_covariates Number of covariates
+		* \param fixed_effects Offset (nullptr if there is none)
+		*/
+		void SetResponseCovariatesOffset(const double* y_data,
+			const double* covariate_data,
+			int num_covariates,
+			const double* fixed_effects) {
+			if (LightGBM::Common::HasNAOrInf(y_data, num_data_)) {
+				Log::REFatal("NaN or Inf in response variable / label ");
+			}
+			SetY(y_data);
+			if (gauss_likelihood_) {
+				y_vec_ = Eigen::Map<const vec_t>(y_data, num_data_);
+			}
+			has_covariates_ = covariate_data != nullptr;
+			if (has_covariates_) {
+				num_covariates_ = num_covariates;
+				X_ = Eigen::Map<const den_mat_t>(covariate_data, num_data_, num_covariates_);
+			}
+			if (fixed_effects != nullptr) {
+				SetOffsetData(fixed_effects);
+			}
 		}
 
 		/*!

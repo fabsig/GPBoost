@@ -1166,6 +1166,39 @@ GPBOOST_C_EXPORT SEXP GPB_PredictREModelTrainingDataRandomEffects_R(
 );
 
 /*!
+* \brief Replace the data on which predictions are conditioned without changing any parameter
+* \param handle Handle of REModel
+* \param num_data Number of data points
+* \param cluster_ids_data IDs / labels indicating independent realizations of random effects / Gaussian processes
+* \param re_group_data Labels of group levels for the grouped random effects
+* \param re_group_rand_coef_data Covariate data for grouped random coefficients
+* \param gp_coords_data Coordinates (features) for Gaussian process
+* \param gp_rand_coef_data Covariate data for Gaussian process random coefficients
+* \param weights Sample weights
+* \param num_additional_likelihood_data Number of columns of the additional likelihood data
+* \param additional_likelihood_data Additional likelihood data
+* \param y_data Response variable data
+* \param covariate_data Covariate data of the linear predictor
+* \param fixed_effects Offset
+* \return R NULL value
+*/
+GPBOOST_C_EXPORT SEXP GPB_SetConditioningData_R(
+	SEXP handle,
+	SEXP num_data,
+	SEXP cluster_ids_data,
+	SEXP re_group_data,
+	SEXP re_group_rand_coef_data,
+	SEXP gp_coords_data,
+	SEXP gp_rand_coef_data,
+	SEXP weights,
+	SEXP num_additional_likelihood_data,
+	SEXP additional_likelihood_data,
+	SEXP y_data,
+	SEXP covariate_data,
+	SEXP fixed_effects
+);
+
+/*!
 * \brief Get name of likelihood
 * \return R character vector (length=1) with likelihood name
 */

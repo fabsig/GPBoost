@@ -544,6 +544,45 @@ namespace GPBoost {
 			const double* fixed_effects,
 			bool calc_var);
 
+		/*!
+		* \brief Replace the data on which predictions are conditioned without changing any parameter: the covariance parameters,
+		*		the linear regression coefficients, and the auxiliary parameters keep their current values. The random effects are
+		*		set up for the new data as by the constructor (e.g., the neighbors of a Vecchia approximation and the inducing points
+		*		are determined anew), and the settings of the optimizer and of the predictions are applied again. All data is replaced,
+		*		i.e., previous observations that should still be conditioned on have to be given again
+		* \param num_data Number of data points
+		* \param cluster_ids_data IDs / labels indicating independent realizations of random effects / Gaussian processes (same values = same process realization)
+		* \param re_group_data Labels of group levels for the grouped random effects in column-major format (i.e. first the levels for the first effect, then for the second, etc.). Every group label needs to end with the null character '\0'
+		* \param re_group_rand_coef_data Covariate data for grouped random coefficients
+		* \param gp_coords_data Coordinates (features) for Gaussian process
+		* \param gp_rand_coef_data Covariate data for Gaussian process random coefficients
+		* \param weights Sample weights (nullptr if and only if the model has no weights)
+		* \param num_additional_likelihood_data Number of columns of 'additional_likelihood_data' (0 = none), the same as for the constructor
+		* \param additional_likelihood_data Additional likelihood data (column-major, num_data x num_additional_likelihood_data)
+		* \param y_data Response variable data
+		* \param covariate_data Covariate data of the linear predictor (column-major, nullptr if and only if the model has no linear predictor)
+		* \param fixed_effects Offset of length num_data times the number of fixed effects sets (can be nullptr)
+		*/
+		void SetConditioningData(data_size_t num_data,
+			const data_size_t* cluster_ids_data,
+			const char* re_group_data,
+			const double* re_group_rand_coef_data,
+			const double* gp_coords_data,
+			const double* gp_rand_coef_data,
+			const double* weights,
+			int num_additional_likelihood_data,
+			const double* additional_likelihood_data,
+			const double* y_data,
+			const double* covariate_data,
+			const double* fixed_effects);
+
+		/*!
+		* \brief Fatal error if the data has been replaced with 'SetConditioningData()' since the parameters have been estimated
+		*		or since the model has become part of a GPBoost model: the training and the evaluation of a GPBoost model require the
+		*		training data
+		*/
+		void CheckConditioningDataHasNotBeenSet() const;
+
 		int GetNumIt() const;
 
 		/*!
@@ -735,6 +774,122 @@ namespace GPBoost {
 			}
 			return num_threads_boosting_;
 		}
+
+		/*!
+		* \brief Replace 're_model' by a model with the same arguments of the constructor and other data, see 'SetConditioningData()'
+		*/
+		template <typename T_mat, typename T_chol>
+		void ReplaceDataREModelTemplate(std::unique_ptr<REModelTemplate<T_mat, T_chol>>& re_model,
+			data_size_t num_data,
+			const data_size_t* cluster_ids_data,
+			const char* re_group_data,
+			const double* re_group_rand_coef_data,
+			const double* gp_coords_data,
+			const double* gp_rand_coef_data,
+			const double* weights,
+			const double* additional_likelihood_data,
+			const double* y_data,
+			const double* covariate_data,
+			const double* fixed_effects);
+
+		/*! \brief Fatal error if the data has been replaced with 'SetConditioningData()' since the parameters have been estimated */
+		void CheckStandardErrorsCanBeCalculated() const;
+
+		/*! \brief Copy of a string argument that can be nullptr */
+		struct NullableString {
+			bool is_null = true;
+			string_t value;
+			void Set(const char* str) {
+				is_null = str == nullptr;
+				value = is_null ? "" : str;
+			}
+			const char* Get() const {
+				return is_null ? nullptr : value.c_str();
+			}
+		};
+
+		/*! \brief Arguments of the constructor that do not depend on the data (except those that are kept in other members), used by 'SetConditioningData()' */
+		struct ConstructorArgs {
+			data_size_t num_re_group = 0;
+			std::vector<data_size_t> ind_effect_group_rand_coef;
+			data_size_t num_re_group_rand_coef = 0;
+			std::vector<int> drop_intercept_group_rand_effect;
+			data_size_t num_gp = 0;
+			int dim_gp_coords = 0;
+			data_size_t num_gp_rand_coef = 0;
+			NullableString cov_fct;
+			double cov_fct_shape = 0.;
+			int cov_fct_order = 1;
+			NullableString gp_approx;
+			double cov_fct_taper_range = 1.;
+			double cov_fct_taper_shape = 1.;
+			int num_neighbors = -1;
+			NullableString vecchia_ordering;
+			int num_ind_points = -1;
+			double cover_tree_radius = 1.;
+			NullableString ind_points_selection;
+			NullableString matrix_inversion_method;
+		};
+		ConstructorArgs constructor_args_;
+
+		/*!
+		* \brief Arguments of 'SetOptimConfig()' that are passed to 'REModelTemplate::SetOptimConfig()': for every argument, the value of the
+		*		last call in which it has been given. They are applied to the model for new data in 'SetConditioningData()'
+		*/
+		struct OptimConfigArgs {
+			double lr = -999.;
+			double acc_rate_cov = -999.;
+			int max_iter = -999;
+			double delta_rel_conv = -999.;
+			bool use_nesterov_acc = false;
+			int nesterov_schedule_version = -999;
+			NullableString optimizer;
+			int momentum_offset = -999;
+			NullableString convergence_criterion;
+			double lr_coef = -999.;
+			double acc_rate_coef = -999.;
+			NullableString optimizer_coef;
+			int cg_max_num_it = -999;
+			int cg_max_num_it_tridiag = -999;
+			double cg_delta_conv = -999.;
+			int num_rand_vec_trace = -999;
+			bool reuse_rand_vec_trace = false;
+			NullableString cg_preconditioner_type;
+			int seed_rand_vec_trace = 0;
+			int piv_chol_rank = -999;
+			bool estimate_aux_pars = false;
+			int m_lbfgs = -999;
+			double delta_conv_mode_finding = -999.;
+			int max_num_restarts_lbfgs = -999;
+			bool cold_restart_lbfgs = false;
+			NullableString cg_convergence_criterion;
+			double cg_rel_tol = -999.;
+			double cg_abs_tol = -999.;
+			NullableString cg_multi_rhs_convergence;
+			bool reset_modes_line_search_lbfgs = false;
+		};
+		OptimConfigArgs optim_config_args_;
+		bool optim_config_has_been_set_ = false;
+
+		/*!
+		* \brief Settings for predictions of all calls of 'SetPredictionData()' (for every argument, the value of the last call in which
+		*		it has been given). They are applied to the model for new data in 'SetConditioningData()'
+		*/
+		struct PredictionSettingsArgs {
+			NullableString vecchia_pred_type;
+			int num_neighbors_pred = -1;
+			double cg_delta_conv_pred = -1.;
+			int nsim_var_pred = -1;
+			int rank_pred_approx_matrix_lanczos = -1;
+			NullableString cg_convergence_criterion_pred;
+			double cg_rel_tol_pred = -1.;
+			double cg_abs_tol_pred = -1.;
+		};
+		PredictionSettingsArgs prediction_settings_args_;
+		bool prediction_settings_have_been_set_ = false;
+
+		/*! \brief True if the data has been replaced with 'SetConditioningData()', see 'CheckConditioningDataHasNotBeenSet()' */
+		bool conditioning_data_has_been_set_ = false;
 
 		string_t matrix_format_ = "den_mat_t";//den_mat_t, sp_mat_t, sp_mat_rm_t
 		std::unique_ptr<REModelTemplate<sp_mat_t, chol_cholmod_sp_mat_t>> re_model_sp_;
