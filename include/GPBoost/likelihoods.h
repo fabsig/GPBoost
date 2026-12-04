@@ -2164,6 +2164,55 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief Solve (Sigma + W^-1) u = rhs of the VIF approximation as CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc"
+		*		preconditioner on the GPU, if the GPU is used. The operators are B_rm_, D_inv_B_rm_, and chol_ip_cross_cov, and the
+		*		preconditioner consists of diagonal_approx_inv_preconditioner_, cross_cov_preconditioner, and
+		*		chol_fact_woodbury_preconditioner_
+		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
+		*/
+		bool TryCGVIFLaplaceSigmaPlusWinvVecGPU(const vec_t& diag_W_inv,
+			const den_mat_t& chol_ip_cross_cov,
+			const den_mat_t* cross_cov_preconditioner,
+			const vec_t& rhs,
+			vec_t& u,
+			bool& has_NA_or_Inf,
+			int cg_max_num_it,
+			bool initialize_to_zero) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
+				return CGVIFLaplaceSigmaPlusWinvVecGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
+					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
+					rhs, u, has_NA_or_Inf, cg_max_num_it, initialize_to_zero, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, false, cg_convergence_params_);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Run CGTridiagVIFLaplace_Version_SigmaPlusWinv() for the probe vectors rand_vec_trace_I_ with the operators of
+		*		TryCGVIFLaplaceSigmaPlusWinvVecGPU() on the GPU, if the GPU is used; the solutions are written to SigmaI_plus_W_inv_Z_
+		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
+		*/
+		bool TryCGTridiagVIFLaplaceSigmaPlusWinvGPU(const vec_t& diag_W_inv,
+			const den_mat_t& chol_ip_cross_cov,
+			const den_mat_t* cross_cov_preconditioner,
+			std::vector<vec_t>& Tdiags,
+			std::vector<vec_t>& Tsubdiags,
+			bool& has_NA_or_Inf,
+			data_size_t num_data,
+			int cg_max_num_it_tridiag) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
+				return CGTridiagVIFLaplaceSigmaPlusWinvGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
+					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
+					rand_vec_trace_I_, Tdiags, Tsubdiags, SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_,
+					cg_max_num_it_tridiag, cg_delta_conv_, cg_convergence_params_);
+			}
+#endif
+			return false;
+		}
+
+		/*!
 		* \brief Solve (Sigma^-1 + Z^T W Z) u = rhs as CGRandomEffectsVec() with the operators SigmaI_plus_ZtWZ_rm_ and its
 		*		preconditioner on the GPU, if the GPU is used
 		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
@@ -9821,10 +9870,15 @@ namespace GPBoost {
 		sp_mat_rm_t D_inv_rm_;
 		/*! \brief Row-major matrix of B^T D^(-1)*/
 		sp_mat_rm_t B_t_D_inv_rm_;
-		/*! \brief Incremented whenever B_rm_ or B_t_D_inv_rm_ change, so that their copies on the GPU are updated */
+		/*!
+		* \brief Incremented whenever B_rm_, B_t_D_inv_rm_, or D_inv_B_rm_ change, so that their copies on the GPU are updated. For the
+		*		VIF approximation, also the copy of the low-rank factor of the mode finding (chol_ip_cross_cov) is updated with it
+		*/
 		int64_t vecchia_factors_version_ = 0;
 		/*! \brief Incremented whenever D_inv_plus_W_B_rm_ changes */
 		int64_t vadu_preconditioner_version_ = 0;
+		/*! \brief Incremented whenever diagonal_approx_inv_preconditioner_ and chol_fact_woodbury_preconditioner_ of the "fitc" preconditioner change */
+		int64_t fitc_preconditioner_version_ = 0;
 		/*! \brief If true, the GPU is used where it is supported, see 'SetUseGPU()' */
 		bool use_gpu_ = false;
 #ifdef USE_CUDA_GP

@@ -7,8 +7,9 @@
 * Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
 */
 // Conjugate gradient algorithms on the GPU. The recursions mirror those of CGVecchiaLaplaceVec(), CGTridiagVecchiaLaplace(),
-//	CGRandomEffectsVec(), and CGTridiagRandomEffects() in CG_utils.cpp and use the same stopping rules; the operations on
-//	the vectors run on the GPU (cuda_cg.cu).
+//	CGVIFLaplace_Version_SigmaPlusWinvVec(), CGTridiagVIFLaplace_Version_SigmaPlusWinv(), CGRandomEffectsVec(), and
+//	CGTridiagRandomEffects() in CG_utils.cpp and use the same stopping rules; the operations on the vectors run on the GPU
+//	(cuda_cg.cu).
 #ifdef USE_CUDA_GP
 #include <GPBoost/CG_utils_gpu.h>
 #include <GPBoost/phase_timer.h>
@@ -72,6 +73,36 @@ namespace GPBoost {
 				factors_version) &&
 				device.SetVecchiaPreconditioner(D_inv_plus_W_B_rm.valuePtr(), (int)D_inv_plus_W_B_rm.nonZeros(), preconditioner_version) &&
 				device.SetDiagW(diag_W.data());
+		}
+
+		/*!
+		* \brief Uploads B, D^-1 B, and chol_ip_cross_cov of the VIF-Laplace matrix and its FITC preconditioner if their versions
+		*		have changed, and the diagonal of W^-1
+		*/
+		bool UploadVIFOperators(CGDevice& device,
+			const vec_t& diag_W_inv,
+			const sp_mat_rm_t& D_inv_B_rm,
+			const sp_mat_rm_t& B_rm,
+			const den_mat_t& chol_ip_cross_cov,
+			int64_t operator_version,
+			const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+			const den_mat_t& cross_cov_preconditioner,
+			const vec_t& FITC_W_inv,
+			int64_t preconditioner_version) {
+			CHECK(B_rm.isCompressed() && D_inv_B_rm.isCompressed());
+			// D^-1 B is a scaling of the rows of B, the device uses the row pointers and column indices of B for it
+			CHECK(D_inv_B_rm.nonZeros() == B_rm.nonZeros());
+			const int n = (int)B_rm.rows();
+			CHECK(chol_ip_cross_cov.cols() == n && diag_W_inv.size() == n);
+			CHECK(cross_cov_preconditioner.rows() == n && FITC_W_inv.size() == n);
+			// the Cholesky factor of the Woodbury matrix of the preconditioner is in the lower triangle
+			const den_mat_t& chol_woodbury = chol_fact_sigma_woodbury_preconditioner.matrixLLT();
+			CHECK(chol_woodbury.rows() == cross_cov_preconditioner.cols());
+			return device.SetVIFOperator(n, B_rm.outerIndexPtr(), B_rm.innerIndexPtr(), B_rm.valuePtr(), (int)B_rm.nonZeros(),
+				D_inv_B_rm.valuePtr(), chol_ip_cross_cov.data(), (int)chol_ip_cross_cov.rows(), operator_version) &&
+				device.SetDiagW(diag_W_inv.data()) &&
+				device.SetFITCPreconditioner(FITC_W_inv.data(), cross_cov_preconditioner.data(), (int)cross_cov_preconditioner.cols(),
+					chol_woodbury.data(), preconditioner_version);
 		}
 
 		/*! \brief Uploads Sigma^-1 + Z^T W Z and its preconditioner if their version has changed */
@@ -252,8 +283,8 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Iterations of CGTridiagVecchiaLaplace() and CGTridiagRandomEffects() on the device, whose operators have been
-		*		uploaded
+		* \brief Iterations of CGTridiagVecchiaLaplace(), CGTridiagVIFLaplace_Version_SigmaPlusWinv(), and CGTridiagRandomEffects()
+		*		on the device, whose operators have been uploaded
 		* \param rhs Right-hand sides (n x t)
 		* \param conv Stopping rules, constructed for 'rhs'
 		* \param[out] Tdiags Diagonals of the tridiagonal matrices; written only if the GPU has not failed
@@ -551,6 +582,104 @@ namespace GPBoost {
 		}
 		return true;
 	} // end CGTridiagVecchiaLaplaceGPU
+
+	bool CGVIFLaplaceSigmaPlusWinvVecGPU(CGDevice& device,
+		const vec_t& diag_W_inv,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const sp_mat_rm_t& B_rm,
+		const den_mat_t& chol_ip_cross_cov,
+		int64_t operator_version,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+		const den_mat_t& cross_cov_preconditioner,
+		const vec_t& FITC_W_inv,
+		int64_t preconditioner_version,
+		const vec_t& rhs,
+		vec_t& u,
+		bool& NA_or_Inf_found,
+		int p,
+		bool initialize_to_zero,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const bool run_in_parallel_do_not_report_non_convergence,
+		const CGConvergenceParams& convergence_params) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_cg_one_rhs");
+		p = std::min(p, (int)B_rm.cols());
+		CGConvergenceParams conv_params(convergence_params);
+		conv_params.delta_conv = delta_conv;
+		const double rhs_norm = SafeNorm(rhs);
+		if (!RhsNeedsCG(rhs, rhs_norm, conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf_found)) {
+			u.setZero();
+			return true;
+		}
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		DeviceSolveScope solve_scope(device);
+		int num_steps = 0;
+		CGEnd end = CGEnd::kConverged;
+		if (!UploadVIFOperators(device, diag_W_inv, D_inv_B_rm, B_rm, chol_ip_cross_cov, operator_version,
+			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, FITC_W_inv, preconditioner_version) ||
+			!RunOneRHS(device, rhs, rhs_norm, u, initialize_to_zero, p, conv_params, num_steps, end)) {
+			return false;
+		}
+		if (end == CGEnd::kNAOrInf) {
+			NA_or_Inf_found = true;
+		}
+		if (end == CGEnd::kMaxIterations && !run_in_parallel_do_not_report_non_convergence) {
+			Log::REDebug("CGVIFLaplaceSigmaPlusWinvVecGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
+				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
+		}
+		return true;
+	} // end CGVIFLaplaceSigmaPlusWinvVecGPU
+
+	bool CGTridiagVIFLaplaceSigmaPlusWinvGPU(CGDevice& device,
+		const vec_t& diag_W_inv,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const sp_mat_rm_t& B_rm,
+		const den_mat_t& chol_ip_cross_cov,
+		int64_t operator_version,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+		const den_mat_t& cross_cov_preconditioner,
+		const vec_t& FITC_W_inv,
+		int64_t preconditioner_version,
+		const den_mat_t& rhs,
+		std::vector<vec_t>& Tdiags,
+		std::vector<vec_t>& Tsubdiags,
+		den_mat_t& U,
+		bool& NA_or_Inf_found,
+		const data_size_t num_data,
+		const int t,
+		int p,
+		const double delta_conv,
+		const CGConvergenceParams& convergence_params) {
+		if (omp_in_parallel() || t > CGDevice::MaxColumns() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_cg_tridiag");
+		CHECK(rhs.rows() == num_data && rhs.cols() == t && U.rows() == num_data && U.cols() == t);
+		p = std::min(p, (int)num_data);
+		CGConvergenceParams conv_params(convergence_params);
+		conv_params.delta_conv = delta_conv;
+		CGMultiRHSConvergence conv(conv_params, rhs, /*for_lanczos=*/true);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		DeviceSolveScope solve_scope(device);
+		int num_steps = 0;
+		CGEnd end = CGEnd::kConverged;
+		if (!UploadVIFOperators(device, diag_W_inv, D_inv_B_rm, B_rm, chol_ip_cross_cov, operator_version,
+			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, FITC_W_inv, preconditioner_version) ||
+			!RunTridiag(device, rhs, conv, Tdiags, Tsubdiags, U, p, "CGTridiagVIFLaplaceSigmaPlusWinvGPU", num_steps, end)) {
+			return false;
+		}
+		if (end == CGEnd::kNAOrInf || conv.HasUnmetTolerance()) {
+			NA_or_Inf_found = true;
+		}
+		if (end == CGEnd::kMaxIterations) {
+			Log::REDebug("CGTridiagVIFLaplaceSigmaPlusWinvGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
+				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it_tridiag'.", p);
+		}
+		return true;
+	} // end CGTridiagVIFLaplaceSigmaPlusWinvGPU
 
 	bool CGRandomEffectsVecGPU(CGDevice& device,
 		const sp_mat_rm_t& SigmaI_plus_ZtWZ_rm,

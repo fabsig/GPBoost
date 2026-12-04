@@ -38,10 +38,12 @@ namespace GPBoost {
 	/*!
 	* \brief Operators and work space of preconditioned conjugate gradient algorithms on the GPU for A U = R with a symmetric
 	*		positive definite matrix A, which is either
-	*		- the Vecchia-Laplace matrix Sigma^-1 + W with Sigma^-1 = B^T D^-1 B and a diagonal W (SetVecchiaOperator()), or
-	*		- a given sparse matrix, e.g., Sigma^-1 + Z^T W Z of grouped random effects (SetSparseOperator()),
+	*		- the Vecchia-Laplace matrix Sigma^-1 + W with Sigma^-1 = B^T D^-1 B and a diagonal W (SetVecchiaOperator()),
+	*		- a given sparse matrix, e.g., Sigma^-1 + Z^T W Z of grouped random effects (SetSparseOperator()), or
+	*		- the VIF-Laplace matrix Sigma + W^-1 with Sigma = L^T L + B^-1 D B^-T for a dense k x n matrix L (SetVIFOperator()),
 	*		and a preconditioner P that is either B^T (D^-1 + W) B ("vadu"), L L^T for a lower triangular L (e.g., zero fill-in
-	*		incomplete Cholesky or SSOR), a diagonal matrix, or the identity.
+	*		incomplete Cholesky or SSOR), the FITC preconditioner diag(d) + A M^-1 A^T for a dense n x k matrix A ("fitc"), a
+	*		diagonal matrix, or the identity.
 	*		The operators stay on the device and are uploaded again only when their versions change. The host carries out the
 	*		recursion (CG_utils_gpu.cpp) and calls the steps below, which run on the stream of the GPU context; only the
 	*		coefficients of an iteration are copied to the host.
@@ -80,7 +82,22 @@ namespace GPBoost {
 			int B_t_D_inv_nnz,
 			int64_t version);
 
-		/*! \brief Uploads the diagonal of W (n entries) of the Vecchia-Laplace matrix */
+		/*!
+		* \brief A = L^T L + B^-1 D B^-T + W^-1: uploads B (unit lower triangular) in CSR format, the values of D^-1 B, which has
+		*		the sparsity pattern of B, and the k x n matrix L (column-major) unless 'version' is the version of the copies on the
+		*		device, and forms B^T on the device. W^-1 is set with SetDiagW()
+		*/
+		bool SetVIFOperator(int n,
+			const int* B_row_ptr,
+			const int* B_col_idx,
+			const double* B_values,
+			int B_nnz,
+			const double* D_inv_B_values,
+			const double* L,
+			int k,
+			int64_t version);
+
+		/*! \brief Uploads the diagonal (n entries) of A: W of the Vecchia-Laplace matrix, W^-1 of the VIF-Laplace matrix */
 		bool SetDiagW(const double* diag_W);
 
 		/*! \brief A given as a symmetric matrix with both triangles in CSR format, uploaded unless 'version' is the version on the device */
@@ -104,6 +121,18 @@ namespace GPBoost {
 			const int* col_idx,
 			const double* values,
 			int nnz,
+			int64_t version);
+
+		/*!
+		* \brief P = diag(d) + A M^-1 A^T, applied with the Woodbury identity as P^-1 = diag(d)^-1 - diag(d)^-1 A M_W^-1 A^T diag(d)^-1
+		*		with M_W = M + A^T diag(d)^-1 A: uploads diag(d)^-1 (n entries), the n x k matrix A (column-major), and the
+		*		Cholesky factor of M_W (k x k, column-major, the lower triangle is used) unless 'version' is the version on the
+		*		device
+		*/
+		bool SetFITCPreconditioner(const double* inverse_diagonal,
+			const double* A,
+			int k,
+			const double* chol_M_W,
 			int64_t version);
 
 		/*! \brief P^-1 = diag(inverse_diagonal) (n entries) */

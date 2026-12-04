@@ -101,6 +101,62 @@ namespace GPBoost {
 		bool* cg_converged);
 
 	/*!
+	* \brief CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc" preconditioner on the GPU. B_rm, D_inv_B_rm, and
+	*		chol_ip_cross_cov are uploaded only if 'operator_version' differs from the version of the copies on the device, and
+	*		FITC_W_inv, cross_cov_preconditioner, and the factor of chol_fact_sigma_woodbury_preconditioner only if
+	*		'preconditioner_version' differs. The other parameters are those of CGVIFLaplace_Version_SigmaPlusWinvVec()
+	* \param device Copies of the operators on the GPU and work space
+	* \param operator_version Version of B_rm, D_inv_B_rm, and chol_ip_cross_cov
+	* \param preconditioner_version Version of FITC_W_inv, cross_cov_preconditioner, and chol_fact_sigma_woodbury_preconditioner
+	* \return False if the GPU cannot be used; the outputs are then unchanged and the caller computes on the CPU
+	*/
+	bool CGVIFLaplaceSigmaPlusWinvVecGPU(CGDevice& device,
+		const vec_t& diag_W_inv,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const sp_mat_rm_t& B_rm,
+		const den_mat_t& chol_ip_cross_cov,
+		int64_t operator_version,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+		const den_mat_t& cross_cov_preconditioner,
+		const vec_t& FITC_W_inv,
+		int64_t preconditioner_version,
+		const vec_t& rhs,
+		vec_t& u,
+		bool& NA_or_Inf_found,
+		int p,
+		bool initialize_to_zero,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const bool run_in_parallel_do_not_report_non_convergence,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
+	* \brief CGTridiagVIFLaplace_Version_SigmaPlusWinv() with the "fitc" preconditioner on the GPU, for at most
+	*		CGDevice::MaxColumns() right-hand sides. Parameters and return value as in CGVIFLaplaceSigmaPlusWinvVecGPU() and
+	*		CGTridiagVIFLaplace_Version_SigmaPlusWinv()
+	*/
+	bool CGTridiagVIFLaplaceSigmaPlusWinvGPU(CGDevice& device,
+		const vec_t& diag_W_inv,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const sp_mat_rm_t& B_rm,
+		const den_mat_t& chol_ip_cross_cov,
+		int64_t operator_version,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+		const den_mat_t& cross_cov_preconditioner,
+		const vec_t& FITC_W_inv,
+		int64_t preconditioner_version,
+		const den_mat_t& rhs,
+		std::vector<vec_t>& Tdiags,
+		std::vector<vec_t>& Tsubdiags,
+		den_mat_t& U,
+		bool& NA_or_Inf_found,
+		const data_size_t num_data,
+		const int t,
+		int p,
+		const double delta_conv,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
 	* \brief CGRandomEffectsVec() on the GPU for the preconditioners "incomplete_cholesky", "ssor", "diagonal", and "none".
 	*		Sigma^-1 + Z^T W Z and its preconditioner are uploaded only if 'version' differs from the version of the copies on
 	*		the device. The other parameters are those of CGRandomEffectsVec()

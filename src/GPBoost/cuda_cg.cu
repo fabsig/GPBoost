@@ -598,10 +598,10 @@ namespace GPBoost {
 		};
 
 		/*! \brief Kinds of the matrix A of CGDevice */
-		enum class OperatorKind { kNone, kVecchia, kSparse };
+		enum class OperatorKind { kNone, kVecchia, kSparse, kVIF };
 
 		/*! \brief Kinds of the preconditioner P of CGDevice */
-		enum class PreconditionerKind { kNone, kVecchia, kLowerFactor, kDiagonal };
+		enum class PreconditionerKind { kNone, kVecchia, kLowerFactor, kFITC, kDiagonal };
 
 		TriangularMatrix Triangular(const DeviceCsr& A,
 			const double* values,
@@ -613,10 +613,11 @@ namespace GPBoost {
 	}  // namespace
 
 	struct CGDevice::Impl {
-		explicit Impl(GPUContext& context) : stream(context.Stream()), cusparse(context.Cusparse()), B(stream), B_t(stream),
-			B_t_D_inv(stream), A(stream), diag_W(stream), D_inv_plus_W_B_values(stream), L(stream), L_t(stream),
-			inverse_diagonal(stream), U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), partial(stream),
-			partial_max(stream), coefficients(stream), r_z_new(stream), active(stream), update(stream) {
+		explicit Impl(GPUContext& context) : stream(context.Stream()), cusparse(context.Cusparse()), cublas(context.Cublas()), B(stream),
+			B_t(stream), B_t_D_inv(stream), A(stream), diag_W(stream), D_inv_B_values(stream), low_rank_factor(stream),
+			D_inv_plus_W_B_values(stream), L(stream), L_t(stream), inverse_diagonal(stream), fitc_cross_cov(stream),
+			fitc_chol_woodbury(stream), U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), small(stream),
+			partial(stream), partial_max(stream), coefficients(stream), r_z_new(stream), active(stream), update(stream) {
 		}
 
 		~Impl() {
@@ -627,8 +628,10 @@ namespace GPBoost {
 
 		cudaStream_t stream;
 		cusparseHandle_t cusparse;
+		cublasHandle_t cublas;
 		int n = 0;
-		// the matrix A: B^T D^-1 B + diag(W) or A
+		// the matrix A: B^T D^-1 B + diag(W), A, or L^T L + B^-1 D B^-T + diag(W^-1) with D^-1 B, which has the row pointers and
+		//	column indices of B, and the k x n matrix L in 'low_rank_factor' (column-major)
 		OperatorKind operator_kind = OperatorKind::kNone;
 		int64_t operator_version = -1;
 		DeviceCsr B;
@@ -636,14 +639,22 @@ namespace GPBoost {
 		DeviceCsr B_t_D_inv;
 		DeviceCsr A;
 		DeviceBuffer diag_W;
-		// the preconditioner: (D^-1 + W) B, which has the row pointers and column indices of B, L and L^T, or the inverse diagonal
+		DeviceBuffer D_inv_B_values;
+		DeviceBuffer low_rank_factor;
+		int low_rank = 0;
+		// the preconditioner: (D^-1 + W) B, which has the row pointers and column indices of B, L and L^T, the inverse diagonal,
+		//	and for FITC also the n x k matrix A and the Cholesky factor of its k x k Woodbury matrix (column-major)
 		PreconditionerKind preconditioner_kind = PreconditionerKind::kNone;
 		int64_t preconditioner_version = -1;
 		DeviceBuffer D_inv_plus_W_B_values;
 		DeviceCsr L;
 		DeviceCsr L_t;
 		DeviceBuffer inverse_diagonal;
-		// work space of a solve with t right-hand sides; n x t blocks are row-major
+		DeviceBuffer fitc_cross_cov;
+		DeviceBuffer fitc_chol_woodbury;
+		int fitc_rank = 0;
+		// work space of a solve with t right-hand sides; n x t blocks are row-major, and 'small' holds the products of a k x n
+		//	matrix and a block (t x k, column-major)
 		int t = 0;
 		DeviceBuffer U;
 		DeviceBuffer R;
@@ -651,6 +662,7 @@ namespace GPBoost {
 		DeviceBuffer H;
 		DeviceBuffer V;
 		DeviceBuffer tmp;
+		DeviceBuffer small;
 		DeviceBuffer partial;
 		DeviceBuffer partial_max;
 		DeviceBuffer coefficients;
@@ -660,6 +672,8 @@ namespace GPBoost {
 		// pinned host copy of 'coefficients' for the largest block
 		double* host_coefficients = nullptr;
 		std::unique_ptr<TriangularSolves> triangular_solves;
+		// the solves with B^T and D^-1 B of the VIF-Laplace matrix, from H to V
+		std::unique_ptr<TriangularSolves> operator_solves;
 
 		double* Coefficient(int which) {
 			return coefficients.Get<double>() + (int64_t)which * t;
@@ -679,8 +693,12 @@ namespace GPBoost {
 			}
 		}
 
-		/*! \brief Y = A X; for the Vecchia-Laplace matrix B^T D^-1 (B X) + W X, which uses 'tmp' */
-		void ApplyA(const double* X,
+		/*!
+		* \brief Y = A X; for the Vecchia-Laplace matrix B^T D^-1 (B X) + W X, which uses 'tmp', and for the VIF-Laplace matrix
+		*		B^-1 D B^-T X + L^T (L X) + W^-1 X, which uses 'tmp' and 'small' and requires X = H and Y = V, since its triangular
+		*		solves are planned for these buffers
+		*/
+		bool ApplyA(const double* X,
 			double* Y) {
 			if (operator_kind == OperatorKind::kVecchia) {
 				double* BX = tmp.Get<double>();
@@ -688,9 +706,40 @@ namespace GPBoost {
 				Multiply(B_t_D_inv, BX, Y);
 				AddScaledRows<<<NumBlocks((int64_t)n * t), kThreadsPerBlock, 0, stream>>>(n, t, diag_W.Get<double>(), X, Y);
 			}
+			else if (operator_kind == OperatorKind::kVIF) {
+				CHECK(X == H.Get<double>() && Y == V.Get<double>());
+				if (!operator_solves->Apply()) {
+					return false;
+				}
+				// The row-major n x t blocks are the column-major t x n matrices X^T and Y^T, so cuBLAS calculates
+				//	(L X)^T = X^T L^T and Y^T += (L X)^T L
+				const double one = 1.;
+				const double zero = 0.;
+				double* L_X_t = small.Get<double>();
+				CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, t, low_rank, n, &one, X, t,
+					low_rank_factor.Get<double>(), low_rank, &zero, L_X_t, t));
+				CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, t, n, low_rank, &one, L_X_t, t,
+					low_rank_factor.Get<double>(), low_rank, &one, Y, t));
+				AddScaledRows<<<NumBlocks((int64_t)n * t), kThreadsPerBlock, 0, stream>>>(n, t, diag_W.Get<double>(), X, Y);
+			}
 			else {
 				Multiply(A, X, Y);
 			}
+			return true;
+		}
+
+		/*! \brief Prepares the triangular solves of the VIF-Laplace matrix, from H to V, for the buffers of a solve */
+		bool PlanOperator() {
+			operator_solves.reset();
+			if (operator_kind != OperatorKind::kVIF) {
+				return true;
+			}
+			operator_solves.reset(new TriangularSolves(cusparse, stream));
+			// B^-1 D B^-T H = (D^-1 B)^-1 B^-T H
+			return operator_solves->Initialize(
+				Triangular(B_t, B_t.values.Get<double>(), CUSPARSE_FILL_MODE_UPPER, CUSPARSE_DIAG_TYPE_UNIT),
+				Triangular(B, D_inv_B_values.Get<double>(), CUSPARSE_FILL_MODE_LOWER, CUSPARSE_DIAG_TYPE_NON_UNIT),
+				t, H.Get<double>(), V.Get<double>(), tmp.Get<double>());
 		}
 
 		/*! \brief Prepares the triangular solves of the preconditioner, if it has them, for the buffers of a solve */
@@ -724,6 +773,31 @@ namespace GPBoost {
 			}
 			if (preconditioner_kind == PreconditionerKind::kNone) {
 				CUDA_CHECK(cudaMemcpyAsync(Z.Get<double>(), R.Get<double>(), sizeof(double) * block_size, cudaMemcpyDeviceToDevice, stream));
+				return true;
+			}
+			if (preconditioner_kind == PreconditionerKind::kFITC) {
+				// Z = F R - F A M_W^-1 A^T F R with F = diag(d)^-1, with the column-major transposes of the row-major blocks as in
+				//	ApplyA(): (A^T F R)^T = (F R)^T A, two triangular solves from the right with the Cholesky factor of M_W, and
+				//	-(A M_W^-1 A^T F R)^T = -(M_W^-1 A^T F R)^T A^T
+				const double one = 1.;
+				const double minus_one = -1.;
+				const double zero = 0.;
+				double* F_R = tmp.Get<double>();
+				double* small_t = small.Get<double>();
+				const double* cross_cov = fitc_cross_cov.Get<double>();
+				const double* chol_woodbury = fitc_chol_woodbury.Get<double>();
+				ScaleRows<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(n, t, inverse_diagonal.Get<double>(),
+					R.Get<double>(), F_R);
+				CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, t, fitc_rank, n, &one, F_R, t, cross_cov, n, &zero, small_t, t));
+				CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, t,
+					fitc_rank, &one, chol_woodbury, fitc_rank, small_t, t));
+				CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, t,
+					fitc_rank, &one, chol_woodbury, fitc_rank, small_t, t));
+				CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, t, n, fitc_rank, &minus_one, small_t, t, cross_cov, n, &zero,
+					Z.Get<double>(), t));
+				AddScaledRows<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(n, t, inverse_diagonal.Get<double>(),
+					Z.Get<double>(), F_R);
+				CUDA_CHECK(cudaMemcpyAsync(Z.Get<double>(), F_R, sizeof(double) * block_size, cudaMemcpyDeviceToDevice, stream));
 				return true;
 			}
 			return triangular_solves->Apply();
@@ -813,6 +887,36 @@ namespace GPBoost {
 		return true;
 	}
 
+	bool CGDevice::SetVIFOperator(int n,
+		const int* B_row_ptr,
+		const int* B_col_idx,
+		const double* B_values,
+		int B_nnz,
+		const double* D_inv_B_values,
+		const double* L,
+		int k,
+		int64_t version) {
+		if (!impl_) {
+			impl_.reset(new Impl(GPUContext::Get()));
+		}
+		Impl& d = *impl_;
+		d.ChangeOperator(OperatorKind::kVIF, n);
+		if (version == d.operator_version) {
+			return true;
+		}
+		d.operator_version = -1;
+		d.low_rank = k;
+		if (!UploadCsr(n, B_row_ptr, B_col_idx, B_values, B_nnz, d.stream, d.B) || !TransposeCsr(d.B, d.cusparse, d.stream, d.B_t) ||
+			!d.D_inv_B_values.Allocate(sizeof(double) * B_nnz) || !d.low_rank_factor.Allocate(sizeof(double) * k * n) ||
+			!d.diag_W.Allocate(sizeof(double) * n)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.D_inv_B_values.Get<double>(), D_inv_B_values, sizeof(double) * B_nnz, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.low_rank_factor.Get<double>(), L, sizeof(double) * k * n, cudaMemcpyHostToDevice, d.stream));
+		d.operator_version = version;
+		return true;
+	}
+
 	bool CGDevice::SetDiagW(const double* diag_W) {
 		Impl& d = *impl_;
 		CUDA_CHECK(cudaMemcpyAsync(d.diag_W.Get<double>(), diag_W, sizeof(double) * d.n, cudaMemcpyHostToDevice, d.stream));
@@ -876,6 +980,30 @@ namespace GPBoost {
 		return true;
 	}
 
+	bool CGDevice::SetFITCPreconditioner(const double* inverse_diagonal,
+		const double* A,
+		int k,
+		const double* chol_M_W,
+		int64_t version) {
+		Impl& d = *impl_;
+		if (d.preconditioner_kind == PreconditionerKind::kFITC && version == d.preconditioner_version) {
+			return true;
+		}
+		d.preconditioner_kind = PreconditionerKind::kFITC;
+		d.preconditioner_version = -1;
+		d.fitc_rank = k;
+		const size_t n = (size_t)d.n;
+		if (!d.inverse_diagonal.Allocate(sizeof(double) * n) || !d.fitc_cross_cov.Allocate(sizeof(double) * n * k) ||
+			!d.fitc_chol_woodbury.Allocate(sizeof(double) * k * k)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.inverse_diagonal.Get<double>(), inverse_diagonal, sizeof(double) * n, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.fitc_cross_cov.Get<double>(), A, sizeof(double) * n * k, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.fitc_chol_woodbury.Get<double>(), chol_M_W, sizeof(double) * k * k, cudaMemcpyHostToDevice, d.stream));
+		d.preconditioner_version = version;
+		return true;
+	}
+
 	bool CGDevice::SetDiagonalPreconditioner(const double* inverse_diagonal) {
 		Impl& d = *impl_;
 		d.preconditioner_kind = PreconditionerKind::kDiagonal;
@@ -899,8 +1027,9 @@ namespace GPBoost {
 		d.t = t;
 		const int64_t block_size = (int64_t)d.n * t;
 		const size_t block_bytes = sizeof(double) * block_size;
+		const size_t small_bytes = sizeof(double) * t * std::max(d.low_rank, d.fitc_rank);
 		if (!d.U.Allocate(block_bytes) || !d.R.Allocate(block_bytes) || !d.Z.Allocate(block_bytes) || !d.H.Allocate(block_bytes) ||
-			!d.V.Allocate(block_bytes) || !d.tmp.Allocate(block_bytes) ||
+			!d.V.Allocate(block_bytes) || !d.tmp.Allocate(block_bytes) || !d.small.Allocate(small_bytes) ||
 			!d.partial.Allocate(sizeof(double) * kReductionBlocks * 2 * t) || !d.partial_max.Allocate(sizeof(double) * kReductionBlocks * t) ||
 			!d.coefficients.Allocate(sizeof(double) * kNumCoefficients * t) || !d.r_z_new.Allocate(sizeof(double) * t) ||
 			!d.active.Allocate(t) || !d.update.Allocate(t)) {
@@ -918,10 +1047,17 @@ namespace GPBoost {
 			CUDA_CHECK(cudaMemcpyAsync(d.tmp.Get<double>(), rhs, block_bytes, cudaMemcpyHostToDevice, d.stream));
 			ColumnToRowMajor<<<NumBlocks(block_size), kThreadsPerBlock, 0, d.stream>>>(d.n, t, d.tmp.Get<double>(), d.R.Get<double>());
 		}
+		if (!d.PlanOperator()) {
+			return false;
+		}
 		if (U_init != nullptr) {
 			CHECK(t == 1);
 			CUDA_CHECK(cudaMemcpyAsync(d.U.Get<double>(), U_init, block_bytes, cudaMemcpyHostToDevice, d.stream));
-			d.ApplyA(d.U.Get<double>(), d.V.Get<double>());
+			// A U is calculated from H, since the solves of the VIF-Laplace matrix are planned for H; H is set afterwards
+			CUDA_CHECK(cudaMemcpyAsync(d.H.Get<double>(), U_init, block_bytes, cudaMemcpyHostToDevice, d.stream));
+			if (!d.ApplyA(d.H.Get<double>(), d.V.Get<double>())) {
+				return false;
+			}
 			Subtract<<<NumBlocks(block_size), kThreadsPerBlock, 0, d.stream>>>(block_size, d.V.Get<double>(), d.R.Get<double>());
 		}
 		else {
@@ -974,7 +1110,9 @@ namespace GPBoost {
 		Impl& d = *impl_;
 		const int t = d.t;
 		const int64_t block_size = (int64_t)d.n * t;
-		d.ApplyA(d.H.Get<double>(), d.V.Get<double>());
+		if (!d.ApplyA(d.H.Get<double>(), d.V.Get<double>())) {
+			return false;
+		}
 		// r^T z and h^T A h are written next to each other
 		d.ColumnDots(d.R.Get<double>(), d.Z.Get<double>(), d.H.Get<double>(), d.V.Get<double>(), d.Coefficient(1));
 		StepSize<<<1, kMaxColumns, 0, d.stream>>>(t, d.Coefficient(1), d.Coefficient(2), d.active.Get<unsigned char>(),
@@ -1030,7 +1168,8 @@ namespace GPBoost {
 		}
 		Impl& d = *impl_;
 		d.triangular_solves.reset();
-		for (DeviceBuffer* buffer : { &d.U, &d.R, &d.Z, &d.H, &d.V, &d.tmp, &d.partial, &d.partial_max, &d.coefficients,
+		d.operator_solves.reset();
+		for (DeviceBuffer* buffer : { &d.U, &d.R, &d.Z, &d.H, &d.V, &d.tmp, &d.small, &d.partial, &d.partial_max, &d.coefficients,
 			&d.r_z_new, &d.active, &d.update }) {
 			buffer->Free();
 		}

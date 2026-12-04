@@ -1000,15 +1000,19 @@ namespace GPBoost {
 						sigma_woodbury_preconditioner += (sigma_ip_preconditioner);
 						chol_fact_woodbury_preconditioner_.compute(sigma_woodbury_preconditioner);
 						CheckCholeskyFactorization(chol_fact_woodbury_preconditioner_, "FindModePostRandEffCalcMLLFSVA iterative FITC preconditioner");
+						++fitc_preconditioner_version_;
 					}
 					rhs_part1 = (B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(rhs);
 					rhs_part = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve(rhs_part1);
 					rhs_part2 = (*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * rhs));
 					rhs = rhs_part + rhs_part2;
-					CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
-						chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rhs, mode_update_part, has_NA_or_Inf,
-						cg_max_num_it, it == 0, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
-						cg_convergence_params_);
+					if (!TryCGVIFLaplaceSigmaPlusWinvVecGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs,
+						mode_update_part, has_NA_or_Inf, cg_max_num_it, it == 0)) {
+						CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
+							chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rhs, mode_update_part, has_NA_or_Inf,
+							cg_max_num_it, it == 0, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
+							cg_convergence_params_);
+					}
 					mode_update = information_ll_inv.asDiagonal() * mode_update_part;
 				}
 				if (has_NA_or_Inf) {
@@ -3493,10 +3497,14 @@ namespace GPBoost {
 					vec_t Sigma_d_mll_d_mode = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve((B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(d_mll_d_mode)) +
 						(*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * d_mll_d_mode));
 					vec_t W_SigmaI_plus_W_inv_d_mll_d_mode(dim_mode_);
-					CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_.cwiseInverse(), D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
-						chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, Sigma_d_mll_d_mode, W_SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf,
-						cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
-						cg_convergence_params_);
+					const vec_t information_ll_inv = information_ll_.cwiseInverse();
+					if (!TryCGVIFLaplaceSigmaPlusWinvVecGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, Sigma_d_mll_d_mode,
+						W_SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf, cg_max_num_it_, true)) {
+						CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
+							chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, Sigma_d_mll_d_mode, W_SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf,
+							cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
+							cg_convergence_params_);
+					}
 					SigmaI_plus_W_inv_d_mll_d_mode = information_ll_.cwiseInverse().asDiagonal() * W_SigmaI_plus_W_inv_d_mll_d_mode;
 					if (has_NA_or_Inf) {
 						Log::REDebug(CG_NA_OR_INF_WARNING_GRADIENT_);
@@ -7503,10 +7511,14 @@ namespace GPBoost {
 				Log::REFatal("CalcLogDetStochFSVA: 0's found in the (diagonal) Hessian (or Fisher information) of the negative log-likelihood. "
 					"This is not permitted for the VIF approximation and iterative methods with the '%s' preconditioner. Try using the 'vifdu' preconditioner or the Cholesky decomposition ", cg_preconditioner_type_.c_str());
 			}
-			CGTridiagVIFLaplace_Version_SigmaPlusWinv(information_ll_.cwiseInverse(), D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
-				chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rand_vec_trace_I_, Tdiags_W_SigmaI, Tsubdiags_W_SigmaI, SigmaI_plus_W_inv_Z_,
-				has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_,
-				cg_convergence_params_);
+			const vec_t information_ll_inv = information_ll_.cwiseInverse();
+			if (!TryCGTridiagVIFLaplaceSigmaPlusWinvGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, Tdiags_W_SigmaI,
+				Tsubdiags_W_SigmaI, has_NA_or_Inf, num_data, cg_max_num_it_tridiag)) {
+				CGTridiagVIFLaplace_Version_SigmaPlusWinv(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
+					chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rand_vec_trace_I_, Tdiags_W_SigmaI, Tsubdiags_W_SigmaI, SigmaI_plus_W_inv_Z_,
+					has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_,
+					cg_convergence_params_);
+			}
 		}
 		else {
 			CGTridiagVIFLaplace(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury,
@@ -7601,6 +7613,7 @@ namespace GPBoost {
 						sigma_woodbury += sigma_ip_stable_;
 						chol_fact_woodbury_preconditioner_.compute(sigma_woodbury);
 						CheckCholeskyFactorization(chol_fact_woodbury_preconditioner_, "Vecchia iterative FITC preconditioner");
+						++fitc_preconditioner_version_;
 					}
 					else if (cg_preconditioner_type_ == "vecchia_response") {
 						sp_mat_t B_vecchia;
@@ -7735,6 +7748,7 @@ namespace GPBoost {
 					sigma_woodbury += sigma_ip_stable_;
 					chol_fact_woodbury_preconditioner_.compute(sigma_woodbury);
 					CheckCholeskyFactorization(chol_fact_woodbury_preconditioner_, "Vecchia iterative FITC determinant preconditioner");
+					++fitc_preconditioner_version_;
 				}
 				rand_vec_trace_P_ = chol_ip_cross_cov_.transpose() * rand_vec_trace_I2_ + diagonal_approx_preconditioner_.cwiseSqrt().asDiagonal() * rand_vec_trace_I_;
 			}
