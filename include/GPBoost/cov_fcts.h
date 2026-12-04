@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
@@ -31,6 +32,32 @@ namespace GPBoost {
 
 	template<typename T_mat>
 	class RECompGP;
+
+	/*!
+	* \brief Upper bound for an estimated smoothness parameter of a Matern covariance function, also for the smoothness nu of the
+	*		'space_time_gneiting' covariance function. The likelihood is practically constant in the smoothness for such large values,
+	*		for which the Matern covariance is practically the Gaussian one, and the cost of the Matern correlation grows with it
+	*/
+	const double MAX_ESTIMATED_MATERN_SHAPE = 100.;
+
+	/*!
+	* \brief Time step for the 'space_time_gneiting' covariance function: the median gap between consecutive distinct time points
+	*		(the grid step for gridded times)
+	* \param times Time coordinates (any order, duplicates allowed)
+	* \return Time step, 0 if there are fewer than two distinct time points
+	*/
+	inline double GneitingTimeStep(std::vector<double> times) {
+		std::sort(times.begin(), times.end());
+		times.erase(std::unique(times.begin(), times.end()), times.end());
+		if (times.size() < 2) {
+			return(0.);
+		}
+		std::vector<double> time_gaps(times.size() - 1);
+		for (int i = 1; i < (int)times.size(); ++i) {
+			time_gaps[i - 1] = times[i] - times[i - 1];
+		}
+		return(GPBoost::CalculateMedianPartiallySortInput<std::vector<double>>(time_gaps));
+	}
 
 	/*!
 	* \brief This class implements the covariance functions used for the Gaussian proceses
@@ -65,7 +92,8 @@ namespace GPBoost {
 			is_ar1_multifidelity_(other.is_ar1_multifidelity_),
 			base_cov_fct_type_(other.base_cov_fct_type_),
 			num_cov_par_base_(other.num_cov_par_base_),
-			dim_coordinates_(other.dim_coordinates_)
+			dim_coordinates_(other.dim_coordinates_),
+			grad_natural_scale_gneiting_(other.grad_natural_scale_gneiting_)
 		{
 			if (other.base_cov_function_low_) {
 				base_cov_function_low_ = std::make_shared<CovFunction<T_mat>>(*other.base_cov_function_low_);
@@ -477,7 +505,7 @@ namespace GPBoost {
 		}//CheckPars
 
 		/*!
-		* \brief Messages about a large smoothness parameter: a warning if an estimated one is at its upper bound 'MAX_ESTIMATED_MATERN_SHAPE_'
+		* \brief Messages about a large smoothness parameter: a warning if an estimated one is at its upper bound 'MAX_ESTIMATED_MATERN_SHAPE'
 		*		and, for a Matern covariance function, otherwise an information if it is larger than 'LARGE_SHAPE_WARNING_THRESHOLD_'
 		* \param pars Covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is
@@ -511,9 +539,10 @@ namespace GPBoost {
 			}
 			const bool smoothness_is_estimated = estimate_par_index != nullptr && estimate_par_index[ind_smoothness] > 0;
 			if (cov_fct_type_ == "space_time_gneiting") {
-				if (smoothness_is_estimated && pars[ind_smoothness] >= MAX_ESTIMATED_MATERN_SHAPE_ && !warning_given) {
+				// 0.99 * bound since the coordinates of 'GneitingCovParsToOptimCoords' (optim_utils.h) keep nu below the bound
+				if (smoothness_is_estimated && pars[ind_smoothness] >= 0.99 * MAX_ESTIMATED_MATERN_SHAPE && !warning_given) {
 					Log::REWarning("The estimated smoothness parameter nu of the 'space_time_gneiting' covariance function is at its upper bound %g, "
-						"where the spatial covariance is practically a Gaussian one ", MAX_ESTIMATED_MATERN_SHAPE_);
+						"where the spatial covariance is practically a Gaussian one ", MAX_ESTIMATED_MATERN_SHAPE);
 					warning_given = true;
 				}
 				return;
@@ -535,10 +564,10 @@ namespace GPBoost {
 			if (cov_fct_type_ == "matern" || cov_fct_type_ == "matern_estimate_shape") {
 				gaussian_cov_function = "gaussian";
 			}
-			if (smoothness_is_estimated && smoothness >= MAX_ESTIMATED_MATERN_SHAPE_) {
+			if (smoothness_is_estimated && smoothness >= MAX_ESTIMATED_MATERN_SHAPE) {
 				if (!warning_given) {
 					Log::REWarning("The estimated smoothness parameter is at its upper bound %g. A Matern covariance function with an infinite smoothness "
-						"is a Gaussian one: consider the '%s' covariance function ", MAX_ESTIMATED_MATERN_SHAPE_, gaussian_cov_function.c_str());
+						"is a Gaussian one: consider the '%s' covariance function ", MAX_ESTIMATED_MATERN_SHAPE, gaussian_cov_function.c_str());
 					warning_given = true;
 				}
 			}
@@ -581,8 +610,20 @@ namespace GPBoost {
 		}//end CorrelationMostDistantCoords
 
 		/*!
+		* \brief Set whether the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and delta are on the
+		*		natural scale instead of the log-scale. This is used while the covariance parameters are optimized in the coordinates
+		*		of 'GneitingCovParsFromOptimCoords' in optim_utils.h, in which these gradients are needed on the natural scale
+		*		(beta can be zero)
+		* \param grad_natural_scale If true, the gradients w.r.t. alpha, beta, and delta are on the natural scale
+		*/
+		void SetGradNaturalScaleGneiting(bool grad_natural_scale) {
+			CHECK(!grad_natural_scale || cov_fct_type_ == "space_time_gneiting");
+			grad_natural_scale_gneiting_ = grad_natural_scale;
+		}
+
+		/*!
 		* \brief Cap parameters: alpha and beta of 'space_time_gneiting' at 1, the largest valid value, and an estimated smoothness
-		*		parameter at 'MAX_ESTIMATED_MATERN_SHAPE_'
+		*		parameter at 'MAX_ESTIMATED_MATERN_SHAPE'
 		* \param pars Vector with covariance parameters
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is. The bound of the smoothness
 		*		applies only to an estimated smoothness and not to a fixed or explicitly given one, which can be larger
@@ -616,8 +657,8 @@ namespace GPBoost {
 				ind_smoothness = num_cov_par_ - 1;
 			}
 			if (ind_smoothness >= 0 && estimate_par_index != nullptr && estimate_par_index[ind_smoothness] > 0 &&
-				pars[ind_smoothness] > MAX_ESTIMATED_MATERN_SHAPE_) {
-				pars[ind_smoothness] = MAX_ESTIMATED_MATERN_SHAPE_;
+				pars[ind_smoothness] > MAX_ESTIMATED_MATERN_SHAPE) {
+				pars[ind_smoothness] = MAX_ESTIMATED_MATERN_SHAPE;
 			}
 		}//CapPars
 
@@ -1797,13 +1838,28 @@ namespace GPBoost {
 					pars[1] = 3. / std::pow(med_dist / 2., shape_);
 				}
 				else if (cov_fct_type_ == "space_time_gneiting") {//pars Parameter in the following order : sigma2, a, c, alpha, nu, beta, delta
+					// alpha = beta = delta = 0.5 and a such that the correlation at the time step (and spatial distance zero) is 0.5,
+					//	i.e., (a * time_step^(2 * alpha) + 1)^(-(delta + beta * dim_space / 2)) = 0.5, but at least 0.05 at half the
+					//	median time lag (as for the spatial range c). With almost no temporal correlation at the time step, all
+					//	Vecchia neighbors chosen by correlation can share the time point, and the gradient w.r.t. a, alpha, beta,
+					//	and delta is then almost zero. The lower bound matters when (almost) every location has its own time point,
+					//	since the time step is then about the time span divided by the number of data points
 					int dim_space = (int)coords.cols() - 1;
-					pars[3] = 0.5;//alpha, in the interior since the temporal covariance is analytic for alpha = 1, which can make the covariance matrix almost singular
-					pars[1] = (std::pow(20., 2. / dim_space) - 1.) / std::pow(med_dist_time / 2., 2. * pars[3]);//a, temporal range such that 1 + a * |u|^(2 * alpha) = 20^(2 / d) at half the median distance
+					vec_t time_col = coords.col(0);
+					double time_step = GneitingTimeStep(std::vector<double>(time_col.data(), time_col.data() + time_col.size()));
+					if (time_step < EPSILON_NUMBERS) {
+						time_step = med_dist_time;
+					}
+					const double alpha_init = 0.5, beta_init = 0.5, delta_init = 0.5;
+					const double kappa_init = delta_init + beta_init * dim_space / 2.;
+					const double a_time_step = (std::pow(0.5, -1. / kappa_init) - 1.) / std::pow(time_step, 2. * alpha_init);
+					const double a_med_dist = (std::pow(0.05, -1. / kappa_init) - 1.) / std::pow(med_dist_time / 2., 2. * alpha_init);
+					pars[1] = std::min(a_time_step, a_med_dist);//a
 					pars[2] = 2. * 4.7 / med_dist_space;//c, range such that correlation at 0.05 at half the median distance
+					pars[3] = alpha_init;//alpha, in the interior since the temporal covariance is analytic for alpha = 1, which can make the covariance matrix almost singular
 					pars[4] = 1.5;//nu -> matern 1.5
-					pars[5] = 1.;//beta
-					pars[6] = 1;//delta
+					pars[5] = beta_init;//beta
+					pars[6] = delta_init;//delta
 				}
 				else if (cov_fct_type_ == "gaussian_ard") {
 					for (int ic = 0; ic < (int)coords.cols(); ++ic) {
@@ -2871,6 +2927,9 @@ namespace GPBoost {
 			double d_aux = pars[2] * dist_space / (std::pow(d_aux_time, pars[5] / 2.));// = c * |h| / ( (a*u^(2*alpha) + 1)^(beta/2) )
 			double d_aux2 = pars[0] / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.));// = sigma2 / ( (a*u^(2*alpha) + 1)^(delta + beta*d/2) )
 			double cm = transf_scale ? pars[ind_par + 1] : nugget_var;// multiplicative constant to get gradient on log-scale or backtransform with nugget variance
+			if (transf_scale && grad_natural_scale_gneiting_ && (ind_par == 2 || ind_par == 4 || ind_par == 5)) {//alpha, beta, delta on the natural scale
+				cm = 1.;
+			}
 			if (ind_par == 0 || ind_par == 1 || ind_par == 2 || ind_par == 4 || ind_par == 5) {//a, c, alpha, beta, delta
 				double d_aux_grad = 0., d_aux2_grad = 0.;
 				if (ind_par == 0) {//a
@@ -3401,6 +3460,8 @@ namespace GPBoost {
 		/*! \brief Covariance functions for the low-fidelity process and the high-fidelity discrepancy */
 		std::shared_ptr<CovFunction<T_mat>> base_cov_function_low_;
 		std::shared_ptr<CovFunction<T_mat>> base_cov_function_discrepancy_;
+		/*! \brief If true, the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and delta are on the natural scale (see 'SetGradNaturalScaleGneiting') */
+		bool grad_natural_scale_gneiting_ = false;
 		/*! \brief for calculating finite differences  */
 		const double delta_step_ = 1e-6;// based on https://math.stackexchange.com/questions/815113/is-there-a-general-formula-for-estimating-the-step-size-h-in-numerical-different/819015#819015		
 		/*! \brief List of supported covariance functions */
@@ -3414,12 +3475,6 @@ namespace GPBoost {
 		*/
 		static constexpr int MAX_ORDER_MATERN_HALF_INTEGER_ = 100;
 		const double LARGE_SHAPE_WARNING_THRESHOLD_ = 50.;
-		/*!
-		* \brief Upper bound for an estimated smoothness parameter of a Matern covariance function, also for the smoothness nu of the
-		*		'space_time_gneiting' covariance function. The likelihood is practically constant in the smoothness for such large values,
-		*		for which the Matern covariance is practically the Gaussian one, and the cost of the Matern correlation grows with it
-		*/
-		const double MAX_ESTIMATED_MATERN_SHAPE_ = 100.;
 
 		template<typename>
 		friend class RECompGP;
