@@ -267,6 +267,20 @@ namespace GPBoost {
 				cov_fct_type == "linear");
 		}
 
+		/*!
+		* \brief Returns true if the correlation is a strictly decreasing function of the Euclidean distance between the coordinates
+		*		scaled by the range parameters. The points with the largest correlations are then the nearest points in the scaled coordinates
+		* \param cov_fct_type Type of covariance function (before aliases are resolved)
+		*/
+		static bool CorrelationDecreasesWithScaledDistance(const string_t& cov_fct_type) {
+			return(cov_fct_type == "exponential" || cov_fct_type == "matern" || cov_fct_type == "Matern" ||
+				cov_fct_type == "matern_estimate_shape" || cov_fct_type == "gaussian" || cov_fct_type == "Gaussian" ||
+				cov_fct_type == "powered_exponential" || cov_fct_type == "matern_ard" || cov_fct_type == "Matern_ard" ||
+				cov_fct_type == "exponential_ard" || cov_fct_type == "matern_ard_estimate_shape" || cov_fct_type == "gaussian_ard" ||
+				cov_fct_type == "matern_space_time" || cov_fct_type == "Matern_space_time" || cov_fct_type == "exponential_space_time" ||
+				cov_fct_type == "matern_space_time_estimate_shape");
+		}
+
 		double CovFunctionTaperRange() const {
 			return(taper_range_);
 		}

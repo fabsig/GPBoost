@@ -870,7 +870,8 @@ namespace GPBoost {
 				if (neighbor_selection == "half_random" || neighbor_selection == "half_random_close_neighbors") {
 					seed_random_neighbors = std::uniform_int_distribution<uint32_t>()(gen);
 				}
-#pragma omp parallel for schedule(static)
+				// dynamic schedule: the search of the first points, which have few candidates, passes over more points
+#pragma omp parallel for schedule(dynamic, 256)
 				for (int i = first_i; i < num_data; ++i) {
 					int num_cand_neighbors = std::min<int>({ i, end_search_at + 1 });
 					std::vector<int> neighbors_i;

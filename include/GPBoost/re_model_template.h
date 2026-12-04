@@ -223,7 +223,11 @@ namespace GPBoost {
 				}
 				if (gp_approx_ == "vecchia_correlation_based" || gp_approx_ == "vecchia_correlation") {
 					gp_approx_ = "vecchia";
-					vecchia_neighbor_selection_ = "correlation";
+					// If the correlation decreases with the scaled distance, the neighbors with the largest correlations are the nearest
+					//	neighbors in the scaled coordinates, which the Euclidean search finds faster
+					if (!CovFunction<T_mat>::CorrelationDecreasesWithScaledDistance(cov_fct_strg)) {
+						vecchia_neighbor_selection_ = "correlation";
+					}
 				}
 				if (cov_fct_strg == "space_time_gneiting" || cov_fct_strg.rfind("ar1_mf_", 0) == 0) {
 					if (gp_approx_ == "vecchia") {
@@ -388,10 +392,6 @@ namespace GPBoost {
 					std::vector<den_mat_t> dist_between_neighbors_cluster_i;
 					std::vector<Triplet_t> entries_init_B_cluster_i;
 					std::vector<std::vector<den_mat_t>> z_outer_z_obs_neighbors_cluster_i;
-					if (gp_approx_ == "vecchia" && num_data_per_cluster_[cluster_i] > 300000 && dim_gp_coords_ > 30 && vecchia_neighbor_selection_ != "correlation" && !GPU_use_) {
-						Log::REInfo("Because many high-dimensional GP coordinates are used, we recommend setting gp_approx = 'vecchia_correlation_based'."
-							"This option exploits a cover-tree algorithm to accelerate the Vecchia neighbor search.");
-					}
 					bool Vecchia_calculations_on_RE_scale_cluster_i = false;
 					CreateREComponentsVecchia(num_data_, dim_gp_coords_, data_indices_per_cluster_, cluster_i,
 						num_data_per_cluster_, gp_coords_data, gp_rand_coef_data,
@@ -403,12 +403,12 @@ namespace GPBoost {
 					// The calculations are done on the random effects scale for all clusters if any cluster has duplicate coordinates
 					Vecchia_calculations_on_RE_scale_ = Vecchia_calculations_on_RE_scale_ || Vecchia_calculations_on_RE_scale_cluster_i;
 					only_one_GP_calculations_on_RE_scale_ = Vecchia_calculations_on_RE_scale_;
-					nearest_neighbors_[cluster_i][0] = nearest_neighbors_cluster_i;
-					dist_obs_neighbors_[cluster_i][0] = dist_obs_neighbors_cluster_i;
-					dist_between_neighbors_[cluster_i][0] = dist_between_neighbors_cluster_i;
-					entries_init_B_[cluster_i][0] = entries_init_B_cluster_i;
-					z_outer_z_obs_neighbors_[cluster_i][0] = z_outer_z_obs_neighbors_cluster_i;
-					re_comps_vecchia_[cluster_i][0] = re_comps_cluster_i;
+					nearest_neighbors_[cluster_i][0] = std::move(nearest_neighbors_cluster_i);
+					dist_obs_neighbors_[cluster_i][0] = std::move(dist_obs_neighbors_cluster_i);
+					dist_between_neighbors_[cluster_i][0] = std::move(dist_between_neighbors_cluster_i);
+					entries_init_B_[cluster_i][0] = std::move(entries_init_B_cluster_i);
+					z_outer_z_obs_neighbors_[cluster_i][0] = std::move(z_outer_z_obs_neighbors_cluster_i);
+					re_comps_vecchia_[cluster_i][0] = std::move(re_comps_cluster_i);
 				}//end gp_approx_ == "vecchia"
 				if ((gp_approx_ != "vecchia" && gp_approx_ != "full_scale_vecchia" && gp_approx_ != "fitc" && gp_approx_ != "full_scale_tapering") ||
 					grouped_RE_and_vecchia_GP_) {
