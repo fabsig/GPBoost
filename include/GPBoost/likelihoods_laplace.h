@@ -222,31 +222,78 @@ namespace GPBoost {
 			use_ZtWZ_contrib_ = num_contrib <= max_contrib_per_nonzero * Zt.nonZeros() &&
 				num_contrib <= std::numeric_limits<int>::max();
 			if (use_ZtWZ_contrib_) {
-				SigmaI_plus_ZtWZ_pattern_ = SigmaI + sp_mat_t(Zt * Zt.transpose());
-				SigmaI_plus_ZtWZ_pattern_.makeCompressed();
-				const int* outer = SigmaI_plus_ZtWZ_pattern_.outerIndexPtr();
-				const int* inner = SigmaI_plus_ZtWZ_pattern_.innerIndexPtr();
+				CHECK(SigmaI.rows() == Zt.rows());
+				const int num_rows = (int)Zt.rows();
+				// The observations i with Z^T(l, i) != 0 for every row l of Z^T, in increasing order, and the positions of these
+				//	entries in the values of Z^T (counting sort of the entries by their rows). Column l of Z^T W Z only depends on
+				//	these observations, so that the columns of the pattern and their contributions are determined in parallel
+				std::vector<int> row_start(num_rows + 1, 0);
+				for (int i = 0; i < (int)Zt.outerSize(); ++i) {
+					for (sp_mat_t::InnerIterator it(Zt, i); it; ++it) {
+						row_start[it.row() + 1]++;
+					}
+				}
+				for (int l = 0; l < num_rows; ++l) {
+					row_start[l + 1] += row_start[l];
+				}
+				std::vector<int> row_obs(row_start[num_rows]);
+				std::vector<int> row_pos(row_start[num_rows]);
+				std::vector<int> next_in_row(row_start.begin(), row_start.end() - 1);
+				for (int i = 0; i < (int)Zt.outerSize(); ++i) {
+					for (sp_mat_t::InnerIterator it(Zt, i); it; ++it) {
+						const int r = next_in_row[it.row()]++;
+						row_obs[r] = i;
+						row_pos[r] = (int)(&it.value() - Zt.valuePtr());
+					}
+				}
+				// Rows of the entries of column l of Sigma^-1 + Z^T Z, in increasing order
+				auto rows_of_column = [&](int l, std::vector<int>& rows) {
+					rows.assign(SigmaI_inner.begin() + SigmaI_outer[l], SigmaI_inner.begin() + SigmaI_outer[l + 1]);
+					for (int r = row_start[l]; r < row_start[l + 1]; ++r) {
+						for (sp_mat_t::InnerIterator a(Zt, row_obs[r]); a; ++a) {
+							rows.push_back((int)a.row());
+						}
+					}
+					std::sort(rows.begin(), rows.end());
+					rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+				};
+				// The columns differ in their numbers of observations, hence the dynamic schedules below
+				SigmaI_plus_ZtWZ_pattern_.resize(num_rows, num_rows);
+				int* outer = SigmaI_plus_ZtWZ_pattern_.outerIndexPtr();// zero after resize()
+#pragma omp parallel
+				{
+					std::vector<int> rows;
+#pragma omp for schedule(dynamic, 64)
+					for (int l = 0; l < num_rows; ++l) {
+						rows_of_column(l, rows);
+						outer[l + 1] = (int)rows.size();
+					}
+				}
+				for (int l = 0; l < num_rows; ++l) {
+					outer[l + 1] += outer[l];
+				}
+				const int num_entries = outer[num_rows];
+				SigmaI_plus_ZtWZ_pattern_.resizeNonZeros(num_entries);
+				int* inner = SigmaI_plus_ZtWZ_pattern_.innerIndexPtr();
+				std::fill(SigmaI_plus_ZtWZ_pattern_.valuePtr(), SigmaI_plus_ZtWZ_pattern_.valuePtr() + num_entries, 0.);
 				auto position = [outer, inner](int row, int col) {
 					return (int)(std::lower_bound(inner + outer[col], inner + outer[col + 1], row) - inner);
 				};
-				// Since the pattern is symmetric, its row-major storage has the same arrays, and position p there is the
-				//	entry (l, k) if it is the entry (k, l) in the column-major storage
-				SigmaI_pos_in_pattern_.resize(SigmaI_inner.size());
-				SigmaI_pos_in_pattern_rm_.resize(SigmaI_inner.size());
-				for (int l = 0; l < (int)SigmaI.outerSize(); ++l) {
-					for (int q = SigmaI_outer[l]; q < SigmaI_outer[l + 1]; ++q) {
-						SigmaI_pos_in_pattern_[q] = position(SigmaI_inner[q], l);
-						SigmaI_pos_in_pattern_rm_[q] = position(l, SigmaI_inner[q]);
-					}
-				}
 				// Contributions Z^T(k, i) W_i Z(i, l) of observation i to the entry (k, l), sorted by the entries and, within an
-				//	entry, by the observations (counting sort in two passes over the observations)
-				const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
+				//	entry, by the observations (counting sort in two passes over the columns, each of which only writes the counts
+				//	and the contributions of its own entries)
 				ZtWZ_contrib_start_.assign(num_entries + 1, 0);
-				for (int i = 0; i < (int)Zt.outerSize(); ++i) {
-					for (sp_mat_t::InnerIterator a(Zt, i); a; ++a) {
-						for (sp_mat_t::InnerIterator b(Zt, i); b; ++b) {
-							ZtWZ_contrib_start_[position((int)a.row(), (int)b.row()) + 1]++;
+#pragma omp parallel
+				{
+					std::vector<int> rows;
+#pragma omp for schedule(dynamic, 64)
+					for (int l = 0; l < num_rows; ++l) {
+						rows_of_column(l, rows);
+						std::copy(rows.begin(), rows.end(), inner + outer[l]);
+						for (int r = row_start[l]; r < row_start[l + 1]; ++r) {
+							for (sp_mat_t::InnerIterator a(Zt, row_obs[r]); a; ++a) {
+								ZtWZ_contrib_start_[position((int)a.row(), l) + 1]++;
+							}
 						}
 					}
 				}
@@ -256,15 +303,27 @@ namespace GPBoost {
 				ZtWZ_contrib_obs_.resize(num_contrib);
 				ZtWZ_contrib_pos_row_.resize(num_contrib);
 				ZtWZ_contrib_pos_col_.resize(num_contrib);
-				std::vector<int> next(ZtWZ_contrib_start_.begin(), ZtWZ_contrib_start_.end() - 1);
-				for (int i = 0; i < (int)Zt.outerSize(); ++i) {
-					for (sp_mat_t::InnerIterator a(Zt, i); a; ++a) {
-						for (sp_mat_t::InnerIterator b(Zt, i); b; ++b) {
-							const int k = next[position((int)a.row(), (int)b.row())]++;
-							ZtWZ_contrib_obs_[k] = i;
+				std::vector<int> next_in_entry(ZtWZ_contrib_start_.begin(), ZtWZ_contrib_start_.end() - 1);
+#pragma omp parallel for schedule(dynamic, 64)
+				for (int l = 0; l < num_rows; ++l) {
+					for (int r = row_start[l]; r < row_start[l + 1]; ++r) {
+						for (sp_mat_t::InnerIterator a(Zt, row_obs[r]); a; ++a) {
+							const int k = next_in_entry[position((int)a.row(), l)]++;
+							ZtWZ_contrib_obs_[k] = row_obs[r];
 							ZtWZ_contrib_pos_row_[k] = (int)(&a.value() - Zt.valuePtr());
-							ZtWZ_contrib_pos_col_[k] = (int)(&b.value() - Zt.valuePtr());
+							ZtWZ_contrib_pos_col_[k] = row_pos[r];
 						}
+					}
+				}
+				// Since the pattern is symmetric, its row-major storage has the same arrays, and position p there is the
+				//	entry (l, k) if it is the entry (k, l) in the column-major storage
+				SigmaI_pos_in_pattern_.resize(SigmaI_inner.size());
+				SigmaI_pos_in_pattern_rm_.resize(SigmaI_inner.size());
+#pragma omp parallel for schedule(static)
+				for (int l = 0; l < (int)SigmaI.outerSize(); ++l) {
+					for (int q = SigmaI_outer[l]; q < SigmaI_outer[l + 1]; ++q) {
+						SigmaI_pos_in_pattern_[q] = position(SigmaI_inner[q], l);
+						SigmaI_pos_in_pattern_rm_[q] = position(l, SigmaI_inner[q]);
 					}
 				}
 			}
