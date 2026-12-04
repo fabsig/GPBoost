@@ -131,6 +131,34 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params);
 
 	/*!
+	* \brief Several systems (Sigma + W^-1) u = rhs, each as CGVIFLaplaceSigmaPlusWinvVecGPU() with a starting value of 0 solves it
+	*		and without reporting non-convergence, solved together on the GPU as in CGVecchiaLaplaceVecsGPU()
+	* \param rhs Right-hand sides (n x at least num_columns)
+	* \param num_columns Number of systems
+	* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
+	* \param[out] NA_or_Inf_found For every system, as in CGVIFLaplace_Version_SigmaPlusWinvVec()
+	* \return False if the GPU cannot be used; the caller then solves the systems on the CPU
+	*/
+	bool CGVIFLaplaceSigmaPlusWinvVecsGPU(CGDevice& device,
+		const vec_t& diag_W_inv,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const sp_mat_rm_t& B_rm,
+		const den_mat_t& chol_ip_cross_cov,
+		int64_t operator_version,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+		const den_mat_t& cross_cov_preconditioner,
+		const vec_t& FITC_W_inv,
+		int64_t preconditioner_version,
+		const den_mat_t& rhs,
+		int num_columns,
+		den_mat_t& U,
+		std::vector<bool>& NA_or_Inf_found,
+		int p,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
 	* \brief CGTridiagVIFLaplace_Version_SigmaPlusWinv() with the "fitc" preconditioner on the GPU, for at most
 	*		CGDevice::MaxColumns() right-hand sides. Parameters and return value as in CGVIFLaplaceSigmaPlusWinvVecGPU() and
 	*		CGTridiagVIFLaplace_Version_SigmaPlusWinv()

@@ -371,6 +371,102 @@ namespace GPBoost {
 			Tsubdiags = std::move(Tsubdiags_device);
 			return true;
 		}
+
+		/*!
+		* \brief Iterations of single-vector conjugate gradient algorithms for several right-hand sides on the device, whose operators
+		*		have been uploaded: the systems are solved together in blocks of at most CGDevice::MaxColumns() columns, every system
+		*		with the checks and the stopping rule of the single-vector algorithm, and starting from 0
+		* \param rhs Right-hand sides (n x at least num_columns)
+		* \param num_columns Number of systems
+		* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
+		* \param p Maximal number of iterations
+		* \param conv_params Stopping rule
+		* \param THRESHOLD_ZERO_RHS_CG Threshold for a right-hand side that is treated as 0
+		* \param[out] NA_or_Inf Whether NA or Inf has occurred in a system
+		* \param[out] converged Whether a system has met the stopping rule within p iterations
+		* \param[out] steps Number of iterations of a system
+		* \return False if the GPU has failed
+		*/
+		bool RunSeveralRHS(CGDevice& device,
+			const den_mat_t& rhs,
+			int num_columns,
+			den_mat_t& U,
+			int p,
+			const CGConvergenceParams& conv_params,
+			const double THRESHOLD_ZERO_RHS_CG,
+			std::vector<bool>& NA_or_Inf,
+			std::vector<bool>& converged,
+			std::vector<int>& steps) {
+			const int n = (int)rhs.rows();
+			const int max_columns = CGDevice::MaxColumns();
+			for (int first = 0; first < num_columns; first += max_columns) {
+				const int t = std::min(max_columns, num_columns - first);
+				// The checks of the right-hand sides of the single-vector algorithm. A column that is not iterated on keeps the solution 0
+				std::vector<unsigned char> active(t, 1);
+				vec_t rhs_norms(t);
+				int num_active = 0;
+				for (int i = 0; i < t; ++i) {
+					const int col = first + i;
+					const vec_t rhs_col = rhs.col(col);
+					rhs_norms[i] = SafeNorm(rhs_col);
+					bool NA_or_Inf_col = false;
+					if (!RhsNeedsCG(rhs_col, rhs_norms[i], conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf_col)) {
+						active[i] = 0;
+					}
+					NA_or_Inf[col] = NA_or_Inf_col;
+					num_active += active[i];
+				}
+				// u = 0, r = rhs, z = P^(-1) r, h = z
+				if (!device.Begin(t, rhs.data() + (int64_t)first * n, nullptr) || !device.InitializeSearchDirection() ||
+					!device.SetActiveColumns(active.data())) {
+					return false;
+				}
+				CGStepCoefficients coefficients;
+				for (int j = 0; j < p && num_active > 0; ++j) {
+					// u is not updated in a step with a non-positive h^T A h, as on the CPU
+					if (!device.Step(true, coefficients)) {
+						return false;
+					}
+					const int num_active_before = num_active;
+					for (int i = 0; i < t; ++i) {
+						if (!active[i]) {
+							continue;
+						}
+						const int col = first + i;
+						steps[col] = j + 1;
+						const double h_A_h = coefficients.h_A_h[i];
+						const double r_norm = std::sqrt(coefficients.r_sum_squares[i]);
+						if (!(h_A_h > 0. && std::isfinite(h_A_h)) || std::isnan(r_norm) || std::isinf(r_norm)) {
+							NA_or_Inf[col] = true;
+							active[i] = 0;
+							--num_active;
+						}
+						else if (conv_params.HasConverged(r_norm, rhs_norms[i])) {
+							active[i] = 0;
+							--num_active;
+						}
+					}
+					if (num_active == 0) {
+						break;
+					}
+					if (num_active < num_active_before && !device.SetActiveColumns(active.data())) {
+						return false;
+					}
+					if (!device.UpdateSearchDirection()) {
+						return false;
+					}
+				}
+				for (int i = 0; i < t; ++i) {
+					if (active[i]) {
+						converged[first + i] = false;
+					}
+				}
+				if (!device.DownloadSolution(U.data() + (int64_t)first * n)) {
+					return false;
+				}
+			}
+			return true;
+		}
 	}
 
 	bool CGVecchiaLaplaceVecGPU(CGDevice& device,
@@ -451,84 +547,16 @@ namespace GPBoost {
 		std::vector<bool> NA_or_Inf(num_columns, false);
 		std::vector<bool> converged(num_columns, true);
 		std::vector<int> steps(num_columns, 0);
-		bool max_iterations_reached = false;
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
-		if (!UploadVecchiaOperators(device, diag_W, B_rm, B_t_D_inv_rm, factors_version, D_inv_plus_W_B_rm, preconditioner_version)) {
+		if (!UploadVecchiaOperators(device, diag_W, B_rm, B_t_D_inv_rm, factors_version, D_inv_plus_W_B_rm, preconditioner_version) ||
+			!RunSeveralRHS(device, rhs, num_columns, U, p, conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf, converged, steps)) {
 			return false;
-		}
-		const int max_columns = CGDevice::MaxColumns();
-		for (int first = 0; first < num_columns; first += max_columns) {
-			const int t = std::min(max_columns, num_columns - first);
-			// The checks of the right-hand sides of CGVecchiaLaplaceVec(). A column that is not iterated on keeps the solution 0
-			std::vector<unsigned char> active(t, 1);
-			vec_t rhs_norms(t);
-			int num_active = 0;
-			for (int i = 0; i < t; ++i) {
-				const int col = first + i;
-				const vec_t rhs_col = rhs.col(col);
-				rhs_norms[i] = SafeNorm(rhs_col);
-				bool NA_or_Inf_col = false;
-				if (!RhsNeedsCG(rhs_col, rhs_norms[i], conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf_col)) {
-					active[i] = 0;
-				}
-				NA_or_Inf[col] = NA_or_Inf_col;
-				num_active += active[i];
-			}
-			// u = 0, r = rhs, z = P^(-1) r, h = z
-			if (!device.Begin(t, rhs.data() + (int64_t)first * n, nullptr) || !device.InitializeSearchDirection() ||
-				!device.SetActiveColumns(active.data())) {
-				return false;
-			}
-			CGStepCoefficients coefficients;
-			for (int j = 0; j < p && num_active > 0; ++j) {
-				// u is not updated in a step with a non-positive h^T A h, as on the CPU
-				if (!device.Step(true, coefficients)) {
-					return false;
-				}
-				const int num_active_before = num_active;
-				for (int i = 0; i < t; ++i) {
-					if (!active[i]) {
-						continue;
-					}
-					const int col = first + i;
-					steps[col] = j + 1;
-					const double h_A_h = coefficients.h_A_h[i];
-					const double r_norm = std::sqrt(coefficients.r_sum_squares[i]);
-					if (!(h_A_h > 0. && std::isfinite(h_A_h)) || std::isnan(r_norm) || std::isinf(r_norm)) {
-						NA_or_Inf[col] = true;
-						active[i] = 0;
-						--num_active;
-					}
-					else if (conv_params.HasConverged(r_norm, rhs_norms[i])) {
-						active[i] = 0;
-						--num_active;
-					}
-				}
-				if (num_active == 0) {
-					break;
-				}
-				if (num_active < num_active_before && !device.SetActiveColumns(active.data())) {
-					return false;
-				}
-				if (!device.UpdateSearchDirection()) {
-					return false;
-				}
-			}
-			for (int i = 0; i < t; ++i) {
-				if (active[i]) {
-					converged[first + i] = false;
-					max_iterations_reached = true;
-				}
-			}
-			if (!device.DownloadSolution(U.data() + (int64_t)first * n)) {
-				return false;
-			}
 		}
 		NA_or_Inf_found = NA_or_Inf;
 		num_cg_steps = steps;
 		cg_converged = converged;
-		if (max_iterations_reached) {
+		if (std::find(converged.begin(), converged.end(), false) != converged.end()) {
 			Log::REDebug("CGVecchiaLaplaceVecsGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i) "
 				"for some right-hand sides. You might increase 'cg_max_num_it' ", p);
 		}
@@ -632,6 +660,48 @@ namespace GPBoost {
 		}
 		return true;
 	} // end CGVIFLaplaceSigmaPlusWinvVecGPU
+
+	bool CGVIFLaplaceSigmaPlusWinvVecsGPU(CGDevice& device,
+		const vec_t& diag_W_inv,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const sp_mat_rm_t& B_rm,
+		const den_mat_t& chol_ip_cross_cov,
+		int64_t operator_version,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
+		const den_mat_t& cross_cov_preconditioner,
+		const vec_t& FITC_W_inv,
+		int64_t preconditioner_version,
+		const den_mat_t& rhs,
+		int num_columns,
+		den_mat_t& U,
+		std::vector<bool>& NA_or_Inf_found,
+		int p,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const CGConvergenceParams& convergence_params) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_cg_several_rhs");
+		const int n = (int)B_rm.rows();
+		CHECK(rhs.rows() == n && U.rows() == n && num_columns <= rhs.cols() && num_columns <= U.cols());
+		p = std::min(p, (int)B_rm.cols());
+		CGConvergenceParams conv_params(convergence_params);
+		conv_params.delta_conv = delta_conv;
+		std::vector<bool> NA_or_Inf(num_columns, false);
+		std::vector<bool> converged(num_columns, true);
+		std::vector<int> steps(num_columns, 0);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		DeviceSolveScope solve_scope(device);
+		if (!UploadVIFOperators(device, diag_W_inv, D_inv_B_rm, B_rm, chol_ip_cross_cov, operator_version,
+			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, FITC_W_inv, preconditioner_version) ||
+			!RunSeveralRHS(device, rhs, num_columns, U, p, conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf, converged, steps)) {
+			return false;
+		}
+		NA_or_Inf_found = NA_or_Inf;
+		// as CGVIFLaplace_Version_SigmaPlusWinvVec() when it runs in parallel for several systems, non-convergence is not reported
+		return true;
+	} // end CGVIFLaplaceSigmaPlusWinvVecsGPU
 
 	bool CGTridiagVIFLaplaceSigmaPlusWinvGPU(CGDevice& device,
 		const vec_t& diag_W_inv,

@@ -6085,8 +6085,9 @@ namespace GPBoost {
 					sim_pred_cov_neg.resize(num_pred, num_sim_var_pred);
 				}
 				// The first num_sim_var_pred simulated vectors are used for the predictive covariance matrix and the predictive
-				//	variances, and the following num_post_samples vectors are posterior samples. The vectors are simulated in batches
-				//	of 16 vectors per thread, and the vectors of a batch are assigned to the threads in turn (schedule(static, 1)).
+				//	variances, and the following num_post_samples vectors are posterior samples. On the CPU, the vectors are simulated
+				//	in batches of 16 vectors per thread, and the vectors of a batch are assigned to the threads in turn
+				//	(schedule(static, 1)); on the GPU, the systems of a batch of CGDevice::MaxColumns() vectors are solved together.
 				//	Every vector has its own random number generator, so that the vectors do not depend on the number of threads.
 				//	For the (co-)variances, it depends on the seed of the model and the index of the vector, so that repeated
 				//	predictions give the same result, independently of whether posterior samples are requested. For a posterior
@@ -6096,138 +6097,133 @@ namespace GPBoost {
 				//	each batch with a matrix product. This needs one dense num_pred x num_pred matrix instead of one per thread, and
 				//	it does not depend on the order in which the threads finish. 'Predict()' limits num_sim such that the ends of
 				//	the batches cannot overflow
-				const int batch_size = 16 * num_threads;
 				const int num_sim = num_sim_var_pred + num_post_samples;
 				const bool sum_sim_pred_cov_in_batches = calc_pred_cov && !store_sim_pred_cov;
 				den_mat_t sim_pred_cov_batch;
-				if (sum_sim_pred_cov_in_batches) {
-					sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
-				}
 				// The sums of the squares of the threads are allocated at their first vector, so that threads without vectors
 				//	need no memory ('AddPartialSumsOfThreads()' skips empty sums)
 				std::vector<vec_t> pred_var_of_thread(num_threads);
-#pragma omp parallel
-				{
-					int thread_nb;
-#ifdef _OPENMP
-					thread_nb = omp_get_thread_num();
-#else
-					thread_nb = 0;
-#endif
-					vec_t& pred_var_private = pred_var_of_thread[thread_nb];
-					for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
-						const int batch_end = std::min(batch_start + batch_size, num_sim);
-#pragma omp for schedule(static, 1) reduction(||:na_inf_flag_4)
-						for (int i = batch_start; i < batch_end; ++i) {
-							const bool is_post_sample = i >= num_sim_var_pred;
-							RNG_t rng = is_post_sample ? RNGForPosteriorSample(base_seed, run_id, i - num_sim_var_pred) :
-								RNGForPredictiveVarianceSimulation(seed_rand_vec_trace_, i);
-							//z_i ~ N(0,I)
-							vec_t rand_vec_pred_I_1(dim_mode_), rand_vec_pred_I_2(dim_mode_), rand_vec_pred_I_3((*cross_cov).cols());
-							std::normal_distribution<double> ndist(0.0, 1.0);
-							for (int j = 0; j < dim_mode_; j++) {
-								rand_vec_pred_I_1(j) = ndist(rng);
-								rand_vec_pred_I_2(j) = ndist(rng);
+				// Simulates z_i ~ N(0, Sigma^-1 + W) of simulation i and, if W has negative values, z_2 ~ N(0, W_-) with the following
+				//	draws of the random number generator of the simulation
+				auto simulate_rhs = [&](int i, vec_t& rand_vec_pred_SigmaI_plus_W, vec_t& rand_vec_pred_W_neg) {
+					const bool is_post_sample = i >= num_sim_var_pred;
+					RNG_t rng = is_post_sample ? RNGForPosteriorSample(base_seed, run_id, i - num_sim_var_pred) :
+						RNGForPredictiveVarianceSimulation(seed_rand_vec_trace_, i);
+					//z_i ~ N(0,I)
+					vec_t rand_vec_pred_I_1(dim_mode_), rand_vec_pred_I_2(dim_mode_), rand_vec_pred_I_3((*cross_cov).cols());
+					std::normal_distribution<double> ndist(0.0, 1.0);
+					for (int j = 0; j < dim_mode_; j++) {
+						rand_vec_pred_I_1(j) = ndist(rng);
+						rand_vec_pred_I_2(j) = ndist(rng);
+					}
+					for (int j = 0; j < (*cross_cov).cols(); j++) {
+						rand_vec_pred_I_3(j) = ndist(rng);
+					}
+					//z_i ~ N(0,Sigma) (not possible to sample directly from Sigma^{-1})
+					vec_t Sigma_sqrt_rand_vec = chol_ip_cross_cov.transpose() * rand_vec_pred_I_3;
+					vec_t D_sqrt = D_inv_rm_.diagonal().cwiseInverse().cwiseSqrt();
+					Sigma_sqrt_rand_vec += B_rm_.triangularView<Eigen::UpLoType::UnitLower>().solve(D_sqrt.cwiseProduct(rand_vec_pred_I_1));
+					//z_i ~ N(0,Sigma^{-1})
+					vec_t Bt_D_inv_Sigma_sqrt_rand_vec = B_t_D_inv_rm_ * (B_rm_ * Sigma_sqrt_rand_vec);
+					vec_t Sigma_inv_Sigma_sqrt_rand_vec = Bt_D_inv_Sigma_sqrt_rand_vec - Bt_D_inv_B_cross_cov * chol_fact_sigma_woodbury.solve((*cross_cov).transpose() * Bt_D_inv_Sigma_sqrt_rand_vec);
+					//z_i ~ N(0,(Sigma^{-1} + W))
+					rand_vec_pred_SigmaI_plus_W = Sigma_inv_Sigma_sqrt_rand_vec + W_diag_sqrt.cwiseProduct(rand_vec_pred_I_2);
+					if (information_has_negative_values && i < num_sim_var_pred) {
+						//z_2 ~ N(0, W_-): the sample (co-)variance of the corresponding predictions is subtracted, see above
+						for (int j = 0; j < dim_mode_; j++) {
+							rand_vec_pred_I_2(j) = ndist(rng);
+						}
+						rand_vec_pred_W_neg = W_neg_diag_sqrt.cwiseProduct(rand_vec_pred_I_2);
+					}
+				};
+				// Sigma z, the right-hand side of (Sigma + W^-1) u = Sigma z, whose solution gives (Sigma^-1 + W)^-1 z = W^-1 u, for the
+				//	"fitc" preconditioner
+				auto Sigma_times = [&](const vec_t& z) {
+					vec_t rhs_part1 = (B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(z);
+					vec_t rhs_part = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve(rhs_part1);
+					vec_t rhs_part2 = (*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * z));
+					return (vec_t)(rhs_part + rhs_part2);
+				};
+				// (Sigma + W^-1) u = rhs on the CPU with the "fitc" preconditioner
+				auto solve_fitc_system_on_cpu = [&](const vec_t& rhs, vec_t& u, bool& has_NA_or_Inf) {
+					CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
+						chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rhs, u, has_NA_or_Inf,
+						cg_max_num_it_, true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
+						cg_convergence_params_pred_);
+				};
+				// (Sigma^-1 + W)^-1 z on the CPU
+				auto solve_on_cpu = [&](const vec_t& z, vec_t& rand_vec_pred_SigmaI_plus_W_inv, bool& has_NA_or_Inf) {
+					if (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none") {
+						// W_D_inv_inv, sigma_woodbury_woodbury_ and chol_fact_sigma_woodbury_woodbury_ are loop-invariant and are
+						// computed once BEFORE this parallel region (hoisted block above). They must not be recomputed here:
+						// writing to these shared members from every thread is a data race, and CheckCholeskyFactorization()
+						// calls Log::REFatal(), which is not thread-safe (intermittently segfaulted / printed the 'VIF Woodbury
+						// matrix' Cholesky error twice).
+						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
+							chol_fact_sigma_woodbury_woodbury_, z, rand_vec_pred_SigmaI_plus_W_inv, has_NA_or_Inf, cg_max_num_it_,
+							true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
+							cg_convergence_params_pred_);
+					}
+					else if (cg_preconditioner_type_ == "fitc") {
+						vec_t rand_vec_pred_SigmaI_plus_W_inv_interim(dim_mode_);
+						solve_fitc_system_on_cpu(Sigma_times(z), rand_vec_pred_SigmaI_plus_W_inv_interim, has_NA_or_Inf);
+						rand_vec_pred_SigmaI_plus_W_inv = information_ll_inv.asDiagonal() * rand_vec_pred_SigmaI_plus_W_inv_interim;
+					}
+				};
+				// Adds the predictions of simulation i with (Sigma^-1 + W)^-1 z_i to the (co-)variances and the posterior samples, and
+				//	those with (Sigma^-1 + W)^-1 z_2 if W has negative values. Returns true if NA or Inf has occurred in the latter solve
+				auto add_simulation = [&](int i, int batch_start, const vec_t& rand_vec_pred_SigmaI_plus_W_inv, const vec_t& rand_vec_pred_W_neg,
+					vec_t& pred_var_private) {
+					bool has_NA_or_Inf = false;
+					vec_t sigma_woodbury_vec = (*cross_cov) * chol_fact_sigma_woodbury.solve(Bt_D_inv_B_cross_cov.transpose() * rand_vec_pred_SigmaI_plus_W_inv);
+					//z_i ~ N(0, (Sigma_pm Sigma_ip^-1 Sigma_mn - B_p^-1 B_po (B_o^T D_o^-1 B_o)^-1) Sigma^{-1} (Sigma^{-1} + W)^{-1} Sigma^{-1} (Sigma_nm Sigma_ip^-1 Sigma_mp - (B_o^T D_o^-1 B_o)^-1 B_po^T B_p^-1 ))
+					vec_t sigma_pred_sigma_inv_vec = cross_cov_pred_ip * chol_fact_sigma_ip.solve(Bt_D_inv_B_cross_cov.transpose() * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec));
+					vec_t sigmSigmaI_modechiSigmaI_mode = Bpo_rm * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec);
+					if (!CondObsOnly) {
+						TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, sigmSigmaI_modechiSigmaI_mode, sigmSigmaI_modechiSigmaI_mode, false);
+					}
+					vec_t rand_vec_pred = sigma_pred_sigma_inv_vec - sigmSigmaI_modechiSigmaI_mode;
+					if (calc_pred_cov) {
+						if (i < num_sim_var_pred) {
+							if (store_sim_pred_cov) {
+								sim_pred_cov_pos.col(i) = rand_vec_pred;
 							}
-							for (int j = 0; j < (*cross_cov).cols(); j++) {
-								rand_vec_pred_I_3(j) = ndist(rng);
+							else {
+								sim_pred_cov_batch.col(i - batch_start) = rand_vec_pred;
 							}
-
-							vec_t rand_vec_pred_SigmaI_plus_W_inv(dim_mode_);
-							bool has_NA_or_Inf = false;
-							//z_i ~ N(0,Sigma) (not possible to sample directly from Sigma^{-1})
-							vec_t Sigma_sqrt_rand_vec = chol_ip_cross_cov.transpose() * rand_vec_pred_I_3;
-							vec_t D_sqrt = D_inv_rm_.diagonal().cwiseInverse().cwiseSqrt();
-							Sigma_sqrt_rand_vec += B_rm_.triangularView<Eigen::UpLoType::UnitLower>().solve(D_sqrt.cwiseProduct(rand_vec_pred_I_1));
-							//z_i ~ N(0,Sigma^{-1})
-							vec_t Bt_D_inv_Sigma_sqrt_rand_vec = B_t_D_inv_rm_ * (B_rm_ * Sigma_sqrt_rand_vec);
-							vec_t Sigma_inv_Sigma_sqrt_rand_vec = Bt_D_inv_Sigma_sqrt_rand_vec - Bt_D_inv_B_cross_cov * chol_fact_sigma_woodbury.solve((*cross_cov).transpose() * Bt_D_inv_Sigma_sqrt_rand_vec);
-							//z_i ~ N(0,(Sigma^{-1} + W))
-							vec_t rand_vec_pred_SigmaI_plus_W = Sigma_inv_Sigma_sqrt_rand_vec + W_diag_sqrt.cwiseProduct(rand_vec_pred_I_2);
-							//z_i ~ N(0,(Sigma^{-1} + W)^{-1})
-							if (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none") {
-								// W_D_inv_inv, sigma_woodbury_woodbury_ and chol_fact_sigma_woodbury_woodbury_ are loop-invariant and are
-								// computed once BEFORE this parallel region (hoisted block above). They must not be recomputed here:
-								// writing to these shared members from every thread is a data race, and CheckCholeskyFactorization()
-								// calls Log::REFatal(), which is not thread-safe (intermittently segfaulted / printed the 'VIF Woodbury
-								// matrix' Cholesky error twice).
-								CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
-									chol_fact_sigma_woodbury_woodbury_, rand_vec_pred_SigmaI_plus_W, rand_vec_pred_SigmaI_plus_W_inv, has_NA_or_Inf, cg_max_num_it_,
-									true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
-									cg_convergence_params_pred_);
+						}
+					}
+					if (calc_pred_var) {
+						if (i < num_sim_var_pred) {
+							if (pred_var_private.size() == 0) {
+								pred_var_private = vec_t::Zero(num_pred);
 							}
-							else if (cg_preconditioner_type_ == "fitc") {
-								vec_t rand_vec_pred_SigmaI_plus_W_inv_interim(dim_mode_);
-								vec_t rhs_part, rhs_part1, rhs_part2;
-								rhs_part1 = (B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(rand_vec_pred_SigmaI_plus_W);
-								rhs_part = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve(rhs_part1);
-								rhs_part2 = (*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * rand_vec_pred_SigmaI_plus_W));
-								rand_vec_pred_SigmaI_plus_W = rhs_part + rhs_part2;
-								CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
-									chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rand_vec_pred_SigmaI_plus_W, rand_vec_pred_SigmaI_plus_W_inv_interim, has_NA_or_Inf,
-									cg_max_num_it_, true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
-									cg_convergence_params_pred_);
-								rand_vec_pred_SigmaI_plus_W_inv = information_ll_inv.asDiagonal() * rand_vec_pred_SigmaI_plus_W_inv_interim;
-							}
-							if (has_NA_or_Inf) {
-								na_inf_flag_4 = true;
-							}
-							vec_t sigma_woodbury_vec = (*cross_cov) * chol_fact_sigma_woodbury.solve(Bt_D_inv_B_cross_cov.transpose() * rand_vec_pred_SigmaI_plus_W_inv);
-							//z_i ~ N(0, (Sigma_pm Sigma_ip^-1 Sigma_mn - B_p^-1 B_po (B_o^T D_o^-1 B_o)^-1) Sigma^{-1} (Sigma^{-1} + W)^{-1} Sigma^{-1} (Sigma_nm Sigma_ip^-1 Sigma_mp - (B_o^T D_o^-1 B_o)^-1 B_po^T B_p^-1 ))
-							vec_t sigma_pred_sigma_inv_vec = cross_cov_pred_ip * chol_fact_sigma_ip.solve(Bt_D_inv_B_cross_cov.transpose() * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec));
-							vec_t sigmSigmaI_modechiSigmaI_mode = Bpo_rm * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec);
-							if (!CondObsOnly) {
-								TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, sigmSigmaI_modechiSigmaI_mode, sigmSigmaI_modechiSigmaI_mode, false);
-							}
-							vec_t rand_vec_pred = sigma_pred_sigma_inv_vec - sigmSigmaI_modechiSigmaI_mode;
-							if (calc_pred_cov) {
-								if (i < num_sim_var_pred) {
-									if (store_sim_pred_cov) {
-										sim_pred_cov_pos.col(i) = rand_vec_pred;
-									}
-									else {
-										sim_pred_cov_batch.col(i - batch_start) = rand_vec_pred;
-									}
-								}
-							}
-							if (calc_pred_var) {
-								if (i < num_sim_var_pred) {
-									if (pred_var_private.size() == 0) {
-										pred_var_private = vec_t::Zero(num_pred);
-									}
-									pred_var_private += rand_vec_pred.cwiseProduct(rand_vec_pred);
-								}
-							}
-							if (is_post_sample) {
-								post_samples_id.col(i - num_sim_var_pred) += rand_vec_pred;
-							}
-							if (information_has_negative_values && i < num_sim_var_pred) {
-								//z_i ~ N(0, W_-): the sample (co-)variance of the corresponding predictions is subtracted, see above
-								for (int j = 0; j < dim_mode_; j++) {
-									rand_vec_pred_I_2(j) = ndist(rng);
-								}
-								vec_t rand_vec_pred_W_neg = W_neg_diag_sqrt.cwiseProduct(rand_vec_pred_I_2);
-								CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
-									chol_fact_sigma_woodbury_woodbury_, rand_vec_pred_W_neg, rand_vec_pred_SigmaI_plus_W_inv, has_NA_or_Inf, cg_max_num_it_,
-									true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
-									cg_convergence_params_pred_);
-								if (has_NA_or_Inf) {
-									na_inf_flag_4 = true;
-								}
-								sigma_woodbury_vec = (*cross_cov) * chol_fact_sigma_woodbury.solve(Bt_D_inv_B_cross_cov.transpose() * rand_vec_pred_SigmaI_plus_W_inv);
-								sigma_pred_sigma_inv_vec = cross_cov_pred_ip * chol_fact_sigma_ip.solve(Bt_D_inv_B_cross_cov.transpose() * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec));
-								sigmSigmaI_modechiSigmaI_mode = Bpo_rm * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec);
-								if (!CondObsOnly) {
-									TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, sigmSigmaI_modechiSigmaI_mode, sigmSigmaI_modechiSigmaI_mode, false);
-								}
-								rand_vec_pred = sigma_pred_sigma_inv_vec - sigmSigmaI_modechiSigmaI_mode;
-								if (calc_pred_cov) {
-									sim_pred_cov_neg.col(i) = rand_vec_pred;
-								}
-								if (calc_pred_var) {
-									pred_var_private -= rand_vec_pred.cwiseProduct(rand_vec_pred);
-								}
-							}
+							pred_var_private += rand_vec_pred.cwiseProduct(rand_vec_pred);
+						}
+					}
+					if (i >= num_sim_var_pred) {
+						post_samples_id.col(i - num_sim_var_pred) += rand_vec_pred;
+					}
+					if (information_has_negative_values && i < num_sim_var_pred) {
+						vec_t rand_vec_pred_W_neg_inv(dim_mode_);
+						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
+							chol_fact_sigma_woodbury_woodbury_, rand_vec_pred_W_neg, rand_vec_pred_W_neg_inv, has_NA_or_Inf, cg_max_num_it_,
+							true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
+							cg_convergence_params_pred_);
+						sigma_woodbury_vec = (*cross_cov) * chol_fact_sigma_woodbury.solve(Bt_D_inv_B_cross_cov.transpose() * rand_vec_pred_W_neg_inv);
+						sigma_pred_sigma_inv_vec = cross_cov_pred_ip * chol_fact_sigma_ip.solve(Bt_D_inv_B_cross_cov.transpose() * (rand_vec_pred_W_neg_inv - sigma_woodbury_vec));
+						sigmSigmaI_modechiSigmaI_mode = Bpo_rm * (rand_vec_pred_W_neg_inv - sigma_woodbury_vec);
+						if (!CondObsOnly) {
+							TriangularSolve<sp_mat_t, vec_t, vec_t>(Bp, sigmSigmaI_modechiSigmaI_mode, sigmSigmaI_modechiSigmaI_mode, false);
+						}
+						rand_vec_pred = sigma_pred_sigma_inv_vec - sigmSigmaI_modechiSigmaI_mode;
+						if (calc_pred_cov) {
+							sim_pred_cov_neg.col(i) = rand_vec_pred;
+						}
+						if (calc_pred_var) {
+							pred_var_private -= rand_vec_pred.cwiseProduct(rand_vec_pred);
+						}
+					}
 							// Implementation for Bekas approach
 //							rand_vec_pred_I_1.resize(num_pred);
 //							std::uniform_real_distribution<double> udist(0.0, 1.0);
@@ -6285,12 +6281,96 @@ namespace GPBoost {
 //									pred_var_prec_prod += (pred_var_private_prec - pred_var_prec_ex).cwiseProduct(pred_var_private);
 //								}
 //							}
+					return has_NA_or_Inf;
+				};
+				const int num_columns_gpu = NumColumnsCGVIFLaplaceGPU();
+				if (num_columns_gpu > 0) {
+					// The systems (Sigma + W^-1) u = Sigma z of a batch are solved together on the GPU
+					const int batch_size = num_columns_gpu;
+					if (sum_sim_pred_cov_in_batches) {
+						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
+					}
+					den_mat_t rhs_batch(dim_mode_, batch_size), solutions_batch(dim_mode_, batch_size);
+					std::vector<vec_t> rand_vecs_W_neg(batch_size);
+					for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
+						const int batch_end = std::min(batch_start + batch_size, num_sim);
+#pragma omp parallel for schedule(static)
+						for (int i = batch_start; i < batch_end; ++i) {
+							vec_t rand_vec_pred_SigmaI_plus_W;
+							simulate_rhs(i, rand_vec_pred_SigmaI_plus_W, rand_vecs_W_neg[i - batch_start]);
+							rhs_batch.col(i - batch_start) = Sigma_times(rand_vec_pred_SigmaI_plus_W);
 						}
-						const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
-						if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
-							AddOuterProductsInParallelRegion(sim_pred_cov_batch, num_sim_pred_cov_batch, pred_cov);
+						bool has_NA_or_Inf = false;
+						if (!TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs_batch,
+							batch_end - batch_start, solutions_batch, has_NA_or_Inf)) {
+#pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf)
+							for (int i = batch_start; i < batch_end; ++i) {
+								vec_t solution(dim_mode_);
+								bool has_NA_or_Inf_i = false;
+								solve_fitc_system_on_cpu(rhs_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
+								solutions_batch.col(i - batch_start) = solution;
+								has_NA_or_Inf = has_NA_or_Inf || has_NA_or_Inf_i;
+							}
+						}
+						if (has_NA_or_Inf) {
+							na_inf_flag_4 = true;
+						}
+#pragma omp parallel
+						{
+							int thread_nb;
+#ifdef _OPENMP
+							thread_nb = omp_get_thread_num();
+#else
+							thread_nb = 0;
+#endif
+#pragma omp for schedule(static, 1) reduction(||:na_inf_flag_4)
+							for (int i = batch_start; i < batch_end; ++i) {
+								const vec_t rand_vec_pred_SigmaI_plus_W_inv = information_ll_inv.asDiagonal() * solutions_batch.col(i - batch_start);
+								if (add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vecs_W_neg[i - batch_start], pred_var_of_thread[thread_nb])) {
+									na_inf_flag_4 = true;
+								}
+							}
+							const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
+							if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
+								AddOuterProductsInParallelRegion(sim_pred_cov_batch, num_sim_pred_cov_batch, pred_cov);
+							}
 						}
 					}//end loop over batches
+				}
+				else {
+					const int batch_size = 16 * num_threads;
+					if (sum_sim_pred_cov_in_batches) {
+						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
+					}
+#pragma omp parallel
+					{
+						int thread_nb;
+#ifdef _OPENMP
+						thread_nb = omp_get_thread_num();
+#else
+						thread_nb = 0;
+#endif
+						vec_t& pred_var_private = pred_var_of_thread[thread_nb];
+						for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
+							const int batch_end = std::min(batch_start + batch_size, num_sim);
+#pragma omp for schedule(static, 1) reduction(||:na_inf_flag_4)
+							for (int i = batch_start; i < batch_end; ++i) {
+								vec_t rand_vec_pred_SigmaI_plus_W, rand_vec_pred_W_neg;
+								simulate_rhs(i, rand_vec_pred_SigmaI_plus_W, rand_vec_pred_W_neg);
+								//z_i ~ N(0,(Sigma^{-1} + W)^{-1})
+								vec_t rand_vec_pred_SigmaI_plus_W_inv(dim_mode_);
+								bool has_NA_or_Inf = false;
+								solve_on_cpu(rand_vec_pred_SigmaI_plus_W, rand_vec_pred_SigmaI_plus_W_inv, has_NA_or_Inf);
+								if (add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vec_pred_W_neg, pred_var_private) || has_NA_or_Inf) {
+									na_inf_flag_4 = true;
+								}
+							}
+							const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
+							if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
+								AddOuterProductsInParallelRegion(sim_pred_cov_batch, num_sim_pred_cov_batch, pred_cov);
+							}
+						}//end loop over batches
+					}
 				}
 				if (num_post_samples > 0) {
 					++run_id;

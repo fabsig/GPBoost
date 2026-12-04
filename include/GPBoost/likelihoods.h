@@ -2189,6 +2189,48 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief Number of systems (Sigma + W^-1) u = rhs of the VIF approximation that TryCGVIFLaplaceSigmaPlusWinvVecsGPU() solves
+		*		together on the GPU, or 0 if the GPU is not used for them
+		*/
+		int NumColumnsCGVIFLaplaceGPU() const {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "fitc" && CGDevice::Available()) {
+				return CGDevice::MaxColumns();
+			}
+#endif
+			return 0;
+		}
+
+		/*!
+		* \brief Solve (Sigma + W^-1) u = rhs for the first 'num_columns' columns of 'rhs' with the settings of the predictions, each as
+		*		CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc" preconditioner and a starting value of 0 does, together on
+		*		the GPU if it is used. The operators are those of TryCGVIFLaplaceSigmaPlusWinvVecGPU()
+		* \param[out] solutions Solutions in the first 'num_columns' columns (dim_mode_ x at least num_columns)
+		* \param[out] has_NA_or_Inf True if NA or Inf has occurred in a system
+		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
+		*/
+		bool TryCGVIFLaplaceSigmaPlusWinvVecsGPU(const vec_t& diag_W_inv,
+			const den_mat_t& chol_ip_cross_cov,
+			const den_mat_t* cross_cov_preconditioner,
+			const den_mat_t& rhs,
+			int num_columns,
+			den_mat_t& solutions,
+			bool& has_NA_or_Inf) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
+				std::vector<bool> NA_or_Inf;
+				if (CGVIFLaplaceSigmaPlusWinvVecsGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
+					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
+					rhs, num_columns, solutions, NA_or_Inf, cg_max_num_it_, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_convergence_params_pred_)) {
+					has_NA_or_Inf = std::find(NA_or_Inf.begin(), NA_or_Inf.end(), true) != NA_or_Inf.end();
+					return true;
+				}
+			}
+#endif
+			return false;
+		}
+
+		/*!
 		* \brief Run CGTridiagVIFLaplace_Version_SigmaPlusWinv() for the probe vectors rand_vec_trace_I_ with the operators of
 		*		TryCGVIFLaplaceSigmaPlusWinvVecGPU() on the GPU, if the GPU is used; the solutions are written to SigmaI_plus_W_inv_Z_
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
