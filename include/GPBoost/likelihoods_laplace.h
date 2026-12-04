@@ -3554,8 +3554,7 @@ namespace GPBoost {
 				Log::REFatal("CalcGradNegMargLikelihoodLaplaceApproxFSVA: %s", MessageNegativeInformationPreconditioner().c_str());
 			}
 			double c_opt;
-			sp_mat_rm_t SigmaI_rm;
-			GPBoost::spmatmul(B_t_D_inv_rm_, B_rm_, SigmaI_rm, GPU_use);
+			sp_mat_rm_t SigmaI_rm = B_t_D_inv_rm_ * B_rm_;
 			vec_t SigmaI_deriv_mode;
 			vec_t d_log_det_Sigma_W_plus_I_d_mode, SigmaI_plus_W_inv_d_mll_d_mode(dim_mode_);
 			den_mat_t W_deriv_rep;
