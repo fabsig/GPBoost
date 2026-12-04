@@ -2810,19 +2810,18 @@ namespace GPBoost {
 			else {
 				Log::REFatal("Preconditioner type '%s' is not supported for calculating gradients ", cg_preconditioner_type_.c_str());
 			}
-			// calculate Z P^(-1) z_i
-			den_mat_t Z_PI_RV(num_data_, num_rand_vec_trace_);
-#pragma omp parallel for schedule(static)   
-			for (int i = 0; i < num_rand_vec_trace_; ++i) {
-				Z_PI_RV.col(i) = (*Zt_).transpose() * PI_RV.col(i);
-			}
-			// calculate Z P^(-1) z_i
 			CHECK(SigmaI_plus_ZtWZ_inv_RV_.rows() == dim_mode_);
 			CHECK(SigmaI_plus_ZtWZ_inv_RV_.cols() == num_rand_vec_trace_);
-			den_mat_t Z_SigmaI_plus_ZtWZ_inv_RV(num_data_, num_rand_vec_trace_);
-#pragma omp parallel for schedule(static)   
-			for (int i = 0; i < num_rand_vec_trace_; ++i) {
-				Z_SigmaI_plus_ZtWZ_inv_RV.col(i) = (*Zt_).transpose() * SigmaI_plus_ZtWZ_inv_RV_.col(i);
+			// Z (Sigma^-1 + Z^T W Z)^-1 z_i and Z P^-1 z_i as n x t matrices, only needed for the additional likelihood parameters
+			den_mat_t Z_SigmaI_plus_ZtWZ_inv_RV, Z_PI_RV;
+			if (calc_aux_par_grad) {
+				Z_SigmaI_plus_ZtWZ_inv_RV.resize(num_data_, num_rand_vec_trace_);
+				Z_PI_RV.resize(num_data_, num_rand_vec_trace_);
+#pragma omp parallel for schedule(static)
+				for (int i = 0; i < num_rand_vec_trace_; ++i) {
+					Z_SigmaI_plus_ZtWZ_inv_RV.col(i) = (*Zt_).transpose() * SigmaI_plus_ZtWZ_inv_RV_.col(i);
+					Z_PI_RV.col(i) = (*Zt_).transpose() * PI_RV.col(i);
+				}
 			}
 			//calculate gradient of approx. marginal likelihood wrt the mode
 			vec_t trace_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z;
@@ -2831,10 +2830,27 @@ namespace GPBoost {
 			if (grad_information_wrt_mode_non_zero_) {
 				vec_t deriv_information_diag_loc_par(num_data_);//usually vector of negative third derivatives of log-likelihood
 				CalcFirstDerivInformationLocPar_PerSample(y_data, y_data_int, location_par.data(), deriv_information_diag_loc_par);
-				//Stochastic trace: tr((Sigma^(-1) + Z^T W Z)^(-1) Z^T dW/dloc_par Z)
-				den_mat_t W_deriv_loc_par_rep = deriv_information_diag_loc_par.replicate(1, num_rand_vec_trace_);
-				den_mat_t RVt_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z_PI_RV = (Z_SigmaI_plus_ZtWZ_inv_RV.array() * W_deriv_loc_par_rep.array() * Z_PI_RV.array()).matrix();
-				trace_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z = RVt_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z_PI_RV.rowwise().mean();
+				// Stochastic trace: tr((Sigma^(-1) + Z^T W Z)^(-1) Z^T dW/dloc_par Z) per observation, i.e., the row means of
+				//	(Z (Sigma^-1 + Z^T W Z)^-1 RV) * dW/dloc_par * (Z P^-1 RV). It is calculated in blocks of rows so that no n x t
+				//	matrices are formed. The block size is a multiple of every packet size of Eigen, so that every row is summed in
+				//	the same order as without blocks
+				const data_size_t block_size = 1024;
+				const data_size_t num_blocks = (num_data_ + block_size - 1) / block_size;
+				trace_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z.resize(num_data_);
+#pragma omp parallel
+				{
+					den_mat_t Z_SigmaI_plus_ZtWZ_inv_RV_block, Z_PI_RV_block, W_deriv_loc_par_rep, RVt_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z_PI_RV;
+#pragma omp for schedule(static)
+					for (data_size_t block = 0; block < num_blocks; ++block) {
+						const data_size_t first = block * block_size;
+						const data_size_t num_rows = std::min(block_size, num_data_ - first);
+						Z_SigmaI_plus_ZtWZ_inv_RV_block.noalias() = (*Zt_).middleCols(first, num_rows).transpose() * SigmaI_plus_ZtWZ_inv_RV_;
+						Z_PI_RV_block.noalias() = (*Zt_).middleCols(first, num_rows).transpose() * PI_RV;
+						W_deriv_loc_par_rep = deriv_information_diag_loc_par.segment(first, num_rows).replicate(1, num_rand_vec_trace_);
+						RVt_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z_PI_RV = (Z_SigmaI_plus_ZtWZ_inv_RV_block.array() * W_deriv_loc_par_rep.array() * Z_PI_RV_block.array()).matrix();
+						trace_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z.segment(first, num_rows) = RVt_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z_PI_RV.rowwise().mean();
+					}
+				}
 				//Stochastic trace: tr((Sigma^(-1) + Z^T W Z)^(-1) Z^T dW/db_j Z)
 				vec_t d_mll_d_mode = (*Zt_) * trace_SigmaI_plus_ZtWZ_inv_Zt_W_deriv_loc_par_Z;
 				d_mll_d_mode *= 0.5;
