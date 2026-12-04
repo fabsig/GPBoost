@@ -109,6 +109,47 @@ namespace GPBoost {
 			int64_t version);
 
 		/*!
+		* \brief Prepares AssembleSparseOperatorSSOR() unless 'pattern_version' is the version on the device: uploads the sparsity
+		*		pattern of A = Sigma^-1 + Z^T W Z (n x n, both triangles, CSR) and of its lower triangle L, the positions of the
+		*		diagonal in the rows of A, the contributions of the observations to the entries of A (sorted by the entries,
+		*		'contrib_start' with nnz + 1 entries, and for every contribution its observation and the positions of its two
+		*		factors in 'Zt_values'), the values of Z^T, and the positions of the entries of Sigma^-1 in the values of A
+		*/
+		bool SetSparseOperatorAssembly(int n,
+			const int* row_ptr,
+			const int* col_idx,
+			int nnz,
+			const int* diag_pos,
+			const int* L_row_ptr,
+			const int* L_col_idx,
+			int L_nnz,
+			const int* contrib_start,
+			const int* contrib_obs,
+			const int* contrib_first,
+			const int* contrib_second,
+			int num_contrib,
+			const double* Zt_values,
+			int Zt_nnz,
+			int num_obs,
+			const int* SigmaI_pos,
+			int SigmaI_nnz,
+			int64_t pattern_version);
+
+		/*!
+		* \brief A = Sigma^-1 + Z^T W Z and its SSOR preconditioner P = L D^-1 L^T, with L the lower triangle of A and D its
+		*		diagonal, on the device for the diagonal 'W' of W (num_obs entries) and the values of Sigma^-1 in the order of
+		*		SetSparseOperatorAssembly(). The entries of A are sums in the order of the contributions without fused
+		*		multiply-adds, so that they are those of the CPU. A and P get the version 'version', and the values of A, of
+		*		L D^(-1/2), and of D^-1 (n entries) are copied to the host
+		*/
+		bool AssembleSparseOperatorSSOR(const double* W,
+			const double* SigmaI_values,
+			int64_t version,
+			double* A_values,
+			double* L_D_inv_sqrt_values,
+			double* D_inv);
+
+		/*!
 		* \brief P = B^T (D^-1 + W) B for the Vecchia-Laplace matrix: uploads the values of (D^-1 + W) B, which has the
 		*		sparsity pattern of B, unless 'version' is the version on the device
 		*/

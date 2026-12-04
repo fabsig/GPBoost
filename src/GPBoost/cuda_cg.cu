@@ -191,6 +191,76 @@ namespace GPBoost {
 			}
 		}
 
+		/*!
+		* \brief values[p] = sum over the contributions k of entry p, in their order, of (Zt[first[k]] W[obs[k]]) Zt[second[k]] without
+		*		fused multiply-adds, so that the sums are those of SumContributionsSigmaIPlusZtWZ() on the CPU
+		*/
+		__global__ void SumContributions(int num_entries,
+			const int* start,
+			const int* obs,
+			const int* first,
+			const int* second,
+			const double* Zt_values,
+			const double* W,
+			double* values) {
+			const int p = blockIdx.x * blockDim.x + threadIdx.x;
+			if (p < num_entries) {
+				double sum = 0.;
+				for (int k = start[p]; k < start[p + 1]; ++k) {
+					sum = __dadd_rn(sum, __dmul_rn(__dmul_rn(Zt_values[first[k]], W[obs[k]]), Zt_values[second[k]]));
+				}
+				values[p] = sum;
+			}
+		}
+
+		/*! \brief values[pos[q]] += add[q]; the positions are distinct */
+		__global__ void AddAtPositions(int num,
+			const int* pos,
+			const double* add,
+			double* values) {
+			const int q = blockIdx.x * blockDim.x + threadIdx.x;
+			if (q < num) {
+				values[pos[q]] = __dadd_rn(values[pos[q]], add[q]);
+			}
+		}
+
+		/*!
+		* \brief D^-1 and D^(-1/2) for the diagonal D of a matrix A in CSR format, given by the positions of the diagonal in its rows,
+		*		with correctly rounded divisions and square roots as on the CPU
+		*/
+		__global__ void SSORDiagonal(int n,
+			const int* diag_pos,
+			const double* values,
+			double* D_inv,
+			double* D_inv_sqrt) {
+			const int i = blockIdx.x * blockDim.x + threadIdx.x;
+			if (i < n) {
+				D_inv[i] = 1. / values[diag_pos[i]];
+				D_inv_sqrt[i] = sqrt(D_inv[i]);
+			}
+		}
+
+		/*!
+		* \brief SSOR factor L D^(-1/2) with L the lower triangle of a symmetric matrix A in CSR format: for row i, the entries of A
+		*		up to the diagonal multiplied by D^(-1/2) of their columns, written to the row of L. One thread per row, as
+		*		CalcSSORPreconditionerSigmaIPlusZtWZ() on the CPU
+		*/
+		__global__ void SSORFactor(int n,
+			const int* row_ptr,
+			const int* col_idx,
+			const int* diag_pos,
+			const double* values,
+			const int* L_row_ptr,
+			const double* D_inv_sqrt,
+			double* L_values) {
+			const int i = blockIdx.x * blockDim.x + threadIdx.x;
+			if (i < n) {
+				for (int q = row_ptr[i]; q <= diag_pos[i]; ++q) {
+					L_values[L_row_ptr[i] + q - row_ptr[i]] = __dmul_rn(values[q], D_inv_sqrt[col_idx[q]]);
+				}
+			}
+		}
+
 		/*! \brief X -= Y */
 		__global__ void Subtract(int64_t size,
 			const double* Y,
@@ -616,8 +686,10 @@ namespace GPBoost {
 		explicit Impl(GPUContext& context) : stream(context.Stream()), cusparse(context.Cusparse()), cublas(context.Cublas()), B(stream),
 			B_t(stream), B_t_D_inv(stream), A(stream), diag_W(stream), D_inv_B_values(stream), low_rank_factor(stream),
 			D_inv_plus_W_B_values(stream), L(stream), L_t(stream), inverse_diagonal(stream), fitc_cross_cov(stream),
-			fitc_chol_woodbury(stream), U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), small(stream),
-			partial(stream), partial_max(stream), coefficients(stream), r_z_new(stream), active(stream), update(stream) {
+			fitc_chol_woodbury(stream), diag_pos(stream), D_inv(stream), D_inv_sqrt(stream), contrib_start(stream), contrib_obs(stream),
+			contrib_first(stream), contrib_second(stream), Zt_values(stream), W_obs(stream), SigmaI_pos(stream), SigmaI_values(stream),
+			U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), small(stream), partial(stream), partial_max(stream),
+			coefficients(stream), r_z_new(stream), active(stream), update(stream) {
 		}
 
 		~Impl() {
@@ -653,6 +725,22 @@ namespace GPBoost {
 		DeviceBuffer fitc_cross_cov;
 		DeviceBuffer fitc_chol_woodbury;
 		int fitc_rank = 0;
+		// the assembly of A = Sigma^-1 + Z^T W Z and of its SSOR factor L = lower(A) D^(-1/2) in the CSR arrays of A and L, see
+		//	SetSparseOperatorAssembly()
+		int64_t assembly_pattern_version = -1;
+		int num_obs = 0;
+		int SigmaI_nnz = 0;
+		DeviceBuffer diag_pos;
+		DeviceBuffer D_inv;
+		DeviceBuffer D_inv_sqrt;
+		DeviceBuffer contrib_start;
+		DeviceBuffer contrib_obs;
+		DeviceBuffer contrib_first;
+		DeviceBuffer contrib_second;
+		DeviceBuffer Zt_values;
+		DeviceBuffer W_obs;
+		DeviceBuffer SigmaI_pos;
+		DeviceBuffer SigmaI_values;
 		// work space of a solve with t right-hand sides; n x t blocks are row-major, and 'small' holds the products of a k x n
 		//	matrix and a block (t x k, column-major)
 		int t = 0;
@@ -942,6 +1030,103 @@ namespace GPBoost {
 			return false;
 		}
 		d.operator_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetSparseOperatorAssembly(int n,
+		const int* row_ptr,
+		const int* col_idx,
+		int nnz,
+		const int* diag_pos,
+		const int* L_row_ptr,
+		const int* L_col_idx,
+		int L_nnz,
+		const int* contrib_start,
+		const int* contrib_obs,
+		const int* contrib_first,
+		const int* contrib_second,
+		int num_contrib,
+		const double* Zt_values,
+		int Zt_nnz,
+		int num_obs,
+		const int* SigmaI_pos,
+		int SigmaI_nnz,
+		int64_t pattern_version) {
+		if (!impl_) {
+			impl_.reset(new Impl(GPUContext::Get()));
+		}
+		Impl& d = *impl_;
+		d.ChangeOperator(OperatorKind::kSparse, n);
+		if (pattern_version == d.assembly_pattern_version) {
+			return true;
+		}
+		// A and its preconditioner are invalid until they are assembled again
+		d.assembly_pattern_version = -1;
+		d.operator_version = -1;
+		d.preconditioner_version = -1;
+		d.A.n = n;
+		d.A.nnz = nnz;
+		d.L.n = n;
+		d.L.nnz = L_nnz;
+		d.num_obs = num_obs;
+		d.SigmaI_nnz = SigmaI_nnz;
+		const size_t contrib_bytes = sizeof(int) * (size_t)num_contrib;
+		if (!d.A.row_ptr.Allocate(sizeof(int) * (n + 1)) || !d.A.col_idx.Allocate(sizeof(int) * nnz) ||
+			!d.A.values.Allocate(sizeof(double) * nnz) || !d.L.row_ptr.Allocate(sizeof(int) * (n + 1)) ||
+			!d.L.col_idx.Allocate(sizeof(int) * L_nnz) || !d.L.values.Allocate(sizeof(double) * L_nnz) ||
+			!d.diag_pos.Allocate(sizeof(int) * n) || !d.D_inv.Allocate(sizeof(double) * n) || !d.D_inv_sqrt.Allocate(sizeof(double) * n) ||
+			!d.contrib_start.Allocate(sizeof(int) * (nnz + 1)) || !d.contrib_obs.Allocate(contrib_bytes) ||
+			!d.contrib_first.Allocate(contrib_bytes) || !d.contrib_second.Allocate(contrib_bytes) ||
+			!d.Zt_values.Allocate(sizeof(double) * Zt_nnz) || !d.W_obs.Allocate(sizeof(double) * num_obs) ||
+			!d.SigmaI_pos.Allocate(sizeof(int) * SigmaI_nnz) || !d.SigmaI_values.Allocate(sizeof(double) * SigmaI_nnz)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.A.row_ptr.Get<int>(), row_ptr, sizeof(int) * (n + 1), cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.A.col_idx.Get<int>(), col_idx, sizeof(int) * nnz, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.L.row_ptr.Get<int>(), L_row_ptr, sizeof(int) * (n + 1), cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.L.col_idx.Get<int>(), L_col_idx, sizeof(int) * L_nnz, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.diag_pos.Get<int>(), diag_pos, sizeof(int) * n, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.contrib_start.Get<int>(), contrib_start, sizeof(int) * (nnz + 1), cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.contrib_obs.Get<int>(), contrib_obs, contrib_bytes, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.contrib_first.Get<int>(), contrib_first, contrib_bytes, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.contrib_second.Get<int>(), contrib_second, contrib_bytes, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.Zt_values.Get<double>(), Zt_values, sizeof(double) * Zt_nnz, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.SigmaI_pos.Get<int>(), SigmaI_pos, sizeof(int) * SigmaI_nnz, cudaMemcpyHostToDevice, d.stream));
+		d.assembly_pattern_version = pattern_version;
+		return true;
+	}
+
+	bool CGDevice::AssembleSparseOperatorSSOR(const double* W,
+		const double* SigmaI_values,
+		int64_t version,
+		double* A_values,
+		double* L_D_inv_sqrt_values,
+		double* D_inv) {
+		Impl& d = *impl_;
+		CHECK(d.assembly_pattern_version >= 0);
+		const int n = d.A.n;
+		CUDA_CHECK(cudaMemcpyAsync(d.W_obs.Get<double>(), W, sizeof(double) * d.num_obs, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.SigmaI_values.Get<double>(), SigmaI_values, sizeof(double) * d.SigmaI_nnz, cudaMemcpyHostToDevice, d.stream));
+		SumContributions<<<NumBlocks(d.A.nnz), kThreadsPerBlock, 0, d.stream>>>(d.A.nnz, d.contrib_start.Get<int>(),
+			d.contrib_obs.Get<int>(), d.contrib_first.Get<int>(), d.contrib_second.Get<int>(), d.Zt_values.Get<double>(),
+			d.W_obs.Get<double>(), d.A.values.Get<double>());
+		AddAtPositions<<<NumBlocks(d.SigmaI_nnz), kThreadsPerBlock, 0, d.stream>>>(d.SigmaI_nnz, d.SigmaI_pos.Get<int>(),
+			d.SigmaI_values.Get<double>(), d.A.values.Get<double>());
+		SSORDiagonal<<<NumBlocks(n), kThreadsPerBlock, 0, d.stream>>>(n, d.diag_pos.Get<int>(), d.A.values.Get<double>(),
+			d.D_inv.Get<double>(), d.D_inv_sqrt.Get<double>());
+		SSORFactor<<<NumBlocks(n), kThreadsPerBlock, 0, d.stream>>>(n, d.A.row_ptr.Get<int>(), d.A.col_idx.Get<int>(),
+			d.diag_pos.Get<int>(), d.A.values.Get<double>(), d.L.row_ptr.Get<int>(), d.D_inv_sqrt.Get<double>(), d.L.values.Get<double>());
+		CUDA_CHECK(cudaGetLastError());
+		if (!TransposeCsr(d.L, d.cusparse, d.stream, d.L_t)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(A_values, d.A.values.Get<double>(), sizeof(double) * d.A.nnz, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(L_D_inv_sqrt_values, d.L.values.Get<double>(), sizeof(double) * d.L.nnz, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(D_inv, d.D_inv.Get<double>(), sizeof(double) * n, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaStreamSynchronize(d.stream));
+		d.operator_version = version;
+		d.preconditioner_kind = PreconditionerKind::kLowerFactor;
+		d.preconditioner_version = version;
 		return true;
 	}
 

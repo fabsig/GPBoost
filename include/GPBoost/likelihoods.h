@@ -2865,12 +2865,31 @@ namespace GPBoost {
 		*/
 		void CalcSigmaIPlusZtWZRowMajor(const sp_mat_t& SigmaI);
 
+		/*! \brief 'SigmaI_plus_ZtWZ_rm_' with the sparsity pattern of 'SigmaI_plus_ZtWZ_pattern_', if that has changed */
+		void UpdateRowMajorPatternSigmaIPlusZtWZ();
+
 		/*!
 		* \brief Calculate the SSOR preconditioner P = L D^-1 L^T of 'SigmaI_plus_ZtWZ_rm_', with L its lower triangle and D its
 		*		diagonal: 'P_SSOR_D_inv_' = D^-1 and 'P_SSOR_L_D_sqrt_inv_rm_' = L D^(-1/2). The sparsity pattern of the latter
 		*		is kept as long as that of 'SigmaI_plus_ZtWZ_rm_' does not change
 		*/
 		void CalcSSORPreconditionerSigmaIPlusZtWZ();
+
+		/*!
+		* \brief The sparsity pattern of 'P_SSOR_L_D_sqrt_inv_rm_' (the lower triangle of 'SigmaI_plus_ZtWZ_rm_') and the positions
+		*		'P_SSOR_diag_pos_' of the diagonal in the rows of 'SigmaI_plus_ZtWZ_rm_', if the pattern of the latter has changed
+		*/
+		void UpdatePatternSSORPreconditioner();
+
+		/*!
+		* \brief Calculate Sigma^-1 + Z^T W Z in 'SigmaI_plus_ZtWZ_rm_' and its 'ssor' preconditioner on the GPU, with the values
+		*		of 'CalcSigmaIPlusZtWZRowMajor()' and 'CalcSSORPreconditionerSigmaIPlusZtWZ()'. The GPU keeps them for its conjugate
+		*		gradient algorithms with the version 're_system_version_', and they are copied to the host
+		* \param SigmaI Inverse covariance matrix of the random effects
+		* \return False if they have not been calculated on the GPU (no GPU, another preconditioner, no contributions of
+		*		'UpdatePatternSigmaIPlusZtWZ()', or a failure); they then have to be calculated on the CPU
+		*/
+		bool CalcSigmaIPlusZtWZAndSSORPreconditionerGPU(const sp_mat_t& SigmaI);
 
 		/*!
 		* \brief Find the mode of the posterior of the latent random effects using Newton's method and calculate the approximative marginal log-likelihood.

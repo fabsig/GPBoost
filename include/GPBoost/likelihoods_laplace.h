@@ -339,20 +339,26 @@ namespace GPBoost {
 			SigmaI_plus_ZtWZ_rm_pattern_version_ = -1;
 			return;
 		}
-		if (SigmaI_plus_ZtWZ_rm_pattern_version_ != SigmaI_plus_ZtWZ_pattern_version_) {
-			SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ_pattern_);
-			// SumContributionsSigmaIPlusZtWZ() relies on the pattern being symmetric, i.e., on the same arrays in both storages
-			const int num_rows = (int)SigmaI_plus_ZtWZ_pattern_.rows();
-			const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
-			CHECK(SigmaI_plus_ZtWZ_rm_.isCompressed() && (int)SigmaI_plus_ZtWZ_rm_.nonZeros() == num_entries);
-			CHECK(std::equal(SigmaI_plus_ZtWZ_rm_.outerIndexPtr(), SigmaI_plus_ZtWZ_rm_.outerIndexPtr() + num_rows + 1,
-				SigmaI_plus_ZtWZ_pattern_.outerIndexPtr()));
-			CHECK(std::equal(SigmaI_plus_ZtWZ_rm_.innerIndexPtr(), SigmaI_plus_ZtWZ_rm_.innerIndexPtr() + num_entries,
-				SigmaI_plus_ZtWZ_pattern_.innerIndexPtr()));
-			SigmaI_plus_ZtWZ_rm_pattern_version_ = SigmaI_plus_ZtWZ_pattern_version_;
-		}
+		UpdateRowMajorPatternSigmaIPlusZtWZ();
 		SumContributionsSigmaIPlusZtWZ(SigmaI, true, SigmaI_plus_ZtWZ_rm_.valuePtr());
 	}//end CalcSigmaIPlusZtWZRowMajor
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::UpdateRowMajorPatternSigmaIPlusZtWZ() {
+		if (SigmaI_plus_ZtWZ_rm_pattern_version_ == SigmaI_plus_ZtWZ_pattern_version_) {
+			return;
+		}
+		SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ_pattern_);
+		// SumContributionsSigmaIPlusZtWZ() relies on the pattern being symmetric, i.e., on the same arrays in both storages
+		const int num_rows = (int)SigmaI_plus_ZtWZ_pattern_.rows();
+		const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
+		CHECK(SigmaI_plus_ZtWZ_rm_.isCompressed() && (int)SigmaI_plus_ZtWZ_rm_.nonZeros() == num_entries);
+		CHECK(std::equal(SigmaI_plus_ZtWZ_rm_.outerIndexPtr(), SigmaI_plus_ZtWZ_rm_.outerIndexPtr() + num_rows + 1,
+			SigmaI_plus_ZtWZ_pattern_.outerIndexPtr()));
+		CHECK(std::equal(SigmaI_plus_ZtWZ_rm_.innerIndexPtr(), SigmaI_plus_ZtWZ_rm_.innerIndexPtr() + num_entries,
+			SigmaI_plus_ZtWZ_pattern_.innerIndexPtr()));
+		SigmaI_plus_ZtWZ_rm_pattern_version_ = SigmaI_plus_ZtWZ_pattern_version_;
+	}//end UpdateRowMajorPatternSigmaIPlusZtWZ
 
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::CalcSSORPreconditionerSigmaIPlusZtWZ() {
@@ -364,23 +370,11 @@ namespace GPBoost {
 			P_SSOR_pattern_version_ = -1;
 			return;
 		}
+		UpdatePatternSSORPreconditioner();
 		const int num_rows = (int)SigmaI_plus_ZtWZ_rm_.rows();
 		const int* outer = SigmaI_plus_ZtWZ_rm_.outerIndexPtr();
 		const int* inner = SigmaI_plus_ZtWZ_rm_.innerIndexPtr();
 		const double* values = SigmaI_plus_ZtWZ_rm_.valuePtr();
-		if (P_SSOR_pattern_version_ != SigmaI_plus_ZtWZ_rm_pattern_version_) {
-			P_SSOR_L_D_sqrt_inv_rm_ = SigmaI_plus_ZtWZ_rm_.triangularView<Eigen::Lower>();
-			CHECK(P_SSOR_L_D_sqrt_inv_rm_.isCompressed());
-			const int* L_outer = P_SSOR_L_D_sqrt_inv_rm_.outerIndexPtr();
-			// the columns of a row are sorted, so that its entries in the lower triangle are those up to the diagonal
-			P_SSOR_diag_pos_.resize(num_rows);
-			for (int i = 0; i < num_rows; ++i) {
-				P_SSOR_diag_pos_[i] = (int)(std::lower_bound(inner + outer[i], inner + outer[i + 1], i) - inner);
-				CHECK(P_SSOR_diag_pos_[i] < outer[i + 1] && inner[P_SSOR_diag_pos_[i]] == i);
-				CHECK(L_outer[i + 1] - L_outer[i] == P_SSOR_diag_pos_[i] - outer[i] + 1);
-			}
-			P_SSOR_pattern_version_ = SigmaI_plus_ZtWZ_rm_pattern_version_;
-		}
 		P_SSOR_D_inv_.resize(num_rows);
 		vec_t P_SSOR_D_inv_sqrt(num_rows);
 #pragma omp parallel for schedule(static)
@@ -397,6 +391,60 @@ namespace GPBoost {
 			}
 		}
 	}//end CalcSSORPreconditionerSigmaIPlusZtWZ
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::UpdatePatternSSORPreconditioner() {
+		if (P_SSOR_pattern_version_ == SigmaI_plus_ZtWZ_rm_pattern_version_) {
+			return;
+		}
+		const int num_rows = (int)SigmaI_plus_ZtWZ_rm_.rows();
+		const int* outer = SigmaI_plus_ZtWZ_rm_.outerIndexPtr();
+		const int* inner = SigmaI_plus_ZtWZ_rm_.innerIndexPtr();
+		P_SSOR_L_D_sqrt_inv_rm_ = SigmaI_plus_ZtWZ_rm_.triangularView<Eigen::Lower>();
+		CHECK(P_SSOR_L_D_sqrt_inv_rm_.isCompressed());
+		const int* L_outer = P_SSOR_L_D_sqrt_inv_rm_.outerIndexPtr();
+		// the columns of a row are sorted, so that its entries in the lower triangle are those up to the diagonal
+		P_SSOR_diag_pos_.resize(num_rows);
+		for (int i = 0; i < num_rows; ++i) {
+			P_SSOR_diag_pos_[i] = (int)(std::lower_bound(inner + outer[i], inner + outer[i + 1], i) - inner);
+			CHECK(P_SSOR_diag_pos_[i] < outer[i + 1] && inner[P_SSOR_diag_pos_[i]] == i);
+			CHECK(L_outer[i + 1] - L_outer[i] == P_SSOR_diag_pos_[i] - outer[i] + 1);
+		}
+		P_SSOR_pattern_version_ = SigmaI_plus_ZtWZ_rm_pattern_version_;
+	}//end UpdatePatternSSORPreconditioner
+
+	template <typename T_mat, typename T_chol>
+	bool Likelihood<T_mat, T_chol>::CalcSigmaIPlusZtWZAndSSORPreconditionerGPU(const sp_mat_t& SigmaI) {
+#ifdef USE_CUDA_GP
+		// the values of Sigma^-1 and the positions of the contributions refer to the value arrays of compressed matrices
+		if (!use_gpu_ || cg_preconditioner_type_ != "ssor" || !SigmaI.isCompressed() || !(*Zt_).isCompressed() ||
+			omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		UpdatePatternSigmaIPlusZtWZ(SigmaI);
+		if (!use_ZtWZ_contrib_) {
+			return false;
+		}
+		UpdateRowMajorPatternSigmaIPlusZtWZ();
+		UpdatePatternSSORPreconditioner();
+		GPB_PHASE_TIMER("gpu_re_system_and_preconditioner");
+		const sp_mat_t& Zt = *Zt_;
+		const int num_rows = (int)SigmaI_plus_ZtWZ_rm_.rows();
+		P_SSOR_D_inv_.resize(num_rows);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		// the row-major storage exchanges the two factors of a contribution, see SumContributionsSigmaIPlusZtWZ()
+		return cg_device_.SetSparseOperatorAssembly(num_rows, SigmaI_plus_ZtWZ_rm_.outerIndexPtr(), SigmaI_plus_ZtWZ_rm_.innerIndexPtr(),
+			(int)SigmaI_plus_ZtWZ_rm_.nonZeros(), P_SSOR_diag_pos_.data(), P_SSOR_L_D_sqrt_inv_rm_.outerIndexPtr(),
+			P_SSOR_L_D_sqrt_inv_rm_.innerIndexPtr(), (int)P_SSOR_L_D_sqrt_inv_rm_.nonZeros(), ZtWZ_contrib_start_.data(),
+			ZtWZ_contrib_obs_.data(), ZtWZ_contrib_pos_col_.data(), ZtWZ_contrib_pos_row_.data(), (int)ZtWZ_contrib_obs_.size(),
+			Zt.valuePtr(), (int)Zt.nonZeros(), (int)information_ll_.size(), SigmaI_pos_in_pattern_rm_.data(), (int)SigmaI.nonZeros(),
+			SigmaI_plus_ZtWZ_pattern_version_) &&
+			cg_device_.AssembleSparseOperatorSSOR(information_ll_.data(), SigmaI.valuePtr(), re_system_version_,
+				SigmaI_plus_ZtWZ_rm_.valuePtr(), P_SSOR_L_D_sqrt_inv_rm_.valuePtr(), P_SSOR_D_inv_.data());
+#else
+		return false;
+#endif
+	}//end CalcSigmaIPlusZtWZAndSSORPreconditionerGPU
 
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::FindModePostRandEffCalcMLLGroupedRE(const double* y_data,
@@ -454,17 +502,19 @@ namespace GPBoost {
 				if (it == 0 || information_changes_during_mode_finding_) {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), true);
 					GPB_PHASE_TIMER("re_system_and_preconditioner");
-					CalcSigmaIPlusZtWZRowMajor(*SigmaI_ptr);
-					// the preconditioner below changes together with the matrix
+					// the preconditioner changes together with the matrix
 					++re_system_version_;
-					if (cg_preconditioner_type_ == "incomplete_cholesky") {
-						ZeroFillInIncompleteCholeskyFactorization(SigmaI_plus_ZtWZ_rm_, L_SigmaI_plus_ZtWZ_rm_);
-					}
-					else if (cg_preconditioner_type_ == "ssor") {
-						CalcSSORPreconditionerSigmaIPlusZtWZ();
-					}
-					else if (cg_preconditioner_type_ == "diagonal") {
-						SigmaI_plus_ZtWZ_inv_diag_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
+					if (!CalcSigmaIPlusZtWZAndSSORPreconditionerGPU(*SigmaI_ptr)) {
+						CalcSigmaIPlusZtWZRowMajor(*SigmaI_ptr);
+						if (cg_preconditioner_type_ == "incomplete_cholesky") {
+							ZeroFillInIncompleteCholeskyFactorization(SigmaI_plus_ZtWZ_rm_, L_SigmaI_plus_ZtWZ_rm_);
+						}
+						else if (cg_preconditioner_type_ == "ssor") {
+							CalcSSORPreconditionerSigmaIPlusZtWZ();
+						}
+						else if (cg_preconditioner_type_ == "diagonal") {
+							SigmaI_plus_ZtWZ_inv_diag_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
+						}
 					}
 				}
 				int num_cg_steps;
@@ -592,9 +642,12 @@ namespace GPBoost {
 					information_ll_mode_finding_ = information_ll_;// see 'InformationForPreconditioner()'
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), false);
 					GPB_PHASE_TIMER("re_system_and_preconditioner");
-					CalcSigmaIPlusZtWZRowMajor(*SigmaI_ptr);
-					// the preconditioner below changes together with the matrix
+					// the preconditioner changes together with the matrix
 					++re_system_version_;
+					const bool system_and_ssor_on_gpu = CalcSigmaIPlusZtWZAndSSORPreconditionerGPU(*SigmaI_ptr);
+					if (!system_and_ssor_on_gpu) {
+						CalcSigmaIPlusZtWZRowMajor(*SigmaI_ptr);
+					}
 					// If the observed Hessian W has negative values, Sigma^-1 + Z^T W Z is only positive definite if the mode is a
 					//	local maximum of the approximated posterior. Its diagonal then has to be positive, and the 'ssor' and
 					//	'diagonal' preconditioners, which are calculated from it, are positive definite
@@ -614,7 +667,7 @@ namespace GPBoost {
 							ZeroFillInIncompleteCholeskyFactorization(SigmaI_plus_ZtWZ_rm_, L_SigmaI_plus_ZtWZ_rm_);
 						}
 					}
-					else if (cg_preconditioner_type_ == "ssor") {
+					else if (cg_preconditioner_type_ == "ssor" && !system_and_ssor_on_gpu) {
 						CalcSSORPreconditionerSigmaIPlusZtWZ();
 					}
 					else if (cg_preconditioner_type_ == "diagonal") {
