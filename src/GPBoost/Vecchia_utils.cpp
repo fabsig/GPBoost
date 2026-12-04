@@ -1509,7 +1509,8 @@ namespace GPBoost {
 			if (calc_gradient) {
 				CHECK(num_gp_total == 1);
 				sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i = std::vector<den_mat_t>(num_par_gp);
-				sigma_ip_inv_cross_cov_T_cluster_i = chol_fact_sigma_ip_cluster_i.solve((*sigma_cross_cov).transpose());
+				CalcTranspose(*sigma_cross_cov, sigma_ip_inv_cross_cov_T_cluster_i);
+				sigma_ip_inv_cross_cov_T_cluster_i = chol_fact_sigma_ip_cluster_i.solve(sigma_ip_inv_cross_cov_T_cluster_i);
 				// not parallel over the few parameters: the derivatives of the cross-covariance matrix and the products use all threads
 				for (int ipar = 0; ipar < (int)num_par_comp; ++ipar) {
 					if (estimate_cov_par_index[ipar + nugget_offset_ind_est] > 0) {
