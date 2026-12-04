@@ -105,6 +105,44 @@ namespace GPBoost {
 					chol_woodbury.data(), preconditioner_version);
 		}
 
+		/*!
+		* \brief Uploads B, B^T D^-1, D^-1 B, the cross-covariance, and the Cholesky factor of the Woodbury matrix of the VIF-Laplace
+		*		matrix Sigma^-1 + W if their version has changed, the diagonal of W, and the "vifdu" preconditioner or none
+		*/
+		bool UploadVIFPrecisionOperators(CGDevice& device,
+			const vec_t& diag_W,
+			const sp_mat_rm_t& B_rm,
+			const sp_mat_rm_t& B_t_D_inv_rm,
+			const sp_mat_rm_t& D_inv_B_rm,
+			const den_mat_t& cross_cov,
+			const chol_den_mat_t& chol_fact_sigma_woodbury,
+			int64_t operator_version,
+			const vec_t& W_D_inv_inv,
+			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			const string_t& cg_preconditioner_type) {
+			CHECK(B_rm.isCompressed() && B_t_D_inv_rm.isCompressed() && D_inv_B_rm.isCompressed());
+			// D^-1 B is a scaling of the rows of B, the device uses the row pointers and column indices of B for it
+			CHECK(D_inv_B_rm.nonZeros() == B_rm.nonZeros());
+			const int n = (int)B_rm.rows();
+			// the Cholesky factors of the Woodbury matrices are in the lower triangles
+			const den_mat_t& chol_woodbury = chol_fact_sigma_woodbury.matrixLLT();
+			CHECK(cross_cov.rows() == n && chol_woodbury.rows() == cross_cov.cols() && diag_W.size() == n);
+			if (!device.SetVIFPrecisionOperator(n, B_rm.outerIndexPtr(), B_rm.innerIndexPtr(), B_rm.valuePtr(), (int)B_rm.nonZeros(),
+				B_t_D_inv_rm.outerIndexPtr(), B_t_D_inv_rm.innerIndexPtr(), B_t_D_inv_rm.valuePtr(), (int)B_t_D_inv_rm.nonZeros(),
+				D_inv_B_rm.valuePtr(), cross_cov.data(), (int)cross_cov.cols(), chol_woodbury.data(), operator_version) ||
+				!device.SetDiagW(diag_W.data())) {
+				return false;
+			}
+			if (cg_preconditioner_type == "vifdu") {
+				const den_mat_t& chol_woodbury_preconditioner = chol_fact_sigma_woodbury_woodbury.matrixLLT();
+				CHECK(W_D_inv_inv.size() == n && chol_woodbury_preconditioner.rows() == cross_cov.cols());
+				return device.SetVIFDUPreconditioner(W_D_inv_inv.data(), chol_woodbury_preconditioner.data());
+			}
+			CHECK(cg_preconditioner_type == "none");
+			device.SetNoPreconditioner();
+			return true;
+		}
+
 		/*! \brief Uploads Sigma^-1 + Z^T W Z and its preconditioner if their version has changed */
 		bool UploadRandomEffectsOperators(CGDevice& device,
 			const sp_mat_rm_t& SigmaI_plus_ZtWZ_rm,
@@ -750,6 +788,149 @@ namespace GPBoost {
 		}
 		return true;
 	} // end CGTridiagVIFLaplaceSigmaPlusWinvGPU
+
+	bool CGFVIFLaplaceVecGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& W_D_inv_inv,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+		const vec_t& rhs,
+		vec_t& u,
+		bool& NA_or_Inf_found,
+		int p,
+		bool initialize_to_zero,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const string_t& cg_preconditioner_type,
+		const bool run_in_parallel_do_not_report_non_convergence,
+		const CGConvergenceParams& convergence_params) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_cg_one_rhs");
+		p = std::min(p, (int)B_rm.cols());
+		CGConvergenceParams conv_params(convergence_params);
+		conv_params.delta_conv = delta_conv;
+		const double rhs_norm = SafeNorm(rhs);
+		if (!RhsNeedsCG(rhs, rhs_norm, conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf_found)) {
+			u.setZero();
+			return true;
+		}
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		DeviceSolveScope solve_scope(device);
+		int num_steps = 0;
+		CGEnd end = CGEnd::kConverged;
+		if (!UploadVIFPrecisionOperators(device, diag_W, B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, chol_fact_sigma_woodbury, operator_version,
+			W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, cg_preconditioner_type) ||
+			!RunOneRHS(device, rhs, rhs_norm, u, initialize_to_zero, p, conv_params, num_steps, end)) {
+			return false;
+		}
+		if (end == CGEnd::kNAOrInf) {
+			NA_or_Inf_found = true;
+		}
+		if (end == CGEnd::kMaxIterations && !run_in_parallel_do_not_report_non_convergence) {
+			Log::REDebug("CGFVIFLaplaceVecGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
+				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
+		}
+		return true;
+	} // end CGFVIFLaplaceVecGPU
+
+	bool CGFVIFLaplaceVecsGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& W_D_inv_inv,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+		const den_mat_t& rhs,
+		int num_columns,
+		den_mat_t& U,
+		std::vector<bool>& NA_or_Inf_found,
+		int p,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const string_t& cg_preconditioner_type,
+		const CGConvergenceParams& convergence_params) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_cg_several_rhs");
+		const int n = (int)B_rm.rows();
+		CHECK(rhs.rows() == n && U.rows() == n && num_columns <= rhs.cols() && num_columns <= U.cols());
+		p = std::min(p, (int)B_rm.cols());
+		CGConvergenceParams conv_params(convergence_params);
+		conv_params.delta_conv = delta_conv;
+		std::vector<bool> NA_or_Inf(num_columns, false);
+		std::vector<bool> converged(num_columns, true);
+		std::vector<int> steps(num_columns, 0);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		DeviceSolveScope solve_scope(device);
+		if (!UploadVIFPrecisionOperators(device, diag_W, B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, chol_fact_sigma_woodbury, operator_version,
+			W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, cg_preconditioner_type) ||
+			!RunSeveralRHS(device, rhs, num_columns, U, p, conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf, converged, steps)) {
+			return false;
+		}
+		NA_or_Inf_found = NA_or_Inf;
+		// as CGFVIFLaplaceVec() when it runs in parallel for several systems, non-convergence is not reported
+		return true;
+	} // end CGFVIFLaplaceVecsGPU
+
+	bool CGTridiagVIFLaplaceGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& W_D_inv_inv,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+		const den_mat_t& rhs,
+		std::vector<vec_t>& Tdiags,
+		std::vector<vec_t>& Tsubdiags,
+		den_mat_t& U,
+		bool& NA_or_Inf_found,
+		const data_size_t num_data,
+		const int t,
+		int p,
+		const double delta_conv,
+		const string_t& cg_preconditioner_type,
+		const CGConvergenceParams& convergence_params) {
+		if (omp_in_parallel() || t > CGDevice::MaxColumns() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_cg_tridiag");
+		CHECK(rhs.rows() == num_data && rhs.cols() == t && U.rows() == num_data && U.cols() == t);
+		p = std::min(p, (int)num_data);
+		CGConvergenceParams conv_params(convergence_params);
+		conv_params.delta_conv = delta_conv;
+		CGMultiRHSConvergence conv(conv_params, rhs, /*for_lanczos=*/true);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		DeviceSolveScope solve_scope(device);
+		int num_steps = 0;
+		CGEnd end = CGEnd::kConverged;
+		if (!UploadVIFPrecisionOperators(device, diag_W, B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, chol_fact_sigma_woodbury, operator_version,
+			W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, cg_preconditioner_type) ||
+			!RunTridiag(device, rhs, conv, Tdiags, Tsubdiags, U, p, "CGTridiagVIFLaplaceGPU", num_steps, end)) {
+			return false;
+		}
+		if (end == CGEnd::kNAOrInf || conv.HasUnmetTolerance()) {
+			NA_or_Inf_found = true;
+		}
+		if (end == CGEnd::kMaxIterations) {
+			Log::REDebug("CGTridiagVIFLaplaceGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
+				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it_tridiag'.", p);
+		}
+		return true;
+	} // end CGTridiagVIFLaplaceGPU
 
 	bool CGRandomEffectsVecGPU(CGDevice& device,
 		const sp_mat_rm_t& SigmaI_plus_ZtWZ_rm,

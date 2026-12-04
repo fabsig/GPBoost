@@ -159,6 +159,91 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params);
 
 	/*!
+	* \brief CGFVIFLaplaceVec() with the "vifdu" preconditioner or none on the GPU. B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov,
+	*		and the factor of chol_fact_sigma_woodbury are uploaded only if 'operator_version' differs from the version of the
+	*		copies on the device; W_D_inv_inv and the factor of chol_fact_sigma_woodbury_woodbury are uploaded in every call.
+	*		The other parameters are those of CGFVIFLaplaceVec()
+	* \param D_inv_B_rm D^-1 B, which has the sparsity pattern of B_rm
+	* \param operator_version Version of B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, and chol_fact_sigma_woodbury
+	* \return False if the GPU cannot be used; the outputs are then unchanged and the caller computes on the CPU
+	*/
+	bool CGFVIFLaplaceVecGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& W_D_inv_inv,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+		const vec_t& rhs,
+		vec_t& u,
+		bool& NA_or_Inf_found,
+		int p,
+		bool initialize_to_zero,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const string_t& cg_preconditioner_type,
+		const bool run_in_parallel_do_not_report_non_convergence,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
+	* \brief Several systems (Sigma^-1 + W) u = rhs, each as CGFVIFLaplaceVecGPU() with a starting value of 0 solves it and
+	*		without reporting non-convergence, solved together on the GPU as in CGVecchiaLaplaceVecsGPU()
+	* \param rhs Right-hand sides (n x at least num_columns)
+	* \param num_columns Number of systems
+	* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
+	* \param[out] NA_or_Inf_found For every system, as in CGFVIFLaplaceVec()
+	* \return False if the GPU cannot be used; the caller then solves the systems on the CPU
+	*/
+	bool CGFVIFLaplaceVecsGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& W_D_inv_inv,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+		const den_mat_t& rhs,
+		int num_columns,
+		den_mat_t& U,
+		std::vector<bool>& NA_or_Inf_found,
+		int p,
+		const double delta_conv,
+		const double THRESHOLD_ZERO_RHS_CG,
+		const string_t& cg_preconditioner_type,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
+	* \brief CGTridiagVIFLaplace() with the "vifdu" preconditioner or none on the GPU, for at most CGDevice::MaxColumns()
+	*		right-hand sides. Parameters and return value as in CGFVIFLaplaceVecGPU() and CGTridiagVIFLaplace()
+	*/
+	bool CGTridiagVIFLaplaceGPU(CGDevice& device,
+		const vec_t& diag_W,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& W_D_inv_inv,
+		const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+		const den_mat_t& rhs,
+		std::vector<vec_t>& Tdiags,
+		std::vector<vec_t>& Tsubdiags,
+		den_mat_t& U,
+		bool& NA_or_Inf_found,
+		const data_size_t num_data,
+		const int t,
+		int p,
+		const double delta_conv,
+		const string_t& cg_preconditioner_type,
+		const CGConvergenceParams& convergence_params);
+
+	/*!
 	* \brief CGTridiagVIFLaplace_Version_SigmaPlusWinv() with the "fitc" preconditioner on the GPU, for at most
 	*		CGDevice::MaxColumns() right-hand sides. Parameters and return value as in CGVIFLaplaceSigmaPlusWinvVecGPU() and
 	*		CGTridiagVIFLaplace_Version_SigmaPlusWinv()

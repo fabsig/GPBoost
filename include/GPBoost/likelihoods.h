@@ -2189,12 +2189,14 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Number of systems (Sigma + W^-1) u = rhs of the VIF approximation that TryCGVIFLaplaceSigmaPlusWinvVecsGPU() solves
-		*		together on the GPU, or 0 if the GPU is not used for them
+		* \brief Number of systems of the VIF approximation that TryCGVIFLaplaceSigmaPlusWinvVecsGPU() ("fitc" preconditioner) or
+		*		TryCGFVIFLaplaceVecsGPU() ("vifdu" preconditioner or none) solve together on the GPU, or 0 if the GPU is not used for
+		*		them
 		*/
 		int NumColumnsCGVIFLaplaceGPU() const {
 #ifdef USE_CUDA_GP
-			if (use_gpu_ && cg_preconditioner_type_ == "fitc" && CGDevice::Available()) {
+			if (use_gpu_ && (cg_preconditioner_type_ == "fitc" || cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none") &&
+				CGDevice::Available()) {
 				return CGDevice::MaxColumns();
 			}
 #endif
@@ -2249,6 +2251,90 @@ namespace GPBoost {
 					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
 					rand_vec_trace_I_, Tdiags, Tsubdiags, SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_,
 					cg_max_num_it_tridiag, cg_delta_conv_, cg_convergence_params_);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Solve (Sigma^-1 + W) u = rhs of the VIF approximation as CGFVIFLaplaceVec() with the "vifdu" preconditioner or none
+		*		on the GPU, if the GPU is used. The operators are B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, information_ll_, cross_cov, and
+		*		chol_fact_sigma_woodbury, and the "vifdu" preconditioner consists of W_D_inv_inv and
+		*		chol_fact_sigma_woodbury_woodbury. The other parameters are those of CGFVIFLaplaceVec()
+		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
+		*/
+		bool TryCGFVIFLaplaceVecGPU(const chol_den_mat_t& chol_fact_sigma_woodbury,
+			const den_mat_t* cross_cov,
+			const vec_t& W_D_inv_inv,
+			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			const vec_t& rhs,
+			vec_t& u,
+			bool& has_NA_or_Inf,
+			int cg_max_num_it,
+			bool initialize_to_zero,
+			double delta_conv,
+			bool run_in_parallel_do_not_report_non_convergence,
+			const CGConvergenceParams& convergence_params) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
+				return CGFVIFLaplaceVecGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
+					vecchia_factors_version_, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, rhs, u, has_NA_or_Inf, cg_max_num_it,
+					initialize_to_zero, delta_conv, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, run_in_parallel_do_not_report_non_convergence,
+					convergence_params);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Several systems (Sigma^-1 + W) u = rhs with the settings of the predictions, each as TryCGFVIFLaplaceVecGPU() with a
+		*		starting value of 0 solves it, together on the GPU if it is used
+		* \param[out] solutions Solutions in the first 'num_columns' columns (dim_mode_ x at least num_columns)
+		* \param[out] has_NA_or_Inf True if NA or Inf has occurred in a system
+		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
+		*/
+		bool TryCGFVIFLaplaceVecsGPU(const chol_den_mat_t& chol_fact_sigma_woodbury,
+			const den_mat_t* cross_cov,
+			const vec_t& W_D_inv_inv,
+			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			const den_mat_t& rhs,
+			int num_columns,
+			den_mat_t& solutions,
+			bool& has_NA_or_Inf) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
+				std::vector<bool> NA_or_Inf;
+				if (CGFVIFLaplaceVecsGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
+					vecchia_factors_version_, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, rhs, num_columns, solutions, NA_or_Inf,
+					cg_max_num_it_, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, cg_convergence_params_pred_)) {
+					has_NA_or_Inf = std::find(NA_or_Inf.begin(), NA_or_Inf.end(), true) != NA_or_Inf.end();
+					return true;
+				}
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief Run CGTridiagVIFLaplace() for the probe vectors rand_vec_trace_I_ with the operators of TryCGFVIFLaplaceVecGPU() on the
+		*		GPU, if the GPU is used; the solutions are written to SigmaI_plus_W_inv_Z_
+		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
+		*/
+		bool TryCGTridiagVIFLaplaceGPU(const chol_den_mat_t& chol_fact_sigma_woodbury,
+			const den_mat_t* cross_cov,
+			const vec_t& W_D_inv_inv,
+			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			std::vector<vec_t>& Tdiags,
+			std::vector<vec_t>& Tsubdiags,
+			bool& has_NA_or_Inf,
+			data_size_t num_data,
+			int cg_max_num_it_tridiag) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
+				return CGTridiagVIFLaplaceGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
+					vecchia_factors_version_, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, rand_vec_trace_I_, Tdiags, Tsubdiags,
+					SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_,
+					cg_preconditioner_type_, cg_convergence_params_);
 			}
 #endif
 			return false;

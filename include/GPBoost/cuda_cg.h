@@ -40,10 +40,12 @@ namespace GPBoost {
 	*		positive definite matrix A, which is either
 	*		- the Vecchia-Laplace matrix Sigma^-1 + W with Sigma^-1 = B^T D^-1 B and a diagonal W (SetVecchiaOperator()),
 	*		- a given sparse matrix, e.g., Sigma^-1 + Z^T W Z of grouped random effects (SetSparseOperator()), or
-	*		- the VIF-Laplace matrix Sigma + W^-1 with Sigma = L^T L + B^-1 D B^-T for a dense k x n matrix L (SetVIFOperator()),
+	*		- the VIF-Laplace matrix Sigma + W^-1 with Sigma = L^T L + B^-1 D B^-T for a dense k x n matrix L (SetVIFOperator()), or
+	*		- the VIF-Laplace matrix Sigma^-1 + W with Sigma^-1 = B^T D^-1 B - B^T D^-1 B C M^-1 C^T B^T D^-1 B for a dense n x k
+	*		  matrix C (SetVIFPrecisionOperator()),
 	*		and a preconditioner P that is either B^T (D^-1 + W) B ("vadu"), L L^T for a lower triangular L (e.g., zero fill-in
-	*		incomplete Cholesky or SSOR), the FITC preconditioner diag(d) + A M^-1 A^T for a dense n x k matrix A ("fitc"), a
-	*		diagonal matrix, or the identity.
+	*		incomplete Cholesky or SSOR), the FITC preconditioner diag(d) + A M^-1 A^T for a dense n x k matrix A ("fitc"), the
+	*		"vifdu" preconditioner of the second VIF-Laplace matrix, a diagonal matrix, or the identity.
 	*		The operators stay on the device and are uploaded again only when their versions change. The host carries out the
 	*		recursion (CG_utils_gpu.cpp) and calls the steps below, which run on the stream of the GPU context; only the
 	*		coefficients of an iteration are copied to the host.
@@ -97,7 +99,28 @@ namespace GPBoost {
 			int k,
 			int64_t version);
 
-		/*! \brief Uploads the diagonal (n entries) of A: W of the Vecchia-Laplace matrix, W^-1 of the VIF-Laplace matrix */
+		/*!
+		* \brief A = B^T D^-1 B + W - B^T D^-1 B C M^-1 C^T B^T D^-1 B: uploads B (unit lower triangular) and B^T D^-1 in CSR
+		*		format, the values of D^-1 B, which has the sparsity pattern of B and is used by the "vifdu" preconditioner, the n x k
+		*		matrix C (column-major), and the Cholesky factor of M (k x k, column-major, the lower triangle is used) unless
+		*		'version' is the version of the copies on the device, and forms B^T on the device. W is set with SetDiagW()
+		*/
+		bool SetVIFPrecisionOperator(int n,
+			const int* B_row_ptr,
+			const int* B_col_idx,
+			const double* B_values,
+			int B_nnz,
+			const int* B_t_D_inv_row_ptr,
+			const int* B_t_D_inv_col_idx,
+			const double* B_t_D_inv_values,
+			int B_t_D_inv_nnz,
+			const double* D_inv_B_values,
+			const double* C,
+			int k,
+			const double* chol_M,
+			int64_t version);
+
+		/*! \brief Uploads the diagonal (n entries) of A: W of the Vecchia-Laplace matrices, W^-1 of the first VIF-Laplace matrix */
 		bool SetDiagW(const double* diag_W);
 
 		/*! \brief A given as a symmetric matrix with both triangles in CSR format, uploaded unless 'version' is the version on the device */
@@ -175,6 +198,14 @@ namespace GPBoost {
 			int k,
 			const double* chol_M_W,
 			int64_t version);
+
+		/*!
+		* \brief The "vifdu" preconditioner of the operator of SetVIFPrecisionOperator(), applied as
+		*		P^-1 R = B^-1 (Q + diag(d) D^-1 B C M_P^-1 C^T B^T D^-1 Q) with Q = diag(d) B^-T R: uploads d = (W + D^-1)^-1
+		*		('inverse_diagonal', n entries) and the Cholesky factor of M_P (k x k, column-major, the lower triangle is used)
+		*/
+		bool SetVIFDUPreconditioner(const double* inverse_diagonal,
+			const double* chol_M_P);
 
 		/*! \brief P^-1 = diag(inverse_diagonal) (n entries) */
 		bool SetDiagonalPreconditioner(const double* inverse_diagonal);

@@ -1083,7 +1083,8 @@ namespace GPBoost {
 					if ((information_ll_.array() > 1e10).any()) {
 						has_NA_or_Inf = true;// the inversion of the preconditioner with the Woodbury identity can be numerically unstable when information_ll_ is very large
 					}
-					else {
+					else if (!TryCGFVIFLaplaceVecGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, rhs,
+						mode_update, has_NA_or_Inf, cg_max_num_it, it == 0, cg_delta_conv_, false, cg_convergence_params_)) {
 						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
 							chol_fact_sigma_woodbury_woodbury, rhs, mode_update, has_NA_or_Inf, cg_max_num_it, it == 0, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
 							cg_convergence_params_);
@@ -1313,9 +1314,13 @@ namespace GPBoost {
 					if (!calc_mll && !has_NA_or_Inf) {
 						vec_t SigmaI_plus_W_inv_rand_vec(dim_mode_);
 						bool not_positive_definite = false;
-						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
-							chol_fact_sigma_woodbury_woodbury, RandomVectorPositiveDefinitenessCheck(), SigmaI_plus_W_inv_rand_vec, not_positive_definite,
-							cg_max_num_it_, true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true, cg_convergence_params_pred_);
+						if (!TryCGFVIFLaplaceVecGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury,
+							RandomVectorPositiveDefinitenessCheck(), SigmaI_plus_W_inv_rand_vec, not_positive_definite, cg_max_num_it_, true,
+							cg_delta_conv_pred_, true, cg_convergence_params_pred_)) {
+							CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
+								chol_fact_sigma_woodbury_woodbury, RandomVectorPositiveDefinitenessCheck(), SigmaI_plus_W_inv_rand_vec, not_positive_definite,
+								cg_max_num_it_, true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true, cg_convergence_params_pred_);
+						}
 						if (not_positive_definite) {
 							SetNAOrInfFailedCholeskyModeFinding(__func__, MessageNotPositiveDefiniteCG(), approx_marginal_ll, has_NA_or_Inf);
 						}
@@ -3986,10 +3991,13 @@ namespace GPBoost {
 					d_mll_d_mode = 0.5 * d_log_det_Sigma_W_plus_I_d_mode;
 					RescaleToDerivInformation(deriv_information_diag_loc_par, d_mll_d_mode);
 					//For implicit derivatives: calculate (Sigma^(-1) + W)^(-1) d_mll_d_mode
-					CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov,
-						W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, d_mll_d_mode, SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf,
-						cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
-						cg_convergence_params_);
+					if (!TryCGFVIFLaplaceVecGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, d_mll_d_mode,
+						SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf, cg_max_num_it_, true, cg_delta_conv_, false, cg_convergence_params_)) {
+						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov,
+							W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, d_mll_d_mode, SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf,
+							cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
+							cg_convergence_params_);
+					}
 					if (has_NA_or_Inf) {
 						Log::REDebug(CG_NA_OR_INF_WARNING_GRADIENT_);
 					}
@@ -4127,10 +4135,15 @@ namespace GPBoost {
 					for (int k = 0; k < num_rand_vec_trace_; ++k) {
 						vec_t SigmaI_plus_W_inv_RV_I_col(dim_mode_);
 						bool has_NA_or_Inf_k = false;
-						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov,
-							W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, rand_vec_trace_I2_.col(k), SigmaI_plus_W_inv_RV_I_col, has_NA_or_Inf_k,
-							cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
-							cg_convergence_params_);
+						const vec_t rand_vec_trace_I2_col = rand_vec_trace_I2_.col(k);
+						if (!TryCGFVIFLaplaceVecGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
+							rand_vec_trace_I2_col, SigmaI_plus_W_inv_RV_I_col, has_NA_or_Inf_k, cg_max_num_it_, true, cg_delta_conv_, false,
+							cg_convergence_params_)) {
+							CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov,
+								W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, rand_vec_trace_I2_col, SigmaI_plus_W_inv_RV_I_col, has_NA_or_Inf_k,
+								cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
+								cg_convergence_params_);
+						}
 						SigmaI_plus_W_inv_RV_I.col(k) = SigmaI_plus_W_inv_RV_I_col;
 						if (has_NA_or_Inf_k) {
 							has_NA_or_Inf_stoch_diag = true;
@@ -6284,7 +6297,9 @@ namespace GPBoost {
 				};
 				const int num_columns_gpu = NumColumnsCGVIFLaplaceGPU();
 				if (num_columns_gpu > 0) {
-					// The systems (Sigma + W^-1) u = Sigma z of a batch are solved together on the GPU
+					// The systems of a batch are solved together on the GPU: (Sigma + W^-1) u = Sigma z, whose solution gives
+					//	(Sigma^-1 + W)^-1 z = W^-1 u, for the "fitc" preconditioner, and (Sigma^-1 + W) u = z otherwise
+					const bool solve_Sigma_plus_W_inv = cg_preconditioner_type_ == "fitc";
 					const int batch_size = num_columns_gpu;
 					if (sum_sim_pred_cov_in_batches) {
 						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
@@ -6297,16 +6312,35 @@ namespace GPBoost {
 						for (int i = batch_start; i < batch_end; ++i) {
 							vec_t rand_vec_pred_SigmaI_plus_W;
 							simulate_rhs(i, rand_vec_pred_SigmaI_plus_W, rand_vecs_W_neg[i - batch_start]);
-							rhs_batch.col(i - batch_start) = Sigma_times(rand_vec_pred_SigmaI_plus_W);
+							if (solve_Sigma_plus_W_inv) {
+								rhs_batch.col(i - batch_start) = Sigma_times(rand_vec_pred_SigmaI_plus_W);
+							}
+							else {
+								rhs_batch.col(i - batch_start) = rand_vec_pred_SigmaI_plus_W;
+							}
 						}
+						const int num_columns = batch_end - batch_start;
 						bool has_NA_or_Inf = false;
-						if (!TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs_batch,
-							batch_end - batch_start, solutions_batch, has_NA_or_Inf)) {
+						bool solved_on_gpu;
+						if (solve_Sigma_plus_W_inv) {
+							solved_on_gpu = TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs_batch,
+								num_columns, solutions_batch, has_NA_or_Inf);
+						}
+						else {
+							solved_on_gpu = TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
+								rhs_batch, num_columns, solutions_batch, has_NA_or_Inf);
+						}
+						if (!solved_on_gpu) {
 #pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf)
 							for (int i = batch_start; i < batch_end; ++i) {
 								vec_t solution(dim_mode_);
 								bool has_NA_or_Inf_i = false;
-								solve_fitc_system_on_cpu(rhs_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
+								if (solve_Sigma_plus_W_inv) {
+									solve_fitc_system_on_cpu(rhs_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
+								}
+								else {
+									solve_on_cpu(rhs_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
+								}
 								solutions_batch.col(i - batch_start) = solution;
 								has_NA_or_Inf = has_NA_or_Inf || has_NA_or_Inf_i;
 							}
@@ -6324,7 +6358,10 @@ namespace GPBoost {
 #endif
 #pragma omp for schedule(static, 1) reduction(||:na_inf_flag_4)
 							for (int i = batch_start; i < batch_end; ++i) {
-								const vec_t rand_vec_pred_SigmaI_plus_W_inv = information_ll_inv.asDiagonal() * solutions_batch.col(i - batch_start);
+								vec_t rand_vec_pred_SigmaI_plus_W_inv = solutions_batch.col(i - batch_start);
+								if (solve_Sigma_plus_W_inv) {
+									rand_vec_pred_SigmaI_plus_W_inv = information_ll_inv.asDiagonal() * rand_vec_pred_SigmaI_plus_W_inv;
+								}
 								if (add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vecs_W_neg[i - batch_start], pred_var_of_thread[thread_nb])) {
 									na_inf_flag_4 = true;
 								}
@@ -7713,7 +7750,8 @@ namespace GPBoost {
 					cg_convergence_params_);
 			}
 		}
-		else {
+		else if (!TryCGTridiagVIFLaplaceGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, Tdiags_W_SigmaI,
+			Tsubdiags_W_SigmaI, has_NA_or_Inf, num_data, cg_max_num_it_tridiag)) {
 			CGTridiagVIFLaplace(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury,
 				rand_vec_trace_I_, Tdiags_W_SigmaI, Tsubdiags_W_SigmaI, SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_,
 				cg_preconditioner_type_,

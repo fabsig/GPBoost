@@ -621,16 +621,31 @@ namespace GPBoost {
 
 			/*! \brief Z = second^-1 first^-1 R */
 			bool Apply() {
+				return ApplyFirst() && ApplySecond();
+			}
+
+			/*! \brief tmp = first^-1 R */
+			bool ApplyFirst() {
 				const double one = 1.;
 				if (t_ == 1) {
 					CUSPARSE_CHECK(cusparseSpSV_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, first_, r_vec_, tmp_vec_,
 						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, first_sv_));
-					CUSPARSE_CHECK(cusparseSpSV_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, second_, tmp_vec_, z_vec_,
-						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, second_sv_));
 				}
 				else {
 					CUSPARSE_CHECK(cusparseSpSM_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
 						&one, first_, r_mat_, tmp_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, first_sm_));
+				}
+				return true;
+			}
+
+			/*! \brief Z = second^-1 tmp */
+			bool ApplySecond() {
+				const double one = 1.;
+				if (t_ == 1) {
+					CUSPARSE_CHECK(cusparseSpSV_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, &one, second_, tmp_vec_, z_vec_,
+						CUDA_R_64F, CUSPARSE_SPSV_ALG_DEFAULT, second_sv_));
+				}
+				else {
 					CUSPARSE_CHECK(cusparseSpSM_solve(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE, CUSPARSE_OPERATION_NON_TRANSPOSE,
 						&one, second_, tmp_mat_, z_mat_, CUDA_R_64F, CUSPARSE_SPSM_ALG_DEFAULT, second_sm_));
 				}
@@ -668,10 +683,10 @@ namespace GPBoost {
 		};
 
 		/*! \brief Kinds of the matrix A of CGDevice */
-		enum class OperatorKind { kNone, kVecchia, kSparse, kVIF };
+		enum class OperatorKind { kNone, kVecchia, kSparse, kVIF, kVIFPrecision };
 
 		/*! \brief Kinds of the preconditioner P of CGDevice */
-		enum class PreconditionerKind { kNone, kVecchia, kLowerFactor, kFITC, kDiagonal };
+		enum class PreconditionerKind { kNone, kVecchia, kLowerFactor, kFITC, kVIFDU, kDiagonal };
 
 		TriangularMatrix Triangular(const DeviceCsr& A,
 			const double* values,
@@ -685,10 +700,10 @@ namespace GPBoost {
 	struct CGDevice::Impl {
 		explicit Impl(GPUContext& context) : stream(context.Stream()), cusparse(context.Cusparse()), cublas(context.Cublas()), B(stream),
 			B_t(stream), B_t_D_inv(stream), A(stream), diag_W(stream), D_inv_B_values(stream), low_rank_factor(stream),
-			D_inv_plus_W_B_values(stream), L(stream), L_t(stream), inverse_diagonal(stream), fitc_cross_cov(stream),
-			fitc_chol_woodbury(stream), diag_pos(stream), D_inv(stream), D_inv_sqrt(stream), contrib_start(stream), contrib_obs(stream),
+			vif_cross_cov(stream), vif_chol_woodbury(stream), D_inv_plus_W_B_values(stream), L(stream), L_t(stream),
+			inverse_diagonal(stream), fitc_cross_cov(stream), fitc_chol_woodbury(stream), vifdu_chol_woodbury(stream), diag_pos(stream), D_inv(stream), D_inv_sqrt(stream), contrib_start(stream), contrib_obs(stream),
 			contrib_first(stream), contrib_second(stream), Zt_values(stream), W_obs(stream), SigmaI_pos(stream), SigmaI_values(stream),
-			U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), small(stream), partial(stream), partial_max(stream),
+			U(stream), R(stream), Z(stream), H(stream), V(stream), tmp(stream), tmp2(stream), small(stream), partial(stream), partial_max(stream),
 			coefficients(stream), r_z_new(stream), active(stream), update(stream) {
 		}
 
@@ -702,8 +717,10 @@ namespace GPBoost {
 		cusparseHandle_t cusparse;
 		cublasHandle_t cublas;
 		int n = 0;
-		// the matrix A: B^T D^-1 B + diag(W), A, or L^T L + B^-1 D B^-T + diag(W^-1) with D^-1 B, which has the row pointers and
-		//	column indices of B, and the k x n matrix L in 'low_rank_factor' (column-major)
+		// the matrix A: B^T D^-1 B + diag(W), A, L^T L + B^-1 D B^-T + diag(W^-1) with D^-1 B, which has the row pointers and
+		//	column indices of B, and the k x n matrix L in 'low_rank_factor' (column-major), or the VIF-Laplace matrix
+		//	B^T D^-1 B + diag(W) - B^T D^-1 B C M^-1 C^T B^T D^-1 B with the n x k matrix C in 'vif_cross_cov' and the Cholesky
+		//	factor of the k x k matrix M (column-major), which also keeps D^-1 B for the 'vifdu' preconditioner
 		OperatorKind operator_kind = OperatorKind::kNone;
 		int64_t operator_version = -1;
 		DeviceCsr B;
@@ -714,8 +731,12 @@ namespace GPBoost {
 		DeviceBuffer D_inv_B_values;
 		DeviceBuffer low_rank_factor;
 		int low_rank = 0;
+		DeviceBuffer vif_cross_cov;
+		DeviceBuffer vif_chol_woodbury;
+		int vif_rank = 0;
 		// the preconditioner: (D^-1 + W) B, which has the row pointers and column indices of B, L and L^T, the inverse diagonal,
-		//	and for FITC also the n x k matrix A and the Cholesky factor of its k x k Woodbury matrix (column-major)
+		//	for FITC also the n x k matrix A and the Cholesky factor of its k x k Woodbury matrix (column-major), and for 'vifdu'
+		//	the Cholesky factor of its k x k Woodbury matrix with the cross-covariance of the operator
 		PreconditionerKind preconditioner_kind = PreconditionerKind::kNone;
 		int64_t preconditioner_version = -1;
 		DeviceBuffer D_inv_plus_W_B_values;
@@ -725,6 +746,7 @@ namespace GPBoost {
 		DeviceBuffer fitc_cross_cov;
 		DeviceBuffer fitc_chol_woodbury;
 		int fitc_rank = 0;
+		DeviceBuffer vifdu_chol_woodbury;
 		// the assembly of A = Sigma^-1 + Z^T W Z and of its SSOR factor L = lower(A) D^(-1/2) in the CSR arrays of A and L, see
 		//	SetSparseOperatorAssembly()
 		int64_t assembly_pattern_version = -1;
@@ -741,8 +763,9 @@ namespace GPBoost {
 		DeviceBuffer W_obs;
 		DeviceBuffer SigmaI_pos;
 		DeviceBuffer SigmaI_values;
-		// work space of a solve with t right-hand sides; n x t blocks are row-major, and 'small' holds the products of a k x n
-		//	matrix and a block (t x k, column-major)
+		// work space of a solve with t right-hand sides; n x t blocks are row-major, 'tmp2' is only allocated for the VIF-Laplace
+		//	matrix with the low-rank term subtracted, and 'small' holds the products of a k x n matrix and a block (t x k,
+		//	column-major)
 		int t = 0;
 		DeviceBuffer U;
 		DeviceBuffer R;
@@ -750,6 +773,7 @@ namespace GPBoost {
 		DeviceBuffer H;
 		DeviceBuffer V;
 		DeviceBuffer tmp;
+		DeviceBuffer tmp2;
 		DeviceBuffer small;
 		DeviceBuffer partial;
 		DeviceBuffer partial_max;
@@ -771,20 +795,50 @@ namespace GPBoost {
 		void Multiply(const DeviceCsr& M,
 			const double* X,
 			double* Y) {
+			Multiply(M, M.values.Get<double>(), X, Y);
+		}
+
+		/*! \brief Y = A X for the sparse matrix with the sparsity pattern of M and the values 'values' */
+		void Multiply(const DeviceCsr& M,
+			const double* values,
+			const double* X,
+			double* Y) {
 			if (t == 1) {
 				SpmvThreadPerRow<<<NumBlocks(n), kThreadsPerBlock, 0, stream>>>(n, M.row_ptr.Get<int>(), M.col_idx.Get<int>(),
-					M.values.Get<double>(), X, Y);
+					values, X, Y);
 			}
 			else {
 				SpmmWarpPerRow<<<NumBlocks((int64_t)n * kWarpSize), kThreadsPerBlock, 0, stream>>>(n, t, M.row_ptr.Get<int>(),
-					M.col_idx.Get<int>(), M.values.Get<double>(), X, Y);
+					M.col_idx.Get<int>(), values, X, Y);
 			}
 		}
 
 		/*!
-		* \brief Y = A X; for the Vecchia-Laplace matrix B^T D^-1 (B X) + W X, which uses 'tmp', and for the VIF-Laplace matrix
+		* \brief Y = C M^-1 C^T X for the n x k matrix C in 'vif_cross_cov' and the Cholesky factor 'chol_M' of a k x k matrix M,
+		*		with the column-major transposes of the row-major blocks as in the FITC preconditioner: (C^T X)^T = X^T C, two
+		*		triangular solves from the right with the Cholesky factor, and (C M^-1 C^T X)^T = (M^-1 C^T X)^T C^T. Uses 'small'
+		*/
+		bool LowRankProduct(const double* chol_M,
+			const double* X,
+			double* Y) {
+			const double one = 1.;
+			const double zero = 0.;
+			double* small_t = small.Get<double>();
+			const double* cross_cov = vif_cross_cov.Get<double>();
+			CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, t, vif_rank, n, &one, X, t, cross_cov, n, &zero, small_t, t));
+			CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT, t,
+				vif_rank, &one, chol_M, vif_rank, small_t, t));
+			CUBLAS_CHECK(cublasDtrsm(cublas, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT, t,
+				vif_rank, &one, chol_M, vif_rank, small_t, t));
+			CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, t, n, vif_rank, &one, small_t, t, cross_cov, n, &zero, Y, t));
+			return true;
+		}
+
+		/*!
+		* \brief Y = A X; for the Vecchia-Laplace matrix B^T D^-1 (B X) + W X, which uses 'tmp', for the VIF-Laplace matrix
 		*		B^-1 D B^-T X + L^T (L X) + W^-1 X, which uses 'tmp' and 'small' and requires X = H and Y = V, since its triangular
-		*		solves are planned for these buffers
+		*		solves are planned for these buffers, and for the VIF-Laplace matrix B^T D^-1 B + W with the low-rank term
+		*		subtracted, which uses 'tmp', 'tmp2', and 'small'
 		*/
 		bool ApplyA(const double* X,
 			double* Y) {
@@ -810,6 +864,21 @@ namespace GPBoost {
 					low_rank_factor.Get<double>(), low_rank, &one, Y, t));
 				AddScaledRows<<<NumBlocks((int64_t)n * t), kThreadsPerBlock, 0, stream>>>(n, t, diag_W.Get<double>(), X, Y);
 			}
+			else if (operator_kind == OperatorKind::kVIFPrecision) {
+				// Y = S + W X - B^T D^-1 B C M^-1 C^T S with S = B^T D^-1 B X, in this order as on the CPU
+				double* work = tmp.Get<double>();
+				double* work2 = tmp2.Get<double>();
+				Multiply(B, X, work);
+				Multiply(B_t_D_inv, work, Y);
+				if (!LowRankProduct(vif_chol_woodbury.Get<double>(), Y, work)) {
+					return false;
+				}
+				Multiply(B, work, work2);
+				Multiply(B_t_D_inv, work2, work);
+				const int64_t block_size = (int64_t)n * t;
+				AddScaledRows<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(n, t, diag_W.Get<double>(), X, Y);
+				Subtract<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(block_size, work, Y);
+			}
 			else {
 				Multiply(A, X, Y);
 			}
@@ -833,10 +902,18 @@ namespace GPBoost {
 		/*! \brief Prepares the triangular solves of the preconditioner, if it has them, for the buffers of a solve */
 		bool PlanPreconditioner() {
 			triangular_solves.reset();
-			if (preconditioner_kind != PreconditionerKind::kVecchia && preconditioner_kind != PreconditionerKind::kLowerFactor) {
+			if (preconditioner_kind != PreconditionerKind::kVecchia && preconditioner_kind != PreconditionerKind::kLowerFactor &&
+				preconditioner_kind != PreconditionerKind::kVIFDU) {
 				return true;
 			}
 			triangular_solves.reset(new TriangularSolves(cusparse, stream));
+			if (preconditioner_kind == PreconditionerKind::kVIFDU) {
+				// the solves with B^T, from R to tmp, and with B, from tmp to Z, see ApplyPreconditioner()
+				return triangular_solves->Initialize(
+					Triangular(B_t, B_t.values.Get<double>(), CUSPARSE_FILL_MODE_UPPER, CUSPARSE_DIAG_TYPE_UNIT),
+					Triangular(B, B.values.Get<double>(), CUSPARSE_FILL_MODE_LOWER, CUSPARSE_DIAG_TYPE_UNIT),
+					t, R.Get<double>(), Z.Get<double>(), tmp.Get<double>());
+			}
 			if (preconditioner_kind == PreconditionerKind::kVecchia) {
 				// P^-1 R = ((D^-1 + W) B)^-1 B^-T R
 				return triangular_solves->Initialize(
@@ -887,6 +964,25 @@ namespace GPBoost {
 					Z.Get<double>(), F_R);
 				CUDA_CHECK(cudaMemcpyAsync(Z.Get<double>(), F_R, sizeof(double) * block_size, cudaMemcpyDeviceToDevice, stream));
 				return true;
+			}
+			if (preconditioner_kind == PreconditionerKind::kVIFDU) {
+				// Z = B^-1 (Q + diag(d) D^-1 B C M_P^-1 C^T B^T D^-1 Q) with Q = diag(d) B^-T R and d = (W + D^-1)^-1 in
+				//	'inverse_diagonal', as on the CPU. V and Z are work space, since they are not used while the preconditioner is
+				//	applied
+				double* Q = tmp.Get<double>();
+				double* work = V.Get<double>();
+				double* work2 = Z.Get<double>();
+				if (!triangular_solves->ApplyFirst()) {
+					return false;
+				}
+				ScaleRows<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(n, t, inverse_diagonal.Get<double>(), Q, Q);
+				Multiply(B_t_D_inv, Q, work);
+				if (!LowRankProduct(vifdu_chol_woodbury.Get<double>(), work, work2)) {
+					return false;
+				}
+				Multiply(B, D_inv_B_values.Get<double>(), work2, work);
+				AddScaledRows<<<NumBlocks(block_size), kThreadsPerBlock, 0, stream>>>(n, t, inverse_diagonal.Get<double>(), work, Q);
+				return triangular_solves->ApplySecond();
 			}
 			return triangular_solves->Apply();
 		}
@@ -1002,6 +1098,61 @@ namespace GPBoost {
 		CUDA_CHECK(cudaMemcpyAsync(d.D_inv_B_values.Get<double>(), D_inv_B_values, sizeof(double) * B_nnz, cudaMemcpyHostToDevice, d.stream));
 		CUDA_CHECK(cudaMemcpyAsync(d.low_rank_factor.Get<double>(), L, sizeof(double) * k * n, cudaMemcpyHostToDevice, d.stream));
 		d.operator_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetVIFPrecisionOperator(int n,
+		const int* B_row_ptr,
+		const int* B_col_idx,
+		const double* B_values,
+		int B_nnz,
+		const int* B_t_D_inv_row_ptr,
+		const int* B_t_D_inv_col_idx,
+		const double* B_t_D_inv_values,
+		int B_t_D_inv_nnz,
+		const double* D_inv_B_values,
+		const double* C,
+		int k,
+		const double* chol_M,
+		int64_t version) {
+		if (!impl_) {
+			impl_.reset(new Impl(GPUContext::Get()));
+		}
+		Impl& d = *impl_;
+		d.ChangeOperator(OperatorKind::kVIFPrecision, n);
+		if (version == d.operator_version) {
+			return true;
+		}
+		// the copies are invalid until all of them are uploaded, and the preconditioner depends on them
+		d.operator_version = -1;
+		d.preconditioner_version = -1;
+		d.vif_rank = k;
+		const size_t size_C = (size_t)n * k;
+		if (!UploadCsr(n, B_row_ptr, B_col_idx, B_values, B_nnz, d.stream, d.B) ||
+			!UploadCsr(n, B_t_D_inv_row_ptr, B_t_D_inv_col_idx, B_t_D_inv_values, B_t_D_inv_nnz, d.stream, d.B_t_D_inv) ||
+			!TransposeCsr(d.B, d.cusparse, d.stream, d.B_t) || !d.D_inv_B_values.Allocate(sizeof(double) * B_nnz) ||
+			!d.vif_cross_cov.Allocate(sizeof(double) * size_C) || !d.vif_chol_woodbury.Allocate(sizeof(double) * k * k) ||
+			!d.diag_W.Allocate(sizeof(double) * n)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.D_inv_B_values.Get<double>(), D_inv_B_values, sizeof(double) * B_nnz, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.vif_cross_cov.Get<double>(), C, sizeof(double) * size_C, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.vif_chol_woodbury.Get<double>(), chol_M, sizeof(double) * k * k, cudaMemcpyHostToDevice, d.stream));
+		d.operator_version = version;
+		return true;
+	}
+
+	bool CGDevice::SetVIFDUPreconditioner(const double* inverse_diagonal,
+		const double* chol_M_P) {
+		Impl& d = *impl_;
+		d.preconditioner_kind = PreconditionerKind::kVIFDU;
+		d.preconditioner_version = -1;
+		const int k = d.vif_rank;
+		if (!d.inverse_diagonal.Allocate(sizeof(double) * d.n) || !d.vifdu_chol_woodbury.Allocate(sizeof(double) * k * k)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d.inverse_diagonal.Get<double>(), inverse_diagonal, sizeof(double) * d.n, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(d.vifdu_chol_woodbury.Get<double>(), chol_M_P, sizeof(double) * k * k, cudaMemcpyHostToDevice, d.stream));
 		return true;
 	}
 
@@ -1212,7 +1363,10 @@ namespace GPBoost {
 		d.t = t;
 		const int64_t block_size = (int64_t)d.n * t;
 		const size_t block_bytes = sizeof(double) * block_size;
-		const size_t small_bytes = sizeof(double) * t * std::max(d.low_rank, d.fitc_rank);
+		const size_t small_bytes = sizeof(double) * t * std::max({ d.low_rank, d.fitc_rank, d.vif_rank });
+		if (d.operator_kind == OperatorKind::kVIFPrecision && !d.tmp2.Allocate(block_bytes)) {
+			return false;
+		}
 		if (!d.U.Allocate(block_bytes) || !d.R.Allocate(block_bytes) || !d.Z.Allocate(block_bytes) || !d.H.Allocate(block_bytes) ||
 			!d.V.Allocate(block_bytes) || !d.tmp.Allocate(block_bytes) || !d.small.Allocate(small_bytes) ||
 			!d.partial.Allocate(sizeof(double) * kReductionBlocks * 2 * t) || !d.partial_max.Allocate(sizeof(double) * kReductionBlocks * t) ||
@@ -1354,8 +1508,8 @@ namespace GPBoost {
 		Impl& d = *impl_;
 		d.triangular_solves.reset();
 		d.operator_solves.reset();
-		for (DeviceBuffer* buffer : { &d.U, &d.R, &d.Z, &d.H, &d.V, &d.tmp, &d.small, &d.partial, &d.partial_max, &d.coefficients,
-			&d.r_z_new, &d.active, &d.update }) {
+		for (DeviceBuffer* buffer : { &d.U, &d.R, &d.Z, &d.H, &d.V, &d.tmp, &d.tmp2, &d.small, &d.partial, &d.partial_max,
+			&d.coefficients, &d.r_z_new, &d.active, &d.update }) {
 			buffer->Free();
 		}
 		d.t = 0;
