@@ -318,6 +318,168 @@ namespace GPBoost {
 		dist_of_neighbors_i = nn_dist;
 	}//end find_kNN_CoverTree
 
+	/*!
+	* \brief Saves the distances of point i to its neighbors if 'save_distances' and checks them for duplicate coordinates if
+	*		'check_has_duplicates'
+	*/
+	static void SaveDistancesToNeighbors(const den_mat_t& coords,
+		int i,
+		int start_at,
+		const std::vector<std::vector<int>>& neighbors,
+		int num_neighbors,
+		bool save_distances,
+		std::vector<den_mat_t>& dist_obs_neighbors,
+		bool check_has_duplicates,
+		std::atomic<bool>& has_duplicates) {
+		if (save_distances) {
+			dist_obs_neighbors[i - start_at].resize(num_neighbors, 1);
+		}
+		for (int j = 0; j < num_neighbors; ++j) {
+			const double dij = (coords(i, Eigen::all) - coords(neighbors[i - start_at][j], Eigen::all)).lpNorm<2>();
+			if (save_distances) {
+				dist_obs_neighbors[i - start_at](j, 0) = dij;
+			}
+			if (check_has_duplicates && !has_duplicates && dij < EPSILON_NUMBERS) {
+				has_duplicates = true;
+			}
+		}
+	}//end SaveDistancesToNeighbors
+
+	/*!
+	* \brief Neighbors with the largest correlations of the points first_i, ..., num_data - 1 among the points j < min(i, num_candidates),
+	*		searched with k-d trees. For 'space_time_gneiting', one tree over the time and the spatial coordinates is searched with an
+	*		upper bound of the correlations of the points in a box. For an 'ar1_mf_' covariance function whose absolute correlation
+	*		decreases with the spatial distance for every pair of fidelity levels, the neighbors are among the 'num_neighbors' nearest
+	*		points in space of every fidelity level. The neighbors are sorted by increasing correlation distance (see 'distances_funct')
+	*		and, for equal distances, by increasing index
+	*/
+	static void FindCorrelationNeighborsKdTree(const den_mat_t& coords,
+		int num_data,
+		int num_neighbors,
+		int first_i,
+		int num_candidates,
+		const vec_t& corr_diag,
+		const ColumnBlocksView& chol_ip_cross_cov,
+		std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
+		int start_at,
+		bool save_distances,
+		std::vector<std::vector<int>>& neighbors,
+		std::vector<den_mat_t>& dist_obs_neighbors,
+		bool check_has_duplicates,
+		std::atomic<bool>& has_duplicates) {
+		const std::shared_ptr<RECompGP<den_mat_t>>& re_comp = re_comps_vecchia_cluster_i[0];
+		const int dim_coords = (int)coords.cols();
+		if (re_comp->CovFunctionName() == "space_time_gneiting") {
+			std::vector<double> coords_row_major((size_t)num_candidates * dim_coords);
+#pragma omp parallel for schedule(static)
+			for (int j = 0; j < num_candidates; ++j) {
+				for (int k = 0; k < dim_coords; ++k) {
+					coords_row_major[(size_t)j * dim_coords + k] = coords.coeff(j, k);
+				}
+			}
+			const KdTree tree(coords_row_major.data(), num_candidates, dim_coords);
+			// The upper bound of the covariance and the covariance of a point are calculated with different operations of pow and exp,
+			//	whose results can differ in the last digits
+			const double relative_slack = 1e-10;
+#pragma omp parallel
+			{
+				vec_t coords_i(dim_coords);
+				vec_t coords_j(dim_coords);
+				std::vector<double> scores(num_neighbors);
+#pragma omp for schedule(dynamic, 64)
+				for (int i = first_i; i < num_data; ++i) {
+					coords_i = coords.row(i).transpose();
+					// the same correlation distance as in 'distances_funct'
+					auto point_score = [&](const double* point, int j) {
+						for (int k = 0; k < dim_coords; ++k) {
+							coords_j[k] = point[k];
+						}
+						return std::sqrt((1. - std::abs(re_comp->CalculateCovarianceOneEntry(coords_i, coords_j) / std::sqrt(corr_diag[i] * corr_diag[j]))));
+					};
+					// the variance is the same for all points
+					auto box_bound = [&](const double* lower, const double* upper) {
+						double dist_time_min = 0.;
+						if (coords_i[0] < lower[0]) {
+							dist_time_min = lower[0] - coords_i[0];
+						}
+						else if (coords_i[0] > upper[0]) {
+							dist_time_min = coords_i[0] - upper[0];
+						}
+						const double dist_time_max = std::max(std::abs(coords_i[0] - lower[0]), std::abs(coords_i[0] - upper[0]));
+						const double dist_space_min = std::sqrt(KdTree::BoxSquaredDistance(lower + 1, upper + 1, coords_i.data() + 1, dim_coords - 1));
+						const double corr_upper = re_comp->SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min) /
+							corr_diag[i] * (1. + relative_slack);
+						return std::sqrt(std::max(0., 1. - corr_upper));
+					};
+					tree.FindSmallestScores(std::min(i, num_candidates), num_neighbors, point_score, box_bound,
+						neighbors[i - start_at].data(), scores.data());
+					SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
+						check_has_duplicates, has_duplicates);
+				}
+			}
+		}
+		else {
+			// One tree over the spatial coordinates for every fidelity level, which is the last coordinate (0 or 1)
+			const int dim_space = dim_coords - 1;
+			std::vector<int> point_indices[2];
+			std::vector<double> coords_level[2];
+			for (int j = 0; j < num_candidates; ++j) {
+				int level = 0;
+				if (coords(j, dim_space) > 0.5) {
+					level = 1;
+				}
+				point_indices[level].push_back(j);
+				for (int k = 0; k < dim_space; ++k) {
+					coords_level[level].push_back(coords(j, k));
+				}
+			}
+			std::vector<std::unique_ptr<KdTree>> trees;
+			for (int level = 0; level < 2; ++level) {
+				if (!point_indices[level].empty()) {
+					trees.emplace_back(new KdTree(coords_level[level].data(), (int)point_indices[level].size(), dim_space,
+						point_indices[level].data()));
+				}
+			}
+#pragma omp parallel
+			{
+				std::vector<double> query(dim_space);
+				std::vector<int> nearest(num_neighbors);
+				std::vector<double> squared_distances(num_neighbors);
+				std::vector<double> scores(num_neighbors);
+				std::vector<int> candidates;
+				vec_t dist_candidates;
+#pragma omp for schedule(dynamic, 64)
+				for (int i = first_i; i < num_data; ++i) {
+					for (int k = 0; k < dim_space; ++k) {
+						query[k] = coords(i, k);
+					}
+					candidates.clear();
+					for (const std::unique_ptr<KdTree>& tree : trees) {
+						tree->FindNearestNeighbors(query.data(), std::min(i, num_candidates), num_neighbors, nearest.data(), squared_distances.data());
+						for (const int j : nearest) {
+							if (j != std::numeric_limits<int>::max()) {
+								candidates.push_back(j);
+							}
+						}
+					}
+					dist_candidates.resize(candidates.size());
+					distances_funct(i, candidates, coords, corr_diag, chol_ip_cross_cov, re_comps_vecchia_cluster_i, dist_candidates,
+						"correlation_Vecchia", save_distances);
+					int* neighbors_i = neighbors[i - start_at].data();
+					for (int t = 0; t < num_neighbors; ++t) {
+						neighbors_i[t] = std::numeric_limits<int>::max();
+						scores[t] = std::numeric_limits<double>::infinity();
+					}
+					for (int c = 0; c < (int)candidates.size(); ++c) {
+						InsertNeighbor(dist_candidates[c], candidates[c], num_neighbors, neighbors_i, scores.data());
+					}
+					SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
+						check_has_duplicates, has_duplicates);
+				}
+			}
+		}
+	}//end FindCorrelationNeighborsKdTree
+
 	void find_nearest_neighbors_Vecchia_FSA_fast(const den_mat_t& coords,
 		int num_data,
 		int num_neighbors,
@@ -421,7 +583,19 @@ namespace GPBoost {
 			}
 		}
 		//Find neighbors for those points where the conditioning set (=candidate neighbors) is larger than 'num_neighbors'
-		if (num_data > num_neighbors) {
+		// k-d trees are used for covariance functions for which the correlations of the points in a box can be bounded
+		const bool use_kd_tree = !GPU_use && dist_function == "correlation_Vecchia" &&
+			(re_comp->CovFunctionName() == "space_time_gneiting" || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
+		if (num_data > num_neighbors && use_kd_tree) {
+			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;
+			int num_candidates = num_data_obs;
+			if (cond_on_all) {
+				num_candidates = num_data;
+			}
+			FindCorrelationNeighborsKdTree(coords, num_data, num_neighbors, first_i, num_candidates, corr_diag, chol_ip_cross_cov,
+				re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
+		}
+		else if (num_data > num_neighbors) {
 			int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;//The first point (first_i) for which the search is done is the point with index (num_neighbors + 1) or start_at
 			// Brute force kNN search until certain number of data points
 			int brute_force_threshold = std::min(num_data, std::max(1000, num_neighbors));
@@ -450,21 +624,8 @@ namespace GPBoost {
 						SortVectorsIncreasing<double>(nn_corr.data(), neighbors[i - start_at].data(), num_neighbors);
 					}
 				}
-				//Save distances between points and neighbors
-				if (save_distances) {
-					dist_obs_neighbors[i - start_at].resize(num_neighbors, 1);
-				}
-				for (int jjj = 0; jjj < num_nearest_neighbors; ++jjj) {
-					double dij = (coords(i, Eigen::all) - coords(neighbors[i - start_at][jjj], Eigen::all)).lpNorm<2>();
-					if (save_distances) {
-						dist_obs_neighbors[i - start_at](jjj, 0) = dij;
-					}
-					if (check_has_duplicates && !has_duplicates) {
-						if (dij < EPSILON_NUMBERS) {
-								has_duplicates = true;
-						}
-					}//end check_has_duplicates
-				}
+				SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_nearest_neighbors, save_distances, dist_obs_neighbors,
+					check_has_duplicates, has_duplicates);
 			}
 			if (GPU_use) {
 				vec_t pars = re_comp->CovPars();
@@ -614,21 +775,8 @@ namespace GPBoost {
 								neighbors[i - start_at], dist_of_neighbors_i, cover_trees[0], dist_function,
 								segment_start[0], segment_start[1]);
 						}
-						//Save distances between points and neighbors
-						if (save_distances) {
-							dist_obs_neighbors[i - start_at].resize(num_neighbors, 1);
-						}
-						for (int j = 0; j < num_nearest_neighbors; ++j) {
-							double dij = (coords(i, Eigen::all) - coords(neighbors[i - start_at][j], Eigen::all)).lpNorm<2>();
-							if (save_distances) {
-								dist_obs_neighbors[i - start_at](j, 0) = dij;
-							}
-							if (check_has_duplicates && !has_duplicates) {
-								if (dij < EPSILON_NUMBERS) {
-										has_duplicates = true;
-								}
-							}//end check_has_duplicates
-						}
+						SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_nearest_neighbors, save_distances, dist_obs_neighbors,
+							check_has_duplicates, has_duplicates);
 					}
 				}
 			}

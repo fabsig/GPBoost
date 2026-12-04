@@ -269,16 +269,33 @@ namespace GPBoost {
 
 		/*!
 		* \brief Returns true if the correlation is a strictly decreasing function of the Euclidean distance between the coordinates
+		* \param cov_fct_type Type of covariance function (before aliases are resolved)
+		*/
+		static bool CorrelationDecreasesWithDistance(const string_t& cov_fct_type) {
+			return(cov_fct_type == "exponential" || cov_fct_type == "matern" || cov_fct_type == "Matern" ||
+				cov_fct_type == "matern_estimate_shape" || cov_fct_type == "gaussian" || cov_fct_type == "Gaussian" ||
+				cov_fct_type == "powered_exponential");
+		}
+
+		/*!
+		* \brief Returns true if the correlation is a strictly decreasing function of the Euclidean distance between the coordinates
 		*		scaled by the range parameters. The points with the largest correlations are then the nearest points in the scaled coordinates
 		* \param cov_fct_type Type of covariance function (before aliases are resolved)
 		*/
 		static bool CorrelationDecreasesWithScaledDistance(const string_t& cov_fct_type) {
-			return(cov_fct_type == "exponential" || cov_fct_type == "matern" || cov_fct_type == "Matern" ||
-				cov_fct_type == "matern_estimate_shape" || cov_fct_type == "gaussian" || cov_fct_type == "Gaussian" ||
-				cov_fct_type == "powered_exponential" || cov_fct_type == "matern_ard" || cov_fct_type == "Matern_ard" ||
+			return(CorrelationDecreasesWithDistance(cov_fct_type) || cov_fct_type == "matern_ard" || cov_fct_type == "Matern_ard" ||
 				cov_fct_type == "exponential_ard" || cov_fct_type == "matern_ard_estimate_shape" || cov_fct_type == "gaussian_ard" ||
 				cov_fct_type == "matern_space_time" || cov_fct_type == "Matern_space_time" || cov_fct_type == "exponential_space_time" ||
 				cov_fct_type == "matern_space_time_estimate_shape");
+		}
+
+		/*!
+		* \brief Returns true for an 'ar1_mf_' covariance function whose base covariance function has a correlation that decreases with
+		*		the distance. The absolute correlation of two points with given fidelity levels then decreases with the distance between
+		*		their spatial coordinates: it is a combination of the two base covariances with coefficients of the same sign
+		*/
+		bool AR1CorrelationDecreasesWithSpatialDistance() const {
+			return(is_ar1_multifidelity_ && CorrelationDecreasesWithDistance(base_cov_fct_type_));
 		}
 
 		double CovFunctionTaperRange() const {
@@ -2851,6 +2868,38 @@ namespace GPBoost {
 			}
 			return(d_aux2 * MaternCorrelationGeneralShape(d_aux, pars[4]));
 		}// end SpaceTimeGneitingCovariance_vec
+
+		/*!
+		* \brief Upper bound of the 'space_time_gneiting' covariance of two points whose time lag is between 'dist_time_min' and
+		*		'dist_time_max' and whose spatial distance is at least 'dist_space_min'. The two factors of the covariance are bounded
+		*		separately: 1 / psi(u)^(delta + beta d / 2) with psi(u) = a u^(2 alpha) + 1 decreases with the time lag u, and the
+		*		Matern correlation decreases with its argument c h / psi(u)^(beta / 2), which is smallest for the smallest spatial
+		*		distance h and the largest time lag
+		* \param pars Parameters in the following order: sigma2, a, c, alpha, nu, beta, delta
+		*/
+		double SpaceTimeGneitingCovarianceUpperBound(double dist_time_min,
+			double dist_time_max,
+			double dist_space_min,
+			const vec_t& pars) const {
+			const double psi_min = pars[1] * std::pow(dist_time_min, 2 * pars[3]) + 1.;
+			const double psi_max = pars[1] * std::pow(dist_time_max, 2 * pars[3]) + 1.;
+			const double scaled_dist_min = pars[2] * dist_space_min / std::pow(psi_max, pars[5] / 2.);
+			double matern_correlation_max = 1.;
+			if (TwoNumbersAreEqual<double>(pars[4], 0.5)) {
+				matern_correlation_max = CovarianceMaternShape0_5(scaled_dist_min, 1., 1.);
+			}
+			else if (TwoNumbersAreEqual<double>(pars[4], 1.5)) {
+				matern_correlation_max = CovarianceMaternShape1_5(scaled_dist_min, 1., 1.);
+			}
+			else if (TwoNumbersAreEqual<double>(pars[4], 2.5)) {
+				matern_correlation_max = CovarianceMaternShape2_5(scaled_dist_min, 1., 1.);
+			}
+			else if (scaled_dist_min > 0.) {
+				matern_correlation_max = MaternCorrelationGeneralShape(scaled_dist_min, pars[4]);
+			}
+			const int dim_space = dim_coordinates_ - 1;
+			return(pars[0] / std::pow(psi_min, pars[6] + pars[5] * dim_space / 2.) * matern_correlation_max);
+		}// end SpaceTimeGneitingCovarianceUpperBound
 
 		/*!
 		* \brief Calculate gradient of space-time covariance function in Eq. (16) of Gneiting (2002)

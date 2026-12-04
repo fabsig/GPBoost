@@ -848,12 +848,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   })
 
   test_that("Predictions with correlation-based neighbors for many prediction points ", {
-    # Beyond the first 500 prediction points, the correlation-based neighbors are searched with cover trees, which are
-    # built for segments of at least 1000 points. This is checked with fewer observations than the size of a segment and
-    # with a number of observations for which only one segment fits. With beta = delta = 0 and nu = 0.5, the
-    # 'space_time_gneiting' covariance is sigma2 * exp(-c * ||h||) and does not depend on time. Its correlation-based
-    # neighbors are thus the nearest neighbors in space, and the predictions equal those of an exponential covariance with
-    # range 1 / c in space
+    # The correlation-based neighbors of 'space_time_gneiting' are searched with a k-d tree and an upper bound of the
+    # correlations of the points in a box. With beta = delta = 0 and nu = 0.5, the covariance is sigma2 * exp(-c * ||h||)
+    # and does not depend on time. Its correlation-based neighbors are thus the nearest neighbors in space, and the
+    # predictions equal those of an exponential covariance with range 1 / c in space
     cov_pars_exp <- c(0.1, 1, 0.2)
     cov_pars_gneiting <- c(0.1, 1, 1, 5, 0.5, 0.5, 0, 0)# error variance, sigma2, a, c, alpha, nu, beta, delta
     coords_pred_ct <- matrix(sim_rand_unif(n = 600 * d, init_c = 0.53), ncol = d)

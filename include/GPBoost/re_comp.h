@@ -1532,6 +1532,18 @@ namespace GPBoost {
 			return cov_function_->CalculateCovarianceOneEntry(dist, coords, coords_pred, this->cov_pars_);
 		}
 
+		/*! \brief See 'CovFunction::SpaceTimeGneitingCovarianceUpperBound' */
+		double SpaceTimeGneitingCovarianceUpperBound(double dist_time_min,
+			double dist_time_max,
+			double dist_space_min) const {
+			return cov_function_->SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min, this->cov_pars_);
+		}
+
+		/*! \brief See 'CovFunction::AR1CorrelationDecreasesWithSpatialDistance' */
+		bool AR1CorrelationDecreasesWithSpatialDistance() const {
+			return cov_function_->AR1CorrelationDecreasesWithSpatialDistance();
+		}
+
 		bool VarianceOnDiagonal() {
 			return cov_function_->variance_on_the_diagonal_;
 		}

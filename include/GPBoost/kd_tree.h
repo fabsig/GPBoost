@@ -9,6 +9,7 @@
 #ifndef GPB_KD_TREE_H_
 #define GPB_KD_TREE_H_
 
+#include <limits>
 #include <vector>
 
 namespace GPBoost {
@@ -29,42 +30,39 @@ namespace GPBoost {
 	}
 
 	/*!
-	* \brief Inserts a point into the list of the k nearest neighbors found so far, which is sorted by increasing squared
-	*		distance and, for equal squared distances, by increasing index. The point is not inserted if it comes after the
-	*		last point of the list in this order, which is otherwise dropped
-	* \param squared_distance Squared distance of the point
+	* \brief Inserts a point into the list of the k neighbors with the smallest scores (e.g., squared distances) found so far,
+	*		which is sorted by increasing score and, for equal scores, by increasing index. The point is not inserted if it comes
+	*		after the last point of the list in this order, which is otherwise dropped
+	* \param score Score of the point
 	* \param index Index of the point
 	* \param k Length of the list
 	* \param[out] neighbors Indices of the neighbors, initialized with the largest int
-	* \param[out] squared_distances Squared distances of the neighbors, initialized with infinity
+	* \param[out] scores Scores of the neighbors, initialized with infinity
 	*/
-	inline void InsertNeighbor(double squared_distance,
+	inline void InsertNeighbor(double score,
 		int index,
 		int k,
 		int* neighbors,
-		double* squared_distances) {
-		if (squared_distance > squared_distances[k - 1] ||
-			(squared_distance == squared_distances[k - 1] && index > neighbors[k - 1])) {
+		double* scores) {
+		if (score > scores[k - 1] || (score == scores[k - 1] && index > neighbors[k - 1])) {
 			return;
 		}
 		int t = k - 1;
-		while (t > 0 && (squared_distance < squared_distances[t - 1] ||
-			(squared_distance == squared_distances[t - 1] && index < neighbors[t - 1]))) {
-			squared_distances[t] = squared_distances[t - 1];
+		while (t > 0 && (score < scores[t - 1] || (score == scores[t - 1] && index < neighbors[t - 1]))) {
+			scores[t] = scores[t - 1];
 			neighbors[t] = neighbors[t - 1];
 			--t;
 		}
-		squared_distances[t] = squared_distance;
+		scores[t] = score;
 		neighbors[t] = index;
 	}
 
 	/*!
-	* \brief k-d tree for the k nearest neighbors of a point among the points with an index smaller than a bound, which are the
-	*		candidate neighbors of the Vecchia approximation. Every node stores the bounding box of its points and the smallest
-	*		index among them, so that subtrees without candidates are skipped. The neighbors are the k candidates with the
-	*		smallest squared distances, and ties are broken by the index. The search is exact also in floating point arithmetic:
-	*		the lower bound of the squared distances of the points in a box is calculated with the same operations as the
-	*		squared distance of a point and is thus not larger than the squared distance of any point in the box
+	* \brief k-d tree for the k points with the smallest scores (e.g., the squared distances to a query point) among the points
+	*		with an index smaller than a bound, which are the candidate neighbors of the Vecchia approximation. Every node stores
+	*		the bounding box of its points and the smallest index among them, so that subtrees without candidates are skipped.
+	*		Ties are broken by the index. The search is exact if the lower bound of the scores of the points in a box does not
+	*		exceed the score of any of these points, also in floating point arithmetic
 	*/
 	class KdTree {
 	public:
@@ -73,24 +71,79 @@ namespace GPBoost {
 		* \param coords Coordinates of the points, the coordinates of one point after another ('num_points' x 'dim', row-major)
 		* \param num_points Number of points
 		* \param dim Number of coordinates of a point
+		* \param point_indices Indices of the points, which are compared with the bound and returned as neighbors (length
+		*		'num_points'). If nullptr, the indices are 0, ..., num_points - 1
 		*/
 		KdTree(const double* coords,
 			int num_points,
-			int dim);
+			int dim,
+			const int* point_indices = nullptr);
 
 		/*!
-		* \brief Finds the k nearest neighbors of a point among the points of the tree with an index smaller than 'bound'
+		* \brief Finds the k nearest neighbors of a point, i.e., the points with the smallest squared distances, see 'FindSmallestScores'
 		* \param query Coordinates of the point
-		* \param bound Only points with an index smaller than this are neighbors. There need to be at least k of them
-		* \param k Number of neighbors
-		* \param[out] neighbors Indices of the neighbors (length k), sorted by increasing squared distance and index
-		* \param[out] squared_distances Squared distances of the neighbors (length k)
 		*/
 		void FindNearestNeighbors(const double* query,
 			int bound,
 			int k,
 			int* neighbors,
-			double* squared_distances) const;
+			double* squared_distances) const {
+			FindSmallestScores(bound, k,
+				[query, this](const double* point, int) { return SquaredDistance(point, query, dim_); },
+				[query, this](const double* lower, const double* upper) { return BoxSquaredDistance(lower, upper, query, dim_); },
+				neighbors, squared_distances);
+		}
+
+		/*!
+		* \brief Finds the k points with the smallest scores among the points of the tree with an index smaller than 'bound'
+		* \param bound Only points with an index smaller than this are neighbors. If there are fewer than k of them, the
+		*		remaining entries of 'neighbors' and 'scores' are the largest int and infinity
+		* \param k Number of neighbors
+		* \param point_score Score of a point, called as point_score(coordinates of the point, index of the point)
+		* \param box_bound Lower bound of the scores of the points in a box, called as box_bound(smallest coordinates,
+		*		largest coordinates)
+		* \param[out] neighbors Indices of the neighbors (length k), sorted by increasing score and index
+		* \param[out] scores Scores of the neighbors (length k)
+		*/
+		template <class PointScore, class BoxBound>
+		void FindSmallestScores(int bound,
+			int k,
+			const PointScore& point_score,
+			const BoxBound& box_bound,
+			int* neighbors,
+			double* scores) const {
+			for (int t = 0; t < k; ++t) {
+				neighbors[t] = std::numeric_limits<int>::max();
+				scores[t] = std::numeric_limits<double>::infinity();
+			}
+			if (nodes_[0].min_index < bound) {
+				SearchSubtree(0, box_bound(&box_lower_[0], &box_upper_[0]), bound, k, point_score, box_bound, neighbors, scores);
+			}
+		}
+
+		/*!
+		* \brief Lower bound of the squared distances of a query point to the points in a box. It is calculated with the same
+		*		operations as 'SquaredDistance' for the point of the box that is nearest to the query point and is thus not
+		*		larger than the squared distance of any point in the box
+		*/
+		static double BoxSquaredDistance(const double* lower,
+			const double* upper,
+			const double* query,
+			int dim) {
+			double squared_distance = 0.;
+			for (int k = 0; k < dim; ++k) {
+				double nearest = query[k];
+				if (query[k] < lower[k]) {
+					nearest = lower[k];
+				}
+				else if (query[k] > upper[k]) {
+					nearest = upper[k];
+				}
+				const double diff = nearest - query[k];
+				squared_distance += diff * diff;
+			}
+			return squared_distance;
+		}
 
 	private:
 		struct Node {
@@ -115,17 +168,56 @@ namespace GPBoost {
 		/*! \brief Coordinates of the points in the order of 'index_' (row-major) */
 		std::vector<double> coords_;
 
-		/*! \brief Lower bound of the squared distances of the query point to the points in the bounding box of a node */
-		double BoxSquaredDistance(int node,
-			const double* query) const;
-
+		template <class PointScore, class BoxBound>
 		void SearchSubtree(int node,
-			double node_squared_distance,
-			const double* query,
+			double node_bound,
 			int bound,
 			int k,
+			const PointScore& point_score,
+			const BoxBound& box_bound,
 			int* neighbors,
-			double* squared_distances) const;
+			double* scores) const {
+			// a box with the same bound as the last neighbor can contain a point with the same score and a smaller index
+			if (node_bound > scores[k - 1]) {
+				return;
+			}
+			const Node& nd = nodes_[node];
+			if (nd.left < 0) {
+				for (int j = nd.begin; j < nd.end; ++j) {
+					if (index_[j] < bound) {
+						InsertNeighbor(point_score(&coords_[(size_t)j * dim_], index_[j]), index_[j], k, neighbors, scores);
+					}
+				}
+				return;
+			}
+			// The child with the smaller bound is searched first. Children without candidates are skipped
+			const bool search_left = nodes_[nd.left].min_index < bound;
+			const bool search_right = nodes_[nd.right].min_index < bound;
+			double left_bound = std::numeric_limits<double>::infinity();
+			double right_bound = std::numeric_limits<double>::infinity();
+			if (search_left) {
+				left_bound = box_bound(&box_lower_[(size_t)nd.left * dim_], &box_upper_[(size_t)nd.left * dim_]);
+			}
+			if (search_right) {
+				right_bound = box_bound(&box_lower_[(size_t)nd.right * dim_], &box_upper_[(size_t)nd.right * dim_]);
+			}
+			if (left_bound <= right_bound) {
+				if (search_left) {
+					SearchSubtree(nd.left, left_bound, bound, k, point_score, box_bound, neighbors, scores);
+				}
+				if (search_right) {
+					SearchSubtree(nd.right, right_bound, bound, k, point_score, box_bound, neighbors, scores);
+				}
+			}
+			else {
+				if (search_right) {
+					SearchSubtree(nd.right, right_bound, bound, k, point_score, box_bound, neighbors, scores);
+				}
+				if (search_left) {
+					SearchSubtree(nd.left, left_bound, bound, k, point_score, box_bound, neighbors, scores);
+				}
+			}
+		}//end SearchSubtree
 	};
 
 }  // namespace GPBoost
