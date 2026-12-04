@@ -1862,6 +1862,39 @@ GPBOOST_C_EXPORT int GPB_PredictREModelTrainingDataRandomEffects(REModelHandle h
     bool calc_var);
 
 /*!
+* \brief Replace the data on which predictions are conditioned without changing any parameter (covariance parameters, linear
+*        regression coefficients, and auxiliary parameters). All data is replaced, i.e., previous observations that should still
+*        be conditioned on have to be given again
+* \param handle Handle of REModel
+* \param num_data Number of data points
+* \param cluster_ids_data IDs / labels indicating independent realizations of random effects / Gaussian processes (same values = same process realization)
+* \param re_group_data Labels of group levels for the grouped random effects in column-major format (i.e. first the levels for the first effect, then for the second, etc.). Every group label needs to end with the null character '\0'
+* \param re_group_rand_coef_data Covariate data for grouped random coefficients
+* \param gp_coords_data Coordinates (features) for Gaussian process
+* \param gp_rand_coef_data Covariate data for Gaussian process random coefficients
+* \param weights Sample weights (nullptr if and only if the model has no weights)
+* \param num_additional_likelihood_data Number of columns of 'additional_likelihood_data' (0 = none), the same as when the model was created
+* \param additional_likelihood_data Additional likelihood data (column-major, num_data x num_additional_likelihood_data)
+* \param y_data Response variable data
+* \param covariate_data Covariate data of the linear predictor (column-major, nullptr if and only if the model has no linear predictor)
+* \param fixed_effects Offset of length num_data times the number of fixed effects sets (can be nullptr)
+* \return 0 when succeed, -1 when failure happens
+*/
+GPBOOST_C_EXPORT int GPB_SetConditioningData(REModelHandle handle,
+    int32_t num_data,
+    const int32_t* cluster_ids_data,
+    const char* re_group_data,
+    const double* re_group_rand_coef_data,
+    const double* gp_coords_data,
+    const double* gp_rand_coef_data,
+    const double* weights,
+    int num_additional_likelihood_data,
+    const double* additional_likelihood_data,
+    const double* y_data,
+    const double* covariate_data,
+    const double* fixed_effects);
+
+/*!
 * \brief Get name of likelihood
 * \param handle Handle of REModel
 * \param[out] out_str Likelihood name

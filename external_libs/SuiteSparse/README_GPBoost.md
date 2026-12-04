@@ -47,13 +47,22 @@ CHOLMOD reaches BLAS/LAPACK only through the `SUITESPARSE_BLAS_*` and
 `SUITESPARSE_LAPACK_*` macros of `SuiteSparse_config.h`. Defining
 `GPB_SUITESPARSE_INTERNAL_BLAS` redirects those macros to `gpb_blas_`-prefixed
 names, so the bundled kernels can never collide with a real BLAS that the host
-program links as well (R's `libRblas`, OpenBLAS, MKL, ...). This is the only
-change made to the SuiteSparse sources; it is marked in `SuiteSparse_config.h`
-under "GPBoost modification".
+program links as well (R's `libRblas`, OpenBLAS, MKL, ...).
 
 To link a real BLAS/LAPACK instead, configure with
 `cmake -DUSE_EXTERNAL_BLAS_FOR_CHOLMOD=ON`, which leaves
 `GPB_SUITESPARSE_INTERNAL_BLAS` undefined.
+
+## Changes to the SuiteSparse sources
+
+Both changes are marked with "GPBoost modification":
+
+* the `GPB_SUITESPARSE_INTERNAL_BLAS` block in `SuiteSparse_config.h`, see
+  above;
+* `CHOLMOD/Supernodal/cholmod_super_symbolic.c` does not compute the unused
+  `Int totsize` in the relaxed amalgamation, whose signed integer overflow for
+  candidate supernodes with more than 46340 columns is undefined behavior that
+  UBSan reports. The merge decision uses the `double` value `xtotsize`.
 
 ## Licenses
 
@@ -68,7 +77,7 @@ The bundled SuiteSparse modules are not all under the same license, see `Doc/`:
 ## Updating
 
 Fetch the SuiteSparse release, then copy the directories listed above, dropping
-every `cholmod_l_*.c`, `amd_l*.c` and `colamd_l.c`, and reapply the
-`GPB_SUITESPARSE_INTERNAL_BLAS` block in `SuiteSparse_config.h`. The file lists
+every `cholmod_l_*.c`, `amd_l*.c` and `colamd_l.c`, and reapply the changes
+listed above. The file lists
 in `CMakeLists.txt` are globs and need no update, but the explicit `OBJECTS`
 lists in `R-package/src/Makevars.in`, `Makevars.win` and `Makevars.win.in` do.

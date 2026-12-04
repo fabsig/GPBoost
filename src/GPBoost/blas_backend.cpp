@@ -360,15 +360,15 @@ namespace GPBoost {
 		RegisterLibrary(functions, functions.get_config(), functions.get_parallel());
 	}
 
-	void SetBLAS(const std::string& blas) {
-		if (blas == "auto") {
+	void SetBLAS(const std::string& choice) {
+		if (choice == "auto") {
 			blas_switched_off = false;
 		}
-		else if (blas == "builtin") {
+		else if (choice == "builtin") {
 			blas_switched_off = true;
 		}
 		else {
-			Log::REFatal("BLAS '%s' is not supported. Use 'auto' or 'builtin' ", blas.c_str());
+			Log::REFatal("BLAS '%s' is not supported. Use 'auto' or 'builtin' ", choice.c_str());
 		}
 	}
 

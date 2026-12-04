@@ -1195,6 +1195,9 @@ namespace GPBoost {
 		*			not re-initialized (can only be set to true if called_in_GPBoost_algorithm is true). This option is only used for "gradient_descent"
 		* \param only_intercept_for_GPBoost_algo True if the covariates contain only an intercept and this function is called from the GPBoost algorithm for finding an initial score
 		* \param find_learning_rate_for_GPBoost_algo True if this function is called from the GPBoost algorithm for finding an optimal learning rate
+		* \param set_fixed_effects_learning_rate Index of the set of fixed effects whose score the new base learner changes when
+		*			find_learning_rate_for_GPBoost_algo is true. The base learner is the only covariate, and its coefficients for
+		*			the other sets remain zero
 		*/
 		void OptimLinRegrCoefCovPar(const double* y_data,
 			const double* covariate_data,
@@ -1209,7 +1212,8 @@ namespace GPBoost {
 			bool called_in_GPBoost_algorithm,
 			bool reuse_learning_rates_from_previous_call,
 			bool only_intercept_for_GPBoost_algo,
-			bool find_learning_rate_for_GPBoost_algo) {
+			bool find_learning_rate_for_GPBoost_algo,
+			int set_fixed_effects_learning_rate = 0) {
 			if (iid_model_) {
 				if (gauss_likelihood_) {
 					estimate_cov_par_index_[1] = 0;
@@ -1395,6 +1399,10 @@ namespace GPBoost {
 			}
 			if (find_learning_rate_for_GPBoost_algo) {
 				CHECK(!only_intercept_for_GPBoost_algo);
+				set_fixed_effects_with_covariates_ = set_fixed_effects_learning_rate;
+			}
+			else {
+				set_fixed_effects_with_covariates_ = -1;
 			}
 			if (only_intercept_for_GPBoost_algo || find_learning_rate_for_GPBoost_algo) {
 				CHECK(has_covariates_);
@@ -2636,7 +2644,12 @@ namespace GPBoost {
 				if (calc_beta_grad) {
 					grad_beta = vec_t(num_sets_fixed_effects_ * num_covariates_);
 					for (int igp = 0; igp < num_sets_fixed_effects_; ++igp) {
-						grad_beta.segment(igp * num_covariates_, num_covariates_) = (X_.transpose()) * (grad_F.segment(igp * num_data_, num_data_));
+						if (CovariatesEnterSetFixedEffects(igp)) {
+							grad_beta.segment(igp * num_covariates_, num_covariates_) = (X_.transpose()) * (grad_F.segment(igp * num_data_, num_data_));
+						}
+						else {
+							grad_beta.segment(igp * num_covariates_, num_covariates_).setZero();
+						}
 					}
 				}
 			}//end not gauss_likelihood_
@@ -2971,7 +2984,7 @@ namespace GPBoost {
 								y_tilde2_j = (*Z_j).transpose() * y_tilde2_[cluster_i];
 							}
 						}
-						double yTPsiIGradPsiPsiIy = y_tilde_j.transpose() * y_tilde_j - 2. * (double)(y_tilde_j.transpose() * y_tilde2_j) + y_tilde2_j.transpose() * y_tilde2_j;
+						double yTPsiIGradPsiPsiIy = (y_tilde_j - y_tilde2_j).squaredNorm();
 						yTPsiIGradPsiPsiIy *= cov_pars[j + 1];
 						double trace_PsiInvGradPsi;
 						if (calc_LInvZtZj) {
@@ -3066,7 +3079,7 @@ namespace GPBoost {
 								y_tilde2_j = (*Z_j).transpose() * y_tilde2_[cluster_i];
 							}
 						}
-						double yTPsiIGradPsiPsiIy = y_tilde_j.transpose() * y_tilde_j - 2. * (double)(y_tilde_j.transpose() * y_tilde2_j) + y_tilde2_j.transpose() * y_tilde2_j;
+						double yTPsiIGradPsiPsiIy = (y_tilde_j - y_tilde2_j).squaredNorm();
 						yTPsiIGradPsiPsiIy *= cov_pars[j + 1];
 						//-dSigma^(-1)/dtheta_j
 						vec_t neg_SigmaI_deriv = vec_t::Zero(cum_num_rand_eff_[cluster_i][num_comps_total_]);
@@ -3387,6 +3400,13 @@ namespace GPBoost {
 		}//end CalcCovFactorOrModeAndNegLL
 
 		/*!
+		* \brief True if the covariates enter the linear predictor of the set of fixed effects 'igp', see 'set_fixed_effects_with_covariates_'
+		*/
+		bool CovariatesEnterSetFixedEffects(int igp) const {
+			return set_fixed_effects_with_covariates_ < 0 || igp == set_fixed_effects_with_covariates_;
+		}
+
+		/*!
 		* \brief Update fixed effects with new linear regression coefficients
 		* \param beta Linear regression coefficients
 		* \param fixed_effects Externally provided fixed effects component of location parameter (only used for non-Gaussian likelihoods)
@@ -3408,7 +3428,12 @@ namespace GPBoost {
 			else {
 				fixed_effects_vec = vec_t(num_data_ * num_sets_fixed_effects_);
 				for (int igp = 0; igp < num_sets_fixed_effects_; ++igp) {
-					fixed_effects_vec.segment(igp * num_data_, num_data_) = X_ * (beta.segment(num_covariates_ * igp, num_covariates_));
+					if (CovariatesEnterSetFixedEffects(igp)) {
+						fixed_effects_vec.segment(igp * num_data_, num_data_) = X_ * (beta.segment(num_covariates_ * igp, num_covariates_));
+					}
+					else {
+						fixed_effects_vec.segment(igp * num_data_, num_data_).setZero();
+					}
 				}
 				if (fixed_effects != nullptr) {//add external fixed effects to linear predictor
 #pragma omp parallel for schedule(static)
@@ -5582,14 +5607,12 @@ namespace GPBoost {
 									mean_pred_id[i] = sigma * ZtYAux[(GetForCluster(re_comps_, cluster_i, 0)[0]->random_effects_indices_of_data_)[i]];
 								}
 								if (calc_var) {
-									vec_t M_aux = (ZtZ_[cluster_i].diagonal().array() / sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array()).matrix();
-									vec_t M_aux2 = (ZtZ_[cluster_i].diagonal().array() - M_aux.array().square()).matrix();
-									vec_t M_aux3 = (sigma - (sigma * sigma * M_aux2.array())).matrix();
-									vec_t M_aux4 = M_aux3.array().sqrt().matrix();
-									sp_mat_t M_aux5 = M_aux4.asDiagonal() * Zt_[cluster_i];
+									// the posterior covariance matrix of the random effects relative to the error variance, (SigmaI + Z^T R^-1 Z)^-1, is diagonal
+									const vec_t post_var_re = cov_pars[0] * sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array().square().inverse().matrix();
+									const std::vector<data_size_t>& re_index = GetForCluster(re_comps_, cluster_i, 0)[cn]->random_effects_indices_of_data_;
 #pragma omp parallel for schedule(static)
-									for (int i = 0; i < num_data_per_cluster_[cluster_i]; ++i) {
-										var_pred_id[i] = cov_pars[0] * M_aux5.col(i).squaredNorm();
+									for (data_size_t i = 0; i < num_data_per_cluster_[cluster_i]; ++i) {
+										var_pred_id[i] = post_var_re[re_index[i]];
 									}
 								}
 							}//end use_woodbury_identity_ && num_re_group_total_ == 1
@@ -6481,6 +6504,9 @@ namespace GPBoost {
 			}
 			double max_lr = std::numeric_limits<double>::infinity();
 			for (int igp = 0; igp < num_sets_fixed_effects_; ++igp) {
+				if (!CovariatesEnterSetFixedEffects(igp)) {
+					continue;
+				}
 				double max_change_mean, max_change_var;
 				if (igp == 0) {
 					max_change_mean = C_mu_ * C_MAX_CHANGE_COEF_;
@@ -6665,6 +6691,9 @@ namespace GPBoost {
 		int num_cov_par_per_set_re_;
 		/*! \brief Number of fixed effects sets (>1 e.g. for heteroscedastic models) */
 		int num_sets_fixed_effects_ = 1;
+		/*! \brief The set of fixed effects that the covariates enter, -1 if they enter all sets. The covariates enter only one
+		*		set in the line search for the step length in the GPBoost algorithm, where the new tree is the covariate */
+		int set_fixed_effects_with_covariates_ = -1;
 
 		// SPECIAL CASES OF RE MODELS FOR FASTER CALCULATIONS
 		/*! \brief If true, the Woodbury, Sherman and Morrison matrix inversion formula is used for calculating the inverse of the covariance matrix (only used if there are only grouped REs and no Gaussian processes) */
@@ -7092,8 +7121,6 @@ namespace GPBoost {
 		std::map<data_size_t, std::vector<T_mat>> Zjt_Zk_;
 		/*! \brief Indicates whether Zjt_Zk_ has been saved */
 		bool Zjt_Zk_saved_ = false;
-		/*! \brief Collects matrices (Z_j^T * Z_k).squaredNorm() (usually not saved, only if use_woodbury_identity_ and Fisher scoring is used) */
-		std::map<data_size_t, std::vector<double>> Zjt_Zk_squaredNorm_;
 
 		// ITERATIVE METHODS for GROUPED RANDOM EFFECTS
 		/*! \brief  Key: labels of independent realizations of REs/GPs, values: Matrix Sigma^-1 + Z^T Z */
@@ -7284,7 +7311,7 @@ namespace GPBoost {
 		/*! \brief Covariate data for linear regression term */
 		std::vector<double> covariate_data_pred_;
 		/*! \brief Number of prediction points */
-		data_size_t num_data_pred_;
+		data_size_t num_data_pred_ = 0;
 
 		/*! Random number generator */
 		RNG_t rng_;
@@ -7514,6 +7541,35 @@ namespace GPBoost {
 		void SetOffsetData(const double* fixed_effects) {//note 'offset' is otherwise called 'fixed_effects' in this file for historical reasons ...
 			has_fixed_effects_ = true;
 			fixed_effects_ = Eigen::Map<const vec_t>(fixed_effects, num_data_ * num_sets_fixed_effects_);
+		}
+
+		/*!
+		* \brief Set the response variable data, the covariate data of the linear predictor, and the offset that predictions use, as
+		*		'OptimLinRegrCoefCovPar()' does, but without estimating anything (used when the data of a model is replaced)
+		* \param y_data Response variable data
+		* \param covariate_data Covariate data (column-major, nullptr if there is no linear predictor)
+		* \param num_covariates Number of covariates
+		* \param fixed_effects Offset (nullptr if there is none)
+		*/
+		void SetResponseCovariatesOffset(const double* y_data,
+			const double* covariate_data,
+			int num_covariates,
+			const double* fixed_effects) {
+			if (LightGBM::Common::HasNAOrInf(y_data, num_data_)) {
+				Log::REFatal("NaN or Inf in response variable / label ");
+			}
+			SetY(y_data);
+			if (gauss_likelihood_) {
+				y_vec_ = Eigen::Map<const vec_t>(y_data, num_data_);
+			}
+			has_covariates_ = covariate_data != nullptr;
+			if (has_covariates_) {
+				num_covariates_ = num_covariates;
+				X_ = Eigen::Map<const den_mat_t>(covariate_data, num_data_, num_covariates_);
+			}
+			if (fixed_effects != nullptr) {
+				SetOffsetData(fixed_effects);
+			}
 		}
 
 		/*!
@@ -12773,11 +12829,9 @@ namespace GPBoost {
 										Zjt_Zk_[cluster_i].push_back((T_mat)((*Z_j).transpose() * (*Z_k)));
 									}
 								}
-								Zjt_Zk_squaredNorm_[cluster_i].push_back(Zjt_Zk_[cluster_i][counter].squaredNorm());
 							}
 							T_mat LInvZtZj_t_LInvZtZk = LInvZtZj_[cluster_i][j].transpose() * LInvZtZj_[cluster_i][k];
-							double FI_jk = Zjt_Zk_squaredNorm_[cluster_i][counter] + LInvZtZj_t_LInvZtZk.squaredNorm() -
-								2. * (double)(Zjt_Zk_[cluster_i][counter].cwiseProduct(LInvZtZj_t_LInvZtZk)).sum();
+							double FI_jk = (Zjt_Zk_[cluster_i][counter] - LInvZtZj_t_LInvZtZk).squaredNorm();
 							if (transf_scale) {
 								FI_jk *= cov_pars[j + 1] * cov_pars[k + 1];
 							}

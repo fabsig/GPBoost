@@ -587,6 +587,51 @@ axs[1].set_ylabel("sample predictive variance")
 plt.tight_layout()
 plt.show()
 
+#--------------------Conditioning on new data without re-training----------------
+# One-day-ahead predictions with a spatio-temporal model whose tree ensemble and covariance parameters
+#   are estimated only once
+# Simulate a spatio-temporal Gaussian process at 50 locations on 30 days
+num_locations = 50
+num_days = 30
+coords_space = np.random.uniform(size=(num_locations, 2))
+time = np.repeat(np.arange(1, num_days + 1), num_locations)
+coords_time_space = np.column_stack((time, np.tile(coords_space, (num_days, 1))))
+n_st = len(time)
+# Exponential space-time covariance function with marginal variance sigma2_1, temporal range 5, and spatial range 0.2
+coords_scaled = coords_time_space / np.array([5., 0.2, 0.2])
+D_st = np.sqrt(((coords_scaled[:, np.newaxis, :] - coords_scaled[np.newaxis, :, :]) ** 2).sum(axis=2))
+Sigma_st = sigma2_1 * np.exp(-D_st) + np.diag(np.zeros(n_st) + 1e-10)
+b_st = np.linalg.cholesky(Sigma_st).dot(np.random.normal(size=n_st))
+X_st = np.random.rand(n_st, 2)
+y_st = simulate_response_variable(lp=f1d(X_st[:, 0]), rand_eff=b_st, likelihood=likelihood)
+# Train the model with the data of the first 20 days
+gp_model = gpb.GPModel(gp_coords=coords_time_space[time <= 20], cov_function="matern_space_time",
+                       cov_fct_shape=0.5, likelihood=likelihood, gp_approx="vecchia")
+bst = gpb.train(params=params, train_set=gpb.Dataset(X_st[time <= 20], y_st[time <= 20]), gp_model=gp_model,
+                num_boost_round=num_boost_round)
+gp_model.summary()
+pred_cond_first_20_days = bst.predict(data=X_st[time > 20], gp_coords_pred=coords_time_space[time > 20],
+                                      pred_latent=False)
+# Predictions for every day 'd' after day 20 are conditioned on all observations up to day 'd - 1'
+#   without re-training the tree ensemble and re-estimating the covariance parameters (expanding window).
+#   The features of the tree ensemble for the new conditioning data are given in 'data'
+pred_one_day_ahead = np.zeros(np.sum(time > 20))
+for d in range(21, num_days + 1):
+    bst.set_conditioning_data(data=X_st[time < d], label=y_st[time < d], gp_coords=coords_time_space[time < d])
+    pred = bst.predict(data=X_st[time == d], gp_coords_pred=coords_time_space[time == d], pred_latent=False)
+    pred_one_day_ahead[time[time > 20] == d] = pred['response_mean']
+# For a rolling window of, e.g., ten days, the observations of the days d - 10 to d - 1 are used instead:
+# in_window = (time < d) & (time >= d - 10)
+# bst.set_conditioning_data(data=X_st[in_window], label=y_st[in_window], gp_coords=coords_time_space[in_window])
+if likelihood in ("bernoulli_probit", "bernoulli_logit"):
+    print("Test error of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
+    print(np.array([np.mean((pred_one_day_ahead > 0.5) != y_st[time > 20]),
+                    np.mean((pred_cond_first_20_days['response_mean'] > 0.5) != y_st[time > 20])]))
+else:
+    print("Test RMSE of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
+    print(np.array([np.sqrt(np.mean((pred_one_day_ahead - y_st[time > 20]) ** 2)),
+                    np.sqrt(np.mean((pred_cond_first_20_days['response_mean'] - y_st[time > 20]) ** 2))]))
+
 #--------------------Choosing tuning parameters----------------
 """
 Carefully choosing tuning parameters is important.

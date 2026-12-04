@@ -1535,6 +1535,43 @@ def _format_check_1D_data(data, data_name="data", check_data_type=True, check_mu
     return np.ascontiguousarray(data)
 
 
+def _group_data_to_c_str(group_data):
+    """Group labels in column-major order as one string per label, the format for C++."""
+    return string_array_c_str(group_data.astype(np.dtype(str)).flatten(order='F'))
+
+
+def _num_groups(group_data):
+    """Number of different groups in every column of the grouping data."""
+    return np.array([len(np.unique(group_data[:, i].astype(np.dtype(str)))) for i in range(group_data.shape[1])])
+
+
+def _cluster_ids_to_int(cluster_ids):
+    """Cluster IDs as integers for C++. Labels that are not integers are mapped to 0, 1, ..., and the map is returned
+    for converting the cluster IDs of predictions (None if no map is needed)."""
+    map_to_int = None
+    if not np.issubdtype(cluster_ids.dtype, np.integer):
+        create_map = True
+        if np.issubdtype(cluster_ids.dtype, np.double):
+            if (np.floor(cluster_ids) == cluster_ids).all():
+                create_map = False
+        if create_map:
+            map_to_int = dict([(cl_name, cl_int) for cl_int, cl_name in enumerate(sorted(set(cluster_ids)))])
+            cluster_ids = np.array([map_to_int[cl_name] for cl_name in cluster_ids])
+    return cluster_ids.astype(np.int32), map_to_int
+
+
+def _conditioning_data_matrix(data, data_name, num_data, num_cols):
+    """Numeric data matrix of 'set_conditioning_data' with 'num_data' rows and 'num_cols' columns."""
+    if data is None:
+        raise ValueError("The argument '" + data_name + "' is missing")
+    data, _ = _format_check_data(data=data, data_name=data_name, check_data_type=True, convert_to_type=np.float64)
+    if data.shape[0] != num_data:
+        raise ValueError("Incorrect number of data points in '" + data_name + "'")
+    if data.shape[1] != num_cols:
+        raise ValueError("Incorrect number of columns in '" + data_name + "'")
+    return data
+
+
 def _gp_model_pars_of_iteration_from_saved_data(save_data):
     """Covariance and auxiliary parameters of the gp_model after every saved iteration (one row per iteration) of a
     model saved with the raw data, or None if they have not been saved."""
@@ -3232,6 +3269,8 @@ class Booster:
         self.fixed_effect_train_loaded_from_file = None
         self._gp_model_pars_of_iteration_loaded = None
         self.gp_model_prediction_data_loaded_from_file = False
+        # Features, response variable, and offset given to 'set_conditioning_data' (None if it has not been called)
+        self.conditioning_data = None
         self.is_mean_scale_regression = False
         params = {} if params is None else deepcopy(params)
         if gp_model is not None:
@@ -3449,6 +3488,8 @@ class Booster:
         if handle is not None:
             this["handle"] = self.model_to_string(num_iteration=self._num_iteration_to_serialize())
         this.pop('gp_model', None)
+        # The model string contains the data on which the predictions of the gp_model are conditioned
+        this.pop('conditioning_data', None)
         return this
 
     def __setstate__(self, state):
@@ -3494,6 +3535,7 @@ class Booster:
                 ctypes.byref(handle)))
             state['handle'] = handle
 
+        state['conditioning_data'] = None
         self.__dict__.update(state)
 
     def free_dataset(self):
@@ -4369,7 +4411,9 @@ class Booster:
         booster_str += _dump_pandas_categorical(self.pandas_categorical)
 
         if self.has_gp_model:
-            if self.train_set.data is None:
+            # The data on which the predictions of the gp_model are conditioned is saved as training data
+            cond_data = self._gp_model_conditioning_data()
+            if cond_data["data"] is None:
                 raise GPBoostError("Cannot save to file or string when 'free_raw_data = True'. "
                                    "Set 'free_raw_data = False' when you construct the Dataset")
             save_data = {}
@@ -4380,11 +4424,11 @@ class Booster:
                 save_data['gp_model_str'] = self.gp_model.model_to_dict(include_response_data=False)
             if save_raw_data:
                 save_data['raw_data'] = {}
-                save_data['raw_data']['data'] = self.train_set.data
-                save_data['raw_data']['label'] = self.train_set.label
+                save_data['raw_data']['data'] = cond_data["data"]
+                save_data['raw_data']['label'] = cond_data["label"]
                 # The offset supplied as 'init_score' to the training Dataset is not part of the tree ensemble
                 #   and thus has to be saved separately
-                save_data['raw_data']['init_score'] = self.train_set.init_score
+                save_data['raw_data']['init_score'] = cond_data["init_score"]
                 # The parameters of all saved iterations, so that a loaded model uses those of the iteration whose
                 #   trees are used
                 pars_of_iterations = self._gp_model_pars_of_iterations(start_iteration, num_iteration)
@@ -4392,22 +4436,14 @@ class Booster:
                     save_data['gp_model_pars_of_iteration'] = pars_of_iterations
             else:
                 predictor = self._to_predictor(deepcopy(kwargs))
-                fixed_effect_train = predictor.predict(self.train_set.data, start_iteration=start_iteration,
-                                                       num_iteration=num_iteration, raw_score=True, pred_leaf=False,
-                                                       pred_contrib=False, data_has_header=False, is_reshape=False)
-                # Note: predictor.predict() only returns the sum of the trees. The offset supplied as
-                # 'init_score' to the training Dataset is not part of the tree ensemble and needs to be added back here
-                if self.gp_model.num_sets_fe > 1:
-                    num_sets_fe = self.gp_model.num_sets_fe
-                    fixed_effect_train = np.concatenate([fixed_effect_train[k::num_sets_fe] for k in range(num_sets_fe)])
-                if self.train_set.init_score is not None:
-                    fixed_effect_train = fixed_effect_train + self.train_set.init_score
+                fixed_effect_train = self._fixed_effect_conditioning_data(predictor, start_iteration, num_iteration,
+                                                                          data_has_header=False)
                 if self.gp_model._get_likelihood_name() == "gaussian" and self.gp_model.gp_approx != "vecchia_latent":  # Gaussian data
-                    residual = self.train_set.label - fixed_effect_train
+                    residual = cond_data["label"] - fixed_effect_train
                     save_data['residual'] = residual
                 else:
                     save_data['fixed_effect_train'] = fixed_effect_train
-                    save_data['label'] = self.train_set.label
+                    save_data['label'] = cond_data["label"]
             model_str = json.dumps(save_data, default=json_default_with_numpy, indent="")
         else:  # not self.has_gp_model
             model_str = booster_str
@@ -4500,21 +4536,14 @@ class Booster:
             raise GPBoostError("predict_training_data_random_effects: Booster has no gp_model")
         if self.gp_model._get_likelihood_name() == "gaussian" and self.gp_model.gp_approx != "vecchia_latent":
             raise GPBoostError("predict_training_data_random_effects is currently only implemented for non-Gaussian likelihoods")
-        if self.train_set.data is None:
+        if self._gp_model_conditioning_data()["data"] is None:
             raise GPBoostError("predict_training_data_random_effects: cannot calculate training fixed effects. "
                                "Set 'free_raw_data = False' when you construct the Dataset")
 
         predictor = self._to_predictor(deepcopy(kwargs))
         num_iteration = self._num_iteration_or_default(num_iteration, start_iteration)
-        fixed_effect_train = predictor.predict(self.train_set.data, start_iteration=start_iteration,
-                                               num_iteration=num_iteration, raw_score=True,
-                                               pred_leaf=False, pred_contrib=False,
-                                               data_has_header=data_has_header, is_reshape=False)
-        if self.gp_model.num_sets_fe > 1:
-            num_sets_fe = self.gp_model.num_sets_fe
-            fixed_effect_train = np.concatenate([fixed_effect_train[k::num_sets_fe] for k in range(num_sets_fe)])
-        if self.train_set.init_score is not None:
-            fixed_effect_train = fixed_effect_train + self.train_set.init_score
+        fixed_effect_train = self._fixed_effect_conditioning_data(predictor, start_iteration, num_iteration,
+                                                                  data_has_header)
 
         with self._gp_model_pars_for_trees(start_iteration, num_iteration):
             return self.gp_model.predict_training_data_random_effects(predict_var=predict_var,
@@ -4678,26 +4707,7 @@ class Booster:
             raise GPBoostError("The argument 'num_neighbors_pred' is discontinued. "
                                "Use the function 'set_prediction_data' to specify this")
         if self.has_gp_model and self.gp_model.fidelity_specific_mean:
-            if not hasattr(data, "shape") or len(data.shape) != 2:
-                raise ValueError("Fidelity-specific GPBoost means require matrix-like prediction data")
-            num_features_train = self.num_feature()
-            if data.shape[1] == num_features_train - 1:
-                coords_for_mean = gp_coords_pred if gp_coords_pred is not None else self.gp_model.gp_coords_pred
-                if coords_for_mean is None:
-                    raise ValueError("'gp_coords_pred' is required for fidelity-specific GPBoost means")
-                coords_for_mean = np.asarray(coords_for_mean)
-                fidelity = coords_for_mean[:, -1]
-                if fidelity.shape[0] != data.shape[0] or not np.all(np.isin(fidelity, (0., 1.))):
-                    raise ValueError("The prediction fidelity indicator must contain one value (0 or 1) per row")
-                if scipy.sparse.issparse(data):
-                    data = scipy.sparse.hstack((data, fidelity[:, None]), format=data.format)
-                elif isinstance(data, pd_DataFrame):
-                    data = data.copy()
-                    data["AR1_MF_fidelity"] = fidelity
-                else:
-                    data = np.column_stack((data, fidelity))
-            elif data.shape[1] != num_features_train:
-                raise ValueError("Prediction features are incompatible with the fitted fidelity-specific mean")
+            data = self._add_fidelity_feature(data, gp_coords_pred)
         predictor = self._to_predictor(deepcopy(kwargs))
         num_iteration = self._num_iteration_or_default(num_iteration, start_iteration)
         if self.has_gp_model and not pred_contrib and not ignore_gp_model:
@@ -4711,11 +4721,8 @@ class Booster:
             fixed_effect_extra = [None] * len(extra_suffixes)
             random_effect_mean_extra = [None] * len(extra_suffixes)
             pred_var_extra = [None] * len(extra_suffixes)
-            has_raw_data = False
-            if hasattr(self, 'train_set'):
-                if hasattr(self.train_set, 'data'):
-                    if self.train_set.data is not None:
-                        has_raw_data = True
+            cond_data = self._gp_model_conditioning_data()
+            has_raw_data = cond_data["data"] is not None
             if not has_raw_data and not self.gp_model_prediction_data_loaded_from_file:
                 raise GPBoostError("Cannot make predictions for Gaussian process. "
                                    "Set free_raw_data = False when you construct the Dataset")
@@ -4727,15 +4734,9 @@ class Booster:
                 if not has_raw_data and self.gp_model_prediction_data_loaded_from_file:
                     residual = self.residual_loaded_from_file
                 else:
-                    fixed_effect_train = predictor.predict(self.train_set.data, start_iteration=start_iteration,
-                                                           num_iteration=num_iteration, raw_score=True, pred_leaf=False,
-                                                           pred_contrib=False, data_has_header=data_has_header,
-                                                           is_reshape=False)
-                    # Note: predictor.predict() only returns the sum of the trees. The offset supplied as
-                    # 'init_score' to the training Dataset is not part of the tree ensemble and needs to be added back here
-                    if self.train_set.init_score is not None:
-                        fixed_effect_train = fixed_effect_train + self.train_set.init_score
-                    residual = self.train_set.label - fixed_effect_train
+                    fixed_effect_train = self._fixed_effect_conditioning_data(predictor, start_iteration, num_iteration,
+                                                                              data_has_header)
+                    residual = cond_data["label"] - fixed_effect_train
                 # Note: we need to provide the response variable y as this was not saved
                 #   in the gp_model ("in C++") for Gaussian data but was overwritten during training
                 with self._gp_model_pars_for_trees(start_iteration, num_iteration):
@@ -4785,19 +4786,10 @@ class Booster:
                     fixed_effect_train = self.fixed_effect_train_loaded_from_file
                     y = self.label_loaded_from_file
                 else:
-                    fixed_effect_train = predictor.predict(self.train_set.data, start_iteration=start_iteration,
-                                                           num_iteration=num_iteration, raw_score=True, pred_leaf=False,
-                                                           pred_contrib=False, data_has_header=data_has_header,
-                                                           is_reshape=False)
-                    # Note: predictor.predict() only returns the sum of the trees. The offset supplied as
-                    # 'init_score' to the training Dataset is not part of the tree ensemble and needs to be added back here
-                    if self.gp_model.num_sets_fe > 1:
-                        num_sets_fe = self.gp_model.num_sets_fe
-                        fixed_effect_train = np.concatenate([fixed_effect_train[k::num_sets_fe] for k in range(num_sets_fe)])
-                    if self.train_set.init_score is not None:
-                        fixed_effect_train = fixed_effect_train + self.train_set.init_score
+                    fixed_effect_train = self._fixed_effect_conditioning_data(predictor, start_iteration, num_iteration,
+                                                                              data_has_header)
                     if self.gp_model.model_has_been_loaded_from_saved_file:
-                        y = self.train_set.label
+                        y = cond_data["label"]
                 fixed_effect = predictor.predict(data=data, start_iteration=start_iteration,
                                                  num_iteration=num_iteration, raw_score=True, pred_leaf=False,
                                                  pred_contrib=False, data_has_header=data_has_header,
@@ -4899,6 +4891,129 @@ class Booster:
             return predictor.predict(data=data, start_iteration=start_iteration, num_iteration=num_iteration,
                                      raw_score=pred_latent, pred_leaf=pred_leaf, pred_contrib=pred_contrib,
                                      data_has_header=data_has_header, is_reshape=is_reshape)
+
+    def set_conditioning_data(self, data, label, group_data=None, group_rand_coef_data=None, gp_coords=None,
+                              gp_rand_coef_data=None, cluster_ids=None, offset=None, weights=None,
+                              additional_likelihood_data=None):
+        """Set the data on which the predictions of the GPModel are conditioned without re-estimating anything.
+
+        The tree ensemble and the parameters of the GPModel keep their values. This can be used, e.g., for
+        one-step-ahead predictions with a model whose parameters have been estimated once. The fixed effects of the
+        tree ensemble at the new data are used when the predictions of the random effects are conditioned on it.
+
+        All data on which predictions are conditioned is replaced. For an expanding window, all observations up to the
+        current time point are thus given, and for a rolling window, the observations in the window. See
+        'GPModel.set_conditioning_data' for more details. Afterwards, the Booster cannot be trained or evaluated
+        anymore.
+
+        Parameters
+        ----------
+        data : numpy array, pandas DataFrame, or scipy.sparse
+            Features of the tree ensemble for the data on which predictions are conditioned
+        label : list, numpy 1-D array, pandas Series / one-column DataFrame
+            Response variable data on which predictions are conditioned
+        group_data : numpy array or pandas DataFrame with numeric or string data or None, optional (default=None)
+            Grouping variables of the grouped random effects (same format as when the GPModel is created)
+        group_rand_coef_data : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Covariate data for grouped random coefficients
+        gp_coords : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Coordinates (= inputs / features) of the Gaussian process
+        gp_rand_coef_data : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Covariate data for Gaussian process random coefficients
+        cluster_ids : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
+            IDs / labels indicating independent realizations of random effects / Gaussian processes
+        offset : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
+            Offset that is added to the tree ensemble (as 'init_score' of a Dataset). Its length is the number of data
+            points times the number of fixed-effect sets
+        weights : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
+            Sample weights of the GPModel (required if and only if the GPModel has weights)
+        additional_likelihood_data : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Additional likelihood data (required if and only if the GPModel has been created with it)
+
+        Returns
+        -------
+        self : Booster
+            Booster with the new conditioning data
+        """
+        if not self.has_gp_model:
+            raise GPBoostError("set_conditioning_data: Booster has no gp_model")
+        if not hasattr(data, "shape") or len(data.shape) != 2:
+            raise ValueError("'data' needs to be a two-dimensional numpy array, pandas DataFrame, or scipy sparse matrix")
+        label = _format_check_1D_data(label, data_name="label", check_data_type=True, check_must_be_int=False,
+                                      convert_to_type=np.float64)
+        if data.shape[0] != label.shape[0]:
+            raise ValueError("The number of rows of 'data' does not match the length of 'label'")
+        if offset is not None:
+            offset = _format_check_1D_data(offset, data_name="offset", check_data_type=True, check_must_be_int=False,
+                                           convert_to_type=np.float64)
+            if offset.shape[0] != label.shape[0] * self.gp_model.num_sets_fe:
+                raise ValueError("Incorrect length of 'offset'. Expected "
+                                 f"{label.shape[0] * self.gp_model.num_sets_fe} (= number of data points * number of "
+                                 "fixed-effect sets)")
+        if self.gp_model.fidelity_specific_mean:
+            if gp_coords is None:
+                raise ValueError("The argument 'gp_coords' is missing")
+            data = self._add_fidelity_feature(data, gp_coords)
+        # The fixed effects of the tree ensemble at the new data are passed to the gp_model when making predictions
+        self.gp_model._replace_conditioning_data(y=label, group_data=group_data,
+                                                 group_rand_coef_data=group_rand_coef_data, gp_coords=gp_coords,
+                                                 gp_rand_coef_data=gp_rand_coef_data, cluster_ids=cluster_ids,
+                                                 X=None, offset=None, weights=weights,
+                                                 additional_likelihood_data=additional_likelihood_data)
+        self.conditioning_data = {"data": data, "label": label, "init_score": offset}
+        return self
+
+    def _gp_model_conditioning_data(self):
+        """Features ('data'), response variable ('label'), and offset ('init_score') of the data on which the
+        predictions of the gp_model are conditioned: the data given to 'set_conditioning_data', otherwise the
+        training data (all None if the training data is not available)."""
+        if self.conditioning_data is not None:
+            return self.conditioning_data
+        if self._has_raw_training_data():
+            return {"data": self.train_set.data, "label": self.train_set.label, "init_score": self.train_set.init_score}
+        return {"data": None, "label": None, "init_score": None}
+
+    def _fixed_effect_conditioning_data(self, predictor, start_iteration, num_iteration, data_has_header):
+        """Fixed effects at the data on which the predictions of the gp_model are conditioned: the tree ensemble plus
+        the offset, one location parameter after the other."""
+        cond_data = self._gp_model_conditioning_data()
+        fixed_effect = predictor.predict(cond_data["data"], start_iteration=start_iteration,
+                                         num_iteration=num_iteration, raw_score=True, pred_leaf=False,
+                                         pred_contrib=False, data_has_header=data_has_header, is_reshape=False)
+        if self.gp_model.num_sets_fe > 1:
+            num_sets_fe = self.gp_model.num_sets_fe
+            fixed_effect = np.concatenate([fixed_effect[k::num_sets_fe] for k in range(num_sets_fe)])
+        # Note: predictor.predict() only returns the sum of the trees. The offset supplied as 'init_score' to the
+        #   training Dataset is not part of the tree ensemble and needs to be added back here
+        if cond_data["init_score"] is not None:
+            fixed_effect = fixed_effect + cond_data["init_score"]
+        return fixed_effect
+
+    def _add_fidelity_feature(self, data, gp_coords):
+        """The trees of independent fidelity-specific GPBoost means use the fidelity indicator, the last column of the
+        coordinates of a two-level autoregressive multifidelity GP, as their last feature. It is appended to 'data'
+        if 'data' does not contain it."""
+        if not hasattr(data, "shape") or len(data.shape) != 2:
+            raise ValueError("Fidelity-specific GPBoost means require matrix-like prediction data")
+        num_features_train = self.num_feature()
+        if data.shape[1] == num_features_train - 1:
+            coords_for_mean = gp_coords if gp_coords is not None else self.gp_model.gp_coords_pred
+            if coords_for_mean is None:
+                raise ValueError("'gp_coords_pred' is required for fidelity-specific GPBoost means")
+            coords_for_mean = np.asarray(coords_for_mean)
+            fidelity = coords_for_mean[:, -1]
+            if fidelity.shape[0] != data.shape[0] or not np.all(np.isin(fidelity, (0., 1.))):
+                raise ValueError("The prediction fidelity indicator must contain one value (0 or 1) per row")
+            if scipy.sparse.issparse(data):
+                data = scipy.sparse.hstack((data, fidelity[:, None]), format=data.format)
+            elif isinstance(data, pd_DataFrame):
+                data = data.copy()
+                data["AR1_MF_fidelity"] = fidelity
+            else:
+                data = np.column_stack((data, fidelity))
+        elif data.shape[1] != num_features_train:
+            raise ValueError("Prediction features are incompatible with the fitted fidelity-specific mean")
+        return data
 
     def refit(self, data, label, decay_rate=0.9, **kwargs):
         """Refit the existing Booster by new data.
@@ -6036,6 +6151,8 @@ class GPModel(object):
         self.cov_pars_loaded_from_file = None
         self.X_loaded_from_file = None
         self.model_fitted = False
+        # True if the data has been replaced with 'set_conditioning_data' since the parameters have been estimated
+        self.conditioning_data_has_been_set = False
         self.current_neg_log_likelihood_loaded_from_file = None
         self.params = {"maxit": -999, # default value is set in C++
                        "delta_rel_conv": -999., # default value is set in C++
@@ -6256,18 +6373,8 @@ class GPModel(object):
             else:
                 self.cov_par_names.extend(group_data_names)
                 self.re_comp_names.extend(group_data_names)
-            if not group_data.dtype == np.dtype(str):
-                group_data = group_data.astype(np.dtype(str))
-            # Convert to correct format for passing to C
-            group_data_c = group_data.flatten(order='F')
-            group_data_c = string_array_c_str(group_data_c)
-            if len(self.group_data.shape) == 1:
-                nb_groups = [len(np.unique(group_data))]
-            else:
-                nb_groups = []
-                for i in np.arange(0, group_data.shape[1]):
-                    nb_groups = nb_groups + [len(np.unique(group_data[:, i]))]
-            self.nb_groups = np.array(nb_groups)
+            group_data_c = _group_data_to_c_str(group_data)
+            self.nb_groups = _num_groups(group_data)
             # Set data for grouped random coefficients
             if group_rand_coef_data is not None:
                 group_rand_coef_data, group_rand_coef_data_names = _format_check_data(data=group_rand_coef_data,
@@ -6478,17 +6585,7 @@ class GPModel(object):
             self.cluster_ids = deepcopy(cluster_ids)
             if self.cluster_ids.shape[0] != self.num_data:
                 raise ValueError("Incorrect number of data points in 'cluster_ids'")
-            # Convert cluster_ids to int and save conversion map
-            if not np.issubdtype(cluster_ids.dtype, np.integer):
-                create_map = True
-                if np.issubdtype(cluster_ids.dtype, np.double):
-                    if (np.floor(cluster_ids) == cluster_ids).all():
-                        create_map = False
-                if create_map:
-                    self.cluster_ids_map_to_int = dict(
-                        [(cl_name, cl_int) for cl_int, cl_name in enumerate(sorted(set(cluster_ids)))])
-                    cluster_ids = np.array([self.cluster_ids_map_to_int[cl_name] for cl_name in cluster_ids])
-            cluster_ids = cluster_ids.astype(np.int32)
+            cluster_ids, self.cluster_ids_map_to_int = _cluster_ids_to_int(cluster_ids)
             cluster_ids_c = cluster_ids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
         # Set weights
         if weights is not None:
@@ -7044,6 +7141,7 @@ class GPModel(object):
             print("Number of iterations until convergence: " + str(num_it))
         if self._get_num_optim_iter() > 0:
             self.model_fitted = True
+        self.conditioning_data_has_been_set = False
 
         return self
 
@@ -7931,9 +8029,7 @@ class GPModel(object):
                     if group_data_pred.shape[1] != self.num_group_re:
                         raise ValueError("Number of grouped random effects in group_data_pred is not correct")
                     num_data_pred = group_data_pred.shape[0]
-                    group_data_pred_c = group_data_pred.astype(np.dtype(str))
-                    group_data_pred_c = group_data_pred_c.flatten(order='F')
-                    group_data_pred_c = string_array_c_str(group_data_pred_c)
+                    group_data_pred_c = _group_data_to_c_str(group_data_pred)
             # Set data for grouped random coefficients
             if self.num_group_rand_coef > 0:
                 if group_rand_coef_data_pred is None:
@@ -8266,9 +8362,7 @@ class GPModel(object):
             if group_data_pred.shape[1] != self.num_group_re:
                 raise ValueError("Number of grouped random effects in group_data_pred is not correct")
             num_data_pred = group_data_pred.shape[0]
-            group_data_pred_c = group_data_pred.astype(np.dtype(str))
-            group_data_pred_c = group_data_pred_c.flatten(order='F')
-            group_data_pred_c = string_array_c_str(group_data_pred_c)
+            group_data_pred_c = _group_data_to_c_str(group_data_pred)
             # Set data for grouped random coefficients
             if group_rand_coef_data_pred is not None:
                 group_rand_coef_data_pred, not_used = _format_check_data(data=group_rand_coef_data_pred,
@@ -8469,6 +8563,180 @@ class GPModel(object):
             re_preds = pd.DataFrame(re_preds, columns=self.re_comp_names)
         return re_preds
 
+    def set_conditioning_data(self, y, group_data=None, group_rand_coef_data=None, gp_coords=None,
+                              gp_rand_coef_data=None, cluster_ids=None, X=None, offset=None, weights=None,
+                              additional_likelihood_data=None):
+        """Set the data on which predictions are conditioned without re-estimating any parameter.
+
+        The covariance parameters, the linear regression coefficients, and the auxiliary parameters of the likelihood
+        keep their values. This can be used, e.g., for one-step-ahead predictions with a model whose parameters have
+        been estimated once.
+
+        All data on which predictions are conditioned is replaced. For an expanding window, all observations up to the
+        current time point are thus given, and for a rolling window, the observations in the window. The random effects
+        are set up for the new data as when a model is created, e.g., the neighbors of a Vecchia approximation and the
+        inducing points are determined anew. The settings of 'set_optim_params' and 'set_prediction_data' are kept,
+        including data for predictions set with 'set_prediction_data'. Predictions are thus calculated as for a new
+        model that is created with the new data and the same arguments and to which the estimated parameters are
+        given.
+
+        Afterwards, standard errors and statistics of the estimation such as the log-likelihood are not available
+        anymore, since they refer to the data used for estimating the parameters. For a GPModel that is used in a
+        Booster, the conditioning data has to be set through the Booster.
+
+        Parameters
+        ----------
+        y : list, numpy 1-D array, pandas Series / one-column DataFrame
+            Response variable data on which predictions are conditioned
+        group_data : numpy array or pandas DataFrame with numeric or string data or None, optional (default=None)
+            Grouping variables of the grouped random effects (same format as when the GPModel is created)
+        group_rand_coef_data : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Covariate data for grouped random coefficients
+        gp_coords : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Coordinates (= inputs / features) of the Gaussian process
+        gp_rand_coef_data : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Covariate data for Gaussian process random coefficients
+        cluster_ids : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
+            IDs / labels indicating independent realizations of random effects / Gaussian processes
+        X : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Covariate data for the linear predictor (required if and only if the model has one)
+        offset : numpy 1-D array or None, optional (default=None)
+            Additional fixed effects (required if the parameters have been estimated with an offset). Its length is
+            the number of data points times the number of fixed-effect sets
+        weights : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
+            Sample weights (required if and only if the model has weights)
+        additional_likelihood_data : numpy array or pandas DataFrame with numeric data or None, optional (default=None)
+            Additional likelihood data (required if and only if the model has been created with it)
+
+        Returns
+        -------
+        self : GPModel
+            GPModel with the new conditioning data
+
+        Example
+        -------
+        >>> gp_model = gpb.GPModel(gp_coords=coords[:400], cov_function="exponential", likelihood="gaussian")
+        >>> gp_model.fit(y=y[:400])
+        >>> # Condition the predictions on all observations without re-estimating the parameters
+        >>> gp_model.set_conditioning_data(y=y, gp_coords=coords)
+        >>> pred = gp_model.predict(gp_coords_pred=coords_test, predict_var=True)
+        """
+        if self.used_in_gpboost_algorithm:
+            raise ValueError("This GPModel is used in a GPBoost model. Call 'set_conditioning_data' on the "
+                             "Booster object instead, since the fixed effects of the tree ensemble are needed")
+        self._replace_conditioning_data(y=y, group_data=group_data, group_rand_coef_data=group_rand_coef_data,
+                                        gp_coords=gp_coords, gp_rand_coef_data=gp_rand_coef_data,
+                                        cluster_ids=cluster_ids, X=X, offset=offset, weights=weights,
+                                        additional_likelihood_data=additional_likelihood_data)
+        return self
+
+    def _replace_conditioning_data(self, y, group_data, group_rand_coef_data, gp_coords, gp_rand_coef_data, cluster_ids,
+                                   X, offset, weights, additional_likelihood_data):
+        """Replace the data on which predictions are conditioned, see 'set_conditioning_data'. Also used by a
+        Booster with this model."""
+        y = _format_check_1D_data(y, data_name="y", check_data_type=True, check_must_be_int=False,
+                                  convert_to_type=np.float64)
+        num_data = y.shape[0]
+        if self.iid_model:
+            group_data = np.full((num_data, 1), -999)
+        group_data_c = None
+        if self.num_group_re > 0:
+            if group_data is None:
+                raise ValueError("The argument 'group_data' is missing")
+            group_data, _ = _format_check_data(data=group_data, data_name="group_data", check_data_type=False,
+                                               convert_to_type=None)
+            if group_data.shape[0] != num_data:
+                raise ValueError("Incorrect number of data points in 'group_data'")
+            if group_data.shape[1] != self.num_group_re:
+                raise ValueError("Number of grouped random effects in 'group_data' is not correct")
+            group_data_c = _group_data_to_c_str(group_data)
+        group_rand_coef_data_c = None
+        if self.num_group_rand_coef > 0:
+            group_rand_coef_data = _conditioning_data_matrix(group_rand_coef_data, "group_rand_coef_data", num_data,
+                                                             self.num_group_rand_coef)
+            group_rand_coef_data_c, _, _ = c_float_array(group_rand_coef_data.flatten(order='F'))
+        gp_coords_c = None
+        if self.num_gp > 0:
+            gp_coords = _conditioning_data_matrix(gp_coords, "gp_coords", num_data, self.dim_coords)
+            gp_coords_c, _, _ = c_float_array(gp_coords.flatten(order='F'))
+        gp_rand_coef_data_c = None
+        if self.num_gp_rand_coef > 0:
+            gp_rand_coef_data = _conditioning_data_matrix(gp_rand_coef_data, "gp_rand_coef_data", num_data,
+                                                          self.num_gp_rand_coef)
+            gp_rand_coef_data_c, _, _ = c_float_array(gp_rand_coef_data.flatten(order='F'))
+        X_c = None
+        if self.has_covariates:
+            X = _conditioning_data_matrix(X, "X", num_data, self.num_covariates_original)
+            if self.fidelity_specific_mean:
+                X, _ = self._expand_fidelity_specific_covariates(X, gp_coords[:, -1], None, "set_conditioning_data")
+            X_c, _, _ = c_float_array(X.flatten(order='F'))
+        elif X is not None:
+            raise ValueError("Covariate data provided in 'X' but the model has no linear predictor")
+        cluster_ids_c = None
+        cluster_ids_map_to_int = None
+        if cluster_ids is not None:
+            cluster_ids = _format_check_1D_data(cluster_ids, data_name="cluster_ids", check_data_type=False,
+                                                check_must_be_int=False, convert_to_type=None)
+            if cluster_ids.shape[0] != num_data:
+                raise ValueError("Incorrect number of data points in 'cluster_ids'")
+            cluster_ids_int, cluster_ids_map_to_int = _cluster_ids_to_int(cluster_ids)
+            cluster_ids_c = cluster_ids_int.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
+        offset_c = None
+        if offset is not None:
+            self._check_format_offset_data(offset, num_data=num_data)
+            offset = offset.astype(np.float64)
+            offset_c = offset.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        weights_c = None
+        if weights is not None:
+            weights = _format_check_1D_data(weights, data_name="weights", check_data_type=True,
+                                            check_must_be_int=False, convert_to_type=np.float64)
+            if weights.shape[0] != num_data:
+                raise ValueError("Incorrect number of data points in 'weights'")
+            weights_c = weights.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        num_additional_likelihood_data = 0
+        additional_likelihood_data_c = None
+        if additional_likelihood_data is not None:
+            additional_likelihood_data = _format_check_data(additional_likelihood_data,
+                                                            data_name="additional_likelihood_data",
+                                                            convert_to_type=np.float64)[0]
+            if additional_likelihood_data.shape[0] != num_data:
+                raise ValueError("Incorrect number of data points in 'additional_likelihood_data'")
+            additional_likelihood_data = np.asfortranarray(additional_likelihood_data)
+            num_additional_likelihood_data = additional_likelihood_data.shape[1]
+            additional_likelihood_data_c = additional_likelihood_data.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        _safe_call(_LIB.GPB_SetConditioningData(
+            self.handle,
+            ctypes.c_int(num_data),
+            cluster_ids_c,
+            group_data_c,
+            group_rand_coef_data_c,
+            gp_coords_c,
+            gp_rand_coef_data_c,
+            weights_c,
+            ctypes.c_int(num_additional_likelihood_data),
+            additional_likelihood_data_c,
+            y.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            X_c,
+            offset_c))
+        self.num_data = num_data
+        self.cluster_ids_map_to_int = cluster_ids_map_to_int
+        if self.num_group_re > 0:
+            self.nb_groups = _num_groups(group_data)
+        if not self.free_raw_data:
+            self.group_data = deepcopy(group_data)
+            self.group_rand_coef_data = deepcopy(group_rand_coef_data)
+            self.gp_coords = deepcopy(gp_coords)
+            self.gp_rand_coef_data = deepcopy(gp_rand_coef_data)
+            self.cluster_ids = deepcopy(cluster_ids)
+            self.weights = deepcopy(weights)
+            self.additional_likelihood_data = deepcopy(additional_likelihood_data)
+        self.has_offset = offset is not None
+        if self.model_has_been_loaded_from_saved_file:
+            self.y_loaded_from_file = y
+        # Statistics of the estimation such as the log-likelihood refer to the data used for estimating the parameters
+        self.model_fitted = False
+        self.conditioning_data_has_been_set = True
+
     def _get_response_data(self):
         """Get response variable data.
         Returns
@@ -8498,22 +8766,25 @@ class GPModel(object):
         covariate_data = covariate_data.reshape((self.num_data, self.num_covariates), order='F')
         return covariate_data
 
-    def _check_format_offset_data(self, offset):
+    def _check_format_offset_data(self, offset, num_data=None):
         """Checks format of offset data.
         Parameters
         ----------
         offset : numpy 1-D array
             Additional fixed effects contributions that are added to the linear predictor (= offset).
             The length of this vector needs to equal the number of training data points times the number of fixed-effect sets.
+        num_data : int or None, optional (default=None)
+            Number of data points (if None, the number of training data points)
         """
-                
+        if num_data is None:
+            num_data = self.num_data
         if not isinstance(offset, np.ndarray):
                 raise ValueError("'offset' needs to be a numpy.ndarray")
         if len(offset.shape) != 1:
             raise ValueError("'offset' needs to be a vector / one-dimensional numpy.ndarray ")
-        if offset.shape[0] != (self.num_data * self.num_sets_fe):
+        if offset.shape[0] != (num_data * self.num_sets_fe):
             raise ValueError("Incorrect length of 'offset'. Expected "
-                             f"{self.num_data * self.num_sets_fe} (= {self.num_data} training data point(s) * "
+                             f"{num_data * self.num_sets_fe} (= {num_data} training data point(s) * "
                              f"{self.num_sets_fe} fixed-effect set(s)), but got {offset.shape[0]}.")
 
     def _get_offset_data(self):
@@ -8698,9 +8969,10 @@ class GPModel(object):
 
     # For quantile regression ("asymmetric_laplace"), no standard errors are calculated: the (approximate)
     #   marginal likelihood is a pseudo-likelihood which is not smooth, and standard errors obtained from its
-    #   (approximated) Hessian are not valid
+    #   (approximated) Hessian are not valid. Standard errors also depend on the data used for estimating the
+    #   parameters, which is not in the model anymore after 'set_conditioning_data'
     def _can_calculate_standard_errors_coef(self):
-        return self._get_likelihood_name() != "asymmetric_laplace"
+        return self._get_likelihood_name() != "asymmetric_laplace" and not self.conditioning_data_has_been_set
 
     def _get_convergence_status(self):
         convergence_status = ctypes.c_int(0)

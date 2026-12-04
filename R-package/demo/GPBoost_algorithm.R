@@ -547,6 +547,56 @@ plot(pred$random_effect_cov, var_samp,
      xlab ="analytic predictive variance", ylab = "sample predictive variance")
 par(mfrow=c(1,1))
 
+#--------------------Conditioning on new data without re-training----------------
+# One-day-ahead predictions with a spatio-temporal model whose tree ensemble and covariance parameters
+#   are estimated only once
+# Simulate a spatio-temporal Gaussian process at 50 locations on 30 days
+num_locations <- 50
+num_days <- 30
+coords_space <- matrix(runif(2 * num_locations), ncol = 2)
+coords_time_space <- cbind(time = rep(1:num_days, each = num_locations),
+                           coords_space[rep(1:num_locations, times = num_days), ])
+n_st <- nrow(coords_time_space)
+# Exponential space-time covariance function with marginal variance sigma2_1, temporal range 5, and spatial range 0.2
+D_st <- as.matrix(dist(coords_time_space %*% diag(c(1 / 5, 1 / 0.2, 1 / 0.2))))
+Sigma_st <- sigma2_1 * exp(-D_st) + diag(1E-10, n_st)
+b_st <- as.vector(t(chol(Sigma_st)) %*% rnorm(n_st))
+X_st <- matrix(runif(2 * n_st), ncol = 2)
+y_st <- simulate_response_variable(lp = f1d(X_st[, 1]), rand_eff = b_st, likelihood = likelihood)
+# Train the model with the data of the first 20 days
+time <- coords_time_space[, "time"]
+gp_model <- GPModel(gp_coords = coords_time_space[time <= 20, ], cov_function = "matern_space_time",
+                    cov_fct_shape = 0.5, likelihood = likelihood, gp_approx = "vecchia")
+bst <- gpb.train(data = gpb.Dataset(data = X_st[time <= 20, ], label = y_st[time <= 20]), gp_model = gp_model,
+                 nrounds = nrounds, params = params, verbose = 0)
+summary(gp_model)
+pred_cond_first_20_days <- predict(bst, data = X_st[time > 20, ], gp_coords_pred = coords_time_space[time > 20, ],
+                                   pred_latent = FALSE)
+# Predictions for every day 'd' after day 20 are conditioned on all observations up to day 'd - 1'
+#   without re-training the tree ensemble and re-estimating the covariance parameters (expanding window).
+#   The features of the tree ensemble for the new conditioning data are given in 'data'
+pred_one_day_ahead <- rep(NA, sum(time > 20))
+for (d in 21:num_days) {
+  set_conditioning_data(bst, data = X_st[time < d, ], label = y_st[time < d],
+                        gp_coords = coords_time_space[time < d, ])
+  pred <- predict(bst, data = X_st[time == d, ], gp_coords_pred = coords_time_space[time == d, ],
+                  pred_latent = FALSE)
+  pred_one_day_ahead[time[time > 20] == d] <- pred$response_mean
+}
+# For a rolling window of, e.g., ten days, the observations of the days d - 10 to d - 1 are used instead:
+# in_window <- time < d & time >= d - 10
+# set_conditioning_data(bst, data = X_st[in_window, ], label = y_st[in_window],
+#                       gp_coords = coords_time_space[in_window, ])
+if (likelihood %in% c("bernoulli_probit","bernoulli_logit")) {
+  print("Test error of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
+  c(mean(as.numeric(pred_one_day_ahead > 0.5) != y_st[time > 20]),
+    mean(as.numeric(pred_cond_first_20_days$response_mean > 0.5) != y_st[time > 20]))
+} else {
+  print("Test RMSE of one-day-ahead predictions and of predictions conditioned on the first 20 days:")
+  c(sqrt(mean((pred_one_day_ahead - y_st[time > 20])^2)),
+    sqrt(mean((pred_cond_first_20_days$response_mean - y_st[time > 20])^2)))
+}
+
 #--------------------Choosing tuning parameters----------------
 # Carefully choosing tuning parameters is important.
 # See the above demo code for grouped random effects on how this can be done.

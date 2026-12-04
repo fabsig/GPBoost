@@ -933,3 +933,98 @@ def test_gp_model_pars_of_the_iteration_of_the_trees(likelihood):
     np.testing.assert_allclose(np.asarray(gp_model.get_cov_pars()), np.asarray(gp_model_all1.get_cov_pars()),
                                rtol=1e-6)
     assert_same_predictions(bst, bst_all1, num_iteration=num_iter + 1)
+
+
+# -------------------------------------------------------- conditioning data
+
+def test_set_conditioning_data():
+    # Predictions after setting new conditioning data are the same as those of a model that is created with the
+    #   new data and to which the estimated parameters are given
+    coords, y = _sim_coords(n=200)
+    rng = np.random.default_rng(5)
+    X = np.column_stack((np.ones(200), rng.uniform(size=200)))
+    y = y + X.dot([0.5, 2.])
+    coords_pred = rng.uniform(size=(10, 2))
+    X_pred = np.column_stack((np.ones(10), rng.uniform(size=10)))
+    gp_model = gpb.GPModel(gp_coords=coords[:150], cov_function="exponential", gp_approx="vecchia")
+    gp_model.fit(y=y[:150], X=X[:150])
+    gp_model.set_prediction_data(num_neighbors_pred=15)
+    cov_pars = gp_model.get_cov_pars(format_pandas=False)
+    coef = gp_model.get_coef(format_pandas=False)
+    for ind in (np.arange(200), np.arange(50, 200)):  # expanding and rolling window
+        gp_model.set_conditioning_data(y=y[ind], gp_coords=coords[ind], X=X[ind])
+        np.testing.assert_array_equal(gp_model.get_cov_pars(format_pandas=False), cov_pars)
+        np.testing.assert_array_equal(gp_model.get_coef(format_pandas=False), coef)
+        pred = gp_model.predict(gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True)
+        gp_model_new = gpb.GPModel(gp_coords=coords[ind], cov_function="exponential", gp_approx="vecchia")
+        gp_model_new.set_prediction_data(num_neighbors_pred=15)
+        pred_new = gp_model_new.predict(y=y[ind], gp_coords_pred=coords_pred, cov_pars=cov_pars,
+                                        offset=X[ind].dot(coef), predict_var=True)
+        np.testing.assert_allclose(pred["mu"], pred_new["mu"] + X_pred.dot(coef), rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(pred["var"], pred_new["var"], rtol=1e-6)
+    # Standard errors depend on the data used for estimating the parameters
+    assert gp_model.get_cov_pars(std_err=True).shape[0] == 1
+    assert gp_model.get_coef(std_err=True).shape[0] == 1
+    gp_model.summary()
+    # The model is unchanged if the data is not correct
+    with pytest.raises(ValueError):
+        gp_model.set_conditioning_data(y=y, gp_coords=coords)  # missing X
+    y_nan = y.copy()
+    y_nan[3] = np.nan
+    with pytest.raises(gpb.basic.GPBoostError):
+        gp_model.set_conditioning_data(y=y_nan, gp_coords=coords, X=X)
+    pred_after_error = gp_model.predict(gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True)
+    np.testing.assert_array_equal(pred_after_error["mu"], pred["mu"])
+    # Saved models condition on the new data. The settings for predictions are not saved
+    gp_model_loaded = gpb.GPModel(model_dict=gp_model.model_to_dict())
+    gp_model_loaded.set_prediction_data(num_neighbors_pred=15)
+    pred_loaded = gp_model_loaded.predict(gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True)
+    np.testing.assert_allclose(pred_loaded["mu"], pred["mu"], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(pred_loaded["var"], pred["var"], rtol=1e-6)
+
+
+@pytest.mark.parametrize("likelihood", ["gaussian", "bernoulli_probit"])
+def test_set_conditioning_data_of_a_booster(likelihood):
+    coords, y = _sim_coords(n=200)
+    rng = np.random.default_rng(6)
+    x = rng.uniform(size=(200, 2))
+    if likelihood == "gaussian":
+        label = y + 2 * x[:, 0]
+    else:
+        label = (y + 2 * x[:, 0] - 1 > 0).astype(np.float64)
+    params = {"learning_rate": 0.1, "max_depth": 3, "min_data_in_leaf": 5, "verbose": -1}
+    if likelihood == "gaussian":
+        params["objective"] = "regression_l2"
+    gp_model = gpb.GPModel(gp_coords=coords[:150], cov_function="exponential", likelihood=likelihood)
+    bst = gpb.train(params=params, train_set=gpb.Dataset(x[:150], label[:150], free_raw_data=False),
+                    gp_model=gp_model, num_boost_round=10)
+    cov_pars = gp_model.get_cov_pars(format_pandas=False)
+    with pytest.raises(ValueError):
+        gp_model.set_conditioning_data(y=label, gp_coords=coords)  # needs the booster
+    bst.set_conditioning_data(data=x, label=label, gp_coords=coords)
+    np.testing.assert_array_equal(gp_model.get_cov_pars(format_pandas=False), cov_pars)
+    x_pred = rng.uniform(size=(10, 2))
+    coords_pred = rng.uniform(size=(10, 2))
+    pred = bst.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
+    # Model created with the new data and the fixed effects of the tree ensemble
+    f_cond = bst.predict(data=x, pred_latent=True, ignore_gp_model=True)
+    f_pred = bst.predict(data=x_pred, pred_latent=True, ignore_gp_model=True)
+    gp_model_new = gpb.GPModel(gp_coords=coords, cov_function="exponential", likelihood=likelihood)
+    if likelihood == "gaussian":
+        pred_new = gp_model_new.predict(y=label - f_cond, gp_coords_pred=coords_pred, cov_pars=cov_pars,
+                                        predict_var=True)
+        pred_new["mu"] = pred_new["mu"] + f_pred
+    else:
+        pred_new = gp_model_new.predict(y=label, gp_coords_pred=coords_pred, cov_pars=cov_pars, offset=f_cond,
+                                        offset_pred=f_pred, predict_var=True)
+    np.testing.assert_allclose(pred["response_mean"], pred_new["mu"], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(pred["response_var"], pred_new["var"], rtol=1e-6)
+    # The booster can neither be trained nor evaluated with its training data anymore
+    with pytest.raises(gpb.basic.GPBoostError):
+        bst.update()
+    # Copies and saved models condition on the new data
+    for bst_copy in (copy.deepcopy(bst), pickle.loads(pickle.dumps(bst)),
+                     gpb.Booster(model_str=bst.model_to_string(save_raw_data=True))):
+        pred_copy = bst_copy.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
+        np.testing.assert_allclose(pred_copy["response_mean"], pred["response_mean"], rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(pred_copy["response_var"], pred["response_var"], rtol=1e-6)

@@ -143,12 +143,14 @@ namespace LightGBM {
 		/*!
 		* \brief Does a line search as, e.g., in Friedman (2001) to find the optimal step length for every boosting update (only used when has_gp_model_ == true)
 		* \param score Current score
-		* \param new_score Number of leaves
-		* \param[out] lr Optimal learning rate
+		* \param new_score Predictions of the new tree
+		* \param set_fixed_effects Index of the parameter (set of fixed effects) whose score the new tree changes
+		* \param[in,out] lr Optimal learning rate, the start value of the search on input
 		*/
 		void LineSearchLearningRate(const double* score,
 			const double* new_score,
-			double& lr) const;//used only for "regression" loss
+			int set_fixed_effects,
+			double& lr) const;
 
 		/*!
 		* \brief Calculate the gradients as 'GetGradients()' does, but with the current covariance and auxiliary parameters of the

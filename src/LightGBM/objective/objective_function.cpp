@@ -188,15 +188,16 @@ namespace LightGBM {
 
 	void ObjectiveFunction::LineSearchLearningRate(const double* score,
 		const double* new_score,
+		int set_fixed_effects,
 		double& lr) const {
 		if (has_gp_model_) {
 			if (re_model_->GaussLikelihood()) {//Gaussian likelihood
 				lr *= -1;//re_model_template_.h contains (score - label_) from previous 'GetGradients' call and not (label_ - score) -> need to invert sign of lr
-				re_model_->LineSearchLearningRate(nullptr, new_score, reuse_learning_rates_gp_model_, lr);//current score / fixed_effects is omitted since this has already been set in y_vec_ in re_model_template.h when calling 'GetGradients' above
+				re_model_->LineSearchLearningRate(nullptr, new_score, set_fixed_effects, reuse_learning_rates_gp_model_, lr);//current score / fixed_effects is omitted since this has already been set in y_vec_ in re_model_template.h when calling 'GetGradients' above
 				lr *= -1;//re_model_template_.h contains (score - label_) from previous 'GetGradients' call and not (label_ - score) -> need to invert sign of lr
 			}
 			else {
-				re_model_->LineSearchLearningRate(score, new_score, reuse_learning_rates_gp_model_, lr);
+				re_model_->LineSearchLearningRate(score, new_score, set_fixed_effects, reuse_learning_rates_gp_model_, lr);
 			}
 		}
 	}

@@ -67,7 +67,7 @@ namespace GPBoost {
 	/*!
 	* \brief Set whether a registered BLAS library is used ("auto") or GPBoost's own code ("builtin")
 	*/
-	void SetBLAS(const std::string& blas);
+	void SetBLAS(const std::string& choice);
 
 	/*!
 	* \brief Description of the BLAS library that is used: the configuration of OpenBLAS, the version of Intel MKL, or

@@ -100,5 +100,44 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
 
     })
 
+    test_that("GPBoost algorithm: 'line_search_step_length' with a likelihood with several parameters", {
+
+      # Every tree of an iteration changes only the score of its own parameter (here, the mean or the log-variance),
+      #   and its step length minimizes the negative log-likelihood along the tree with the scores of the other
+      #   parameter fixed. With learning_rate = 1, the step length is the change of the score in an iteration
+      n <- 500
+      X_train <- matrix(sim_rand_unif(n=2*n, init_c=0.3135), ncol=2)
+      group <- rep(1:50, each = 10)
+      b1 <- 0.7 * qnorm(sim_rand_unif(n=50, init_c=0.4562))
+      log_var <- -2 + 2 * X_train[, 2]
+      y <- f1d(X_train[, 1]) + b1[group] + exp(log_var / 2) * qnorm(sim_rand_unif(n=n, init_c=0.2345))
+      params <- list(learning_rate = 1, max_depth = 3, min_data_in_leaf = 20, seed = 1)
+      gp_model <- GPModel(group_data = group, likelihood = "gaussian_heteroscedastic")
+      capture.output( bst <- gpboost(data = X_train, label = y, gp_model = gp_model, nrounds = 2, params = params,
+                                     verbose = 0, line_search_step_length = TRUE, train_gp_model_cov_pars = FALSE),
+                      file='NUL')
+      cov_pars <- as.vector(gp_model$get_cov_pars())
+      score <- function(num_iteration) {
+        pred <- predict(bst, data = X_train, group_data_pred = group, pred_latent = TRUE, num_iteration = num_iteration)
+        list(mean = pred$fixed_effect, log_var = pred$fixed_effect_scale)
+      }
+      score1 <- score(1)
+      score2 <- score(2)
+      nll_mean_step <- function(s) {
+        gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y,
+                                    fixed_effects = c(score1$mean + s * (score2$mean - score1$mean), score1$log_var))
+      }
+      nll_log_var_step <- function(s) {
+        gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y,
+                                    fixed_effects = c(score2$mean, score1$log_var + s * (score2$log_var - score1$log_var)))
+      }
+      for (nll_step in list(nll_mean_step, nll_log_var_step)) {
+        expect_lt(nll_step(1), nll_step(0))
+        expect_lt(nll_step(1), nll_step(0.9))
+        expect_lt(nll_step(1), nll_step(1.1))
+      }
+
+    })
+
   }
 }

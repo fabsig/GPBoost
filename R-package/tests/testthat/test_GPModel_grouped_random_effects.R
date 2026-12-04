@@ -1335,6 +1335,42 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   })
 
+  test_that("Grouped random effects that explain almost all of the variance", {
+
+    # Balanced random intercepts with an error variance of about 10^-6 times the random effect variance. Squared
+    #   norms of differences expanded as ||a||^2 - 2 a^T b + ||b||^2 lost all digits of the gradient and of the Fisher
+    #   information here, and the variances of the training data random effects were NaN
+    num_groups <- 20
+    group_size <- 100
+    group_bal <- rep(1:num_groups, each = group_size)
+    y_bal <- rep(seq(-2, 2, length.out = num_groups), each = group_size) +
+      0.001 * qnorm(sim_rand_unif(n = num_groups * group_size, init_c = 0.37))
+    # Maximum likelihood estimates in closed form, since the group means and the contrasts within the groups are independent
+    group_means <- as.vector(tapply(y_bal, group_bal, mean))
+    noise_mle <- sum((y_bal - group_means[group_bal])^2) / (num_groups * (group_size - 1))
+    re_mle <- mean(group_means^2) - noise_mle / group_size
+    for (optimizer in c("lbfgs", "fisher_scoring")) {
+      gp_model <- fitGPModel(group_data = group_bal, y = y_bal, params = list(optimizer_cov = optimizer))
+      expect_lt(max(abs(as.vector(gp_model$get_cov_pars()) / c(noise_mle, re_mle) - 1)), TOLERANCE_MEDIUM)
+    }
+    # Variances and standard errors at given parameters. A fit with maxit = 0 does not factorize the covariance matrix,
+    #   neg_log_likelihood() does
+    cov_pars <- c(1e-6, 1)
+    gp_model <- GPModel(group_data = group_bal)
+    gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y_bal)
+    fit(gp_model, y = y_bal, params = list(init_cov_pars = cov_pars, maxit = 0))
+    training_data_random_effects <- predict_training_data_random_effects(gp_model, predict_var = TRUE)
+    expected_var <- 1 / (1 / cov_pars[2] + group_size / cov_pars[1])
+    expect_lt(max(abs(training_data_random_effects[, 2] / expected_var - 1)), TOLERANCE_STRICT)
+    # Fisher information from the eigenvalues of the covariance matrix: the error variance for the contrasts within
+    #   the groups and the error variance plus group_size times the random effect variance for the group means
+    info_group_means <- num_groups / (2 * (cov_pars[1] + group_size * cov_pars[2])^2)
+    FI <- matrix(c(info_group_means + num_groups * (group_size - 1) / (2 * cov_pars[1]^2), group_size * info_group_means,
+                   group_size * info_group_means, group_size^2 * info_group_means), nrow = 2)
+    std_err <- as.vector(gp_model$get_cov_pars(std_err = TRUE)["Std. err.", ])
+    expect_lt(max(abs(std_err / sqrt(diag(solve(FI))) - 1)), TOLERANCE_STRICT)
+  })
+
 
   test_that("Grouped random coefficient without an intercept random effect and several clusters ", {
 
