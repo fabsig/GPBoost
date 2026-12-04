@@ -227,6 +227,30 @@ namespace GPBoost {
 		}
 	}
 
+#ifdef USE_CUDA_GP
+	bool try_vecchia_cross_cov_products_gpu(const sp_mat_rm_t& B, const vec_t& D_inv_diag, const sp_mat_rm_t& Bt_D_inv,
+		const den_mat_t& cross_cov, int64_t cross_cov_version, den_mat_t& D_inv_B_cross_cov, den_mat_t& Bt_D_inv_B_cross_cov,
+		den_mat_t& gram);
+
+	bool VecchiaCrossCovProductsGPU(const sp_mat_rm_t& B,
+		const vec_t& D_inv_diag,
+		const sp_mat_rm_t& Bt_D_inv,
+		const den_mat_t& cross_cov,
+		int64_t cross_cov_version,
+		den_mat_t& D_inv_B_cross_cov,
+		den_mat_t& Bt_D_inv_B_cross_cov,
+		den_mat_t& gram) {
+		GPB_PHASE_TIMER("gpu_vecchia_cross_cov_products");
+		return gpu_context_available() && try_vecchia_cross_cov_products_gpu(B, D_inv_diag, Bt_D_inv, cross_cov, cross_cov_version,
+			D_inv_B_cross_cov, Bt_D_inv_B_cross_cov, gram);
+	}
+#else
+	bool VecchiaCrossCovProductsGPU(const sp_mat_rm_t&, const vec_t&, const sp_mat_rm_t&, const den_mat_t&, int64_t, den_mat_t&,
+		den_mat_t&, den_mat_t&) {
+		return false;
+	}
+#endif
+
 	void closest_distance(const den_mat_t& means,
 		const den_mat_t& data,
 		vec_t& distances) {

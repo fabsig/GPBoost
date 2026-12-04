@@ -11795,11 +11795,6 @@ namespace GPBoost {
 			const sp_mat_rm_t& B_rm = B_rm_[cluster_i][0];
 			const int num_data_cluster_i = (int)D_inv_B_cross_cov.rows();
 			const int num_ind_points_cluster_i = (int)D_inv_B_cross_cov.cols();
-			if (GPU_use_) {
-				const den_mat_t B_cross_cov = B_rm * cross_cov;
-				GPBoost::matmul(B_cross_cov.transpose(), D_inv_B_cross_cov, sigma_woodbury, GPU_use_);
-				return;
-			}
 			// the result is symmetric, so only its lower triangle is calculated. The chunks of rows are multiplied in blocks
 			//	that bound the size of the part of B * Sigma_nm that is held by every thread. The partial sums of the threads need
 			//	together at most the memory of B * Sigma_nm, which is not stored
@@ -11819,6 +11814,27 @@ namespace GPBoost {
 			sigma_woodbury.triangularView<Eigen::StrictlyUpper>() = sigma_woodbury.transpose();
 		}//end CalcGramCrossCovVecchia
 
+		/*!
+		* \brief 'CalcCrossCovVecchiaProducts' and 'CalcGramCrossCovVecchia', on the GPU if it is used
+		* \param cluster_i Cluster index
+		* \param cross_cov Cross covariance matrix Sigma_nm between the data and the inducing points
+		* \param[out] sigma_woodbury (B * Sigma_nm)^T * (D^-1 * B * Sigma_nm)
+		*/
+		void CalcCrossCovVecchiaProductsAndGram(data_size_t cluster_i,
+			const den_mat_t& cross_cov,
+			den_mat_t& sigma_woodbury) {
+			if (GPU_use_) {
+				const vec_t D_inv_diag = D_inv_rm_[cluster_i][0].diagonal();
+				if (VecchiaCrossCovProductsGPU(B_rm_[cluster_i][0], D_inv_diag, B_t_D_inv_rm_[cluster_i][0], cross_cov,
+					GetForCluster(re_comps_cross_cov_, cluster_i, 0)[0]->SigmaVersion(), D_inv_B_cross_cov_[cluster_i][0],
+					B_T_D_inv_B_cross_cov_[cluster_i][0], sigma_woodbury)) {
+					return;
+				}
+			}
+			CalcCrossCovVecchiaProducts(cluster_i, cross_cov);
+			CalcGramCrossCovVecchia(cluster_i, cross_cov, sigma_woodbury);
+		}//end CalcCrossCovVecchiaProductsAndGram
+
 		void CalcCovFactorFITC_FSA() {
 			for (const auto& cluster_i : unique_clusters_) {
 				// factorize matrix used in Woodbury identity
@@ -11834,9 +11850,8 @@ namespace GPBoost {
 							Log::REFatal("The iterative methods are not implemented for the Full-Scale-Vecchia approximation with Gaussian likelihood. Please use Cholesky.");
 						}
 						const int num_ind_points_cluster_i = (int)(*cross_cov).cols();
-						CalcCrossCovVecchiaProducts(cluster_i, *cross_cov);
 						den_mat_t sigma_woodbury;
-						CalcGramCrossCovVecchia(cluster_i, *cross_cov, sigma_woodbury);
+						CalcCrossCovVecchiaProductsAndGram(cluster_i, *cross_cov, sigma_woodbury);
 						CHECK((int)sigma_woodbury.rows() == num_ind_points_cluster_i);
 						sigma_woodbury += sigma_ip_stable;
 						sigma_woodbury_[cluster_i] = sigma_woodbury;
@@ -11885,8 +11900,7 @@ namespace GPBoost {
 						CalcAtDA(sigma_resid_Ihalf_cross_cov, nullptr, sigma_woodbury);
 					}
 					else if (gp_approx_ == "full_scale_vecchia") {
-						CalcCrossCovVecchiaProducts(cluster_i, *cross_cov);
-						CalcGramCrossCovVecchia(cluster_i, *cross_cov, sigma_woodbury);
+						CalcCrossCovVecchiaProductsAndGram(cluster_i, *cross_cov, sigma_woodbury);
 					}
 					sigma_woodbury += sigma_ip_stable;
 

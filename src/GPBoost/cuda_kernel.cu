@@ -749,6 +749,139 @@ namespace GPBoost {
         return true;
     }
 
+    namespace {
+
+        /*! \brief Copy on the GPU of a compressed row-major sparse matrix */
+        struct DeviceCsr {
+            explicit DeviceCsr(cudaStream_t stream) : row_ptr(stream), col_idx(stream), values(stream) {
+            }
+
+            bool Upload(const sp_mat_rm_t& M, cudaStream_t stream) {
+                num_rows = (int)M.rows();
+                num_cols = (int)M.cols();
+                nnz = (int)M.nonZeros();
+                if (!row_ptr.Allocate(sizeof(int) * (num_rows + 1)) || !col_idx.Allocate(sizeof(int) * nnz) ||
+                    !values.Allocate(sizeof(double) * nnz)) {
+                    return false;
+                }
+                CUDA_CHECK(cudaMemcpyAsync(row_ptr.Get<int>(), M.outerIndexPtr(), sizeof(int) * (num_rows + 1), cudaMemcpyHostToDevice, stream));
+                CUDA_CHECK(cudaMemcpyAsync(col_idx.Get<int>(), M.innerIndexPtr(), sizeof(int) * nnz, cudaMemcpyHostToDevice, stream));
+                CUDA_CHECK(cudaMemcpyAsync(values.Get<double>(), M.valuePtr(), sizeof(double) * nnz, cudaMemcpyHostToDevice, stream));
+                return true;
+            }
+
+            int num_rows = 0;
+            int num_cols = 0;
+            int nnz = 0;
+            DeviceBuffer row_ptr;
+            DeviceBuffer col_idx;
+            DeviceBuffer values;
+        };
+
+        /*!
+        * \brief Y = A X for a CSR matrix A and column-major matrices X and Y with 'num_cols' columns and A.num_cols and A.num_rows
+        *       rows. Every entry of Y is summed in the order of the entries of its row of A and without fused multiply-adds, as by
+        *       Eigen for a row-major sparse matrix times a vector, which gives the same results as on the CPU in every run
+        */
+        __global__ void CsrTimesDense(int num_rows,
+            int num_cols,
+            int num_rows_X,
+            const int* row_ptr,
+            const int* col_idx,
+            const double* values,
+            const double* X,
+            double* Y) {
+            const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (idx >= (int64_t)num_rows * num_cols) {
+                return;
+            }
+            const int row = (int)(idx % num_rows);
+            const double* x = X + (idx / num_rows) * num_rows_X;
+            double sum = 0.;
+            for (int p = row_ptr[row]; p < row_ptr[row + 1]; ++p) {
+                sum = __dadd_rn(sum, __dmul_rn(values[p], x[col_idx[p]]));
+            }
+            Y[idx] = sum;
+        }
+
+        bool MultiplySparseDense(const DeviceCsr& A,
+            const double* X,
+            double* Y,
+            int num_cols,
+            cudaStream_t stream) {
+            const int64_t size = (int64_t)A.num_rows * num_cols;
+            const int threads = 256;
+            CsrTimesDense<<<(unsigned int)((size + threads - 1) / threads), threads, 0, stream>>>(A.num_rows, num_cols, A.num_cols,
+                A.row_ptr.Get<int>(), A.col_idx.Get<int>(), A.values.Get<double>(), X, Y);
+            CUDA_CHECK(cudaGetLastError());
+            return true;
+        }
+
+    }  // namespace
+
+    bool try_vecchia_cross_cov_products_gpu(const sp_mat_rm_t& B,
+        const vec_t& D_inv_diag,
+        const sp_mat_rm_t& Bt_D_inv,
+        const den_mat_t& cross_cov,
+        int64_t cross_cov_version,
+        den_mat_t& D_inv_B_cross_cov,
+        den_mat_t& Bt_D_inv_B_cross_cov,
+        den_mat_t& gram) {
+        GPUContext& context = GPUContext::Get();
+        const int n = (int)cross_cov.rows();
+        const int k = (int)cross_cov.cols();
+        // cuSPARSE reads the arrays of compressed matrices
+        if (!context.Available() || !B.isCompressed() || !Bt_D_inv.isCompressed() || B.rows() != n || B.cols() != n ||
+            Bt_D_inv.rows() != n || Bt_D_inv.cols() != n || D_inv_diag.size() != n) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(context.Mutex());
+        cudaStream_t stream = context.Stream();
+        // the columns of Sigma_nm are processed in blocks, so that the two n x w matrices of a block take at most about 1 GB
+        const int64_t max_block_bytes = (int64_t)1 << 30;
+        const int width = (int)std::max<int64_t>(1, std::min<int64_t>(k, max_block_bytes / (2 * (int64_t)n * (int64_t)sizeof(double))));
+        DeviceCsr d_B(stream), d_Bt_D_inv(stream);
+        DeviceBuffer cross_cov_temporary(stream), d_D_inv(stream), d_X(stream), d_Z(stream), d_gram(stream);
+        const double* d_cross_cov = DeviceCopy(cross_cov, cross_cov_version, cross_cov_temporary, stream);
+        if (d_cross_cov == nullptr || !d_B.Upload(B, stream) || !d_Bt_D_inv.Upload(Bt_D_inv, stream) ||
+            !d_D_inv.Allocate(sizeof(double) * n) || !d_X.Allocate(sizeof(double) * (size_t)n * width) ||
+            !d_Z.Allocate(sizeof(double) * (size_t)n * width) || !d_gram.Allocate(sizeof(double) * (size_t)k * k)) {
+            return false;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(d_D_inv.Get<double>(), D_inv_diag.data(), sizeof(double) * n, cudaMemcpyHostToDevice, stream));
+        D_inv_B_cross_cov.resize(n, k);
+        Bt_D_inv_B_cross_cov.resize(n, k);
+        const double one = 1.0;
+        const double zero = 0.0;
+        const int threads = 256;
+        for (int first_col = 0; first_col < k; first_col += width) {
+            const int num_cols = std::min(width, k - first_col);
+            const int64_t block_size = (int64_t)n * num_cols;
+            const size_t offset = (size_t)n * first_col;
+            // B Sigma_nm and B^T D^-1 B Sigma_nm for the columns of the block
+            if (!MultiplySparseDense(d_B, d_cross_cov + offset, d_X.Get<double>(), num_cols, stream) ||
+                !MultiplySparseDense(d_Bt_D_inv, d_X.Get<double>(), d_Z.Get<double>(), num_cols, stream)) {
+                return false;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(Bt_D_inv_B_cross_cov.data() + offset, d_Z.Get<double>(), sizeof(double) * block_size,
+                cudaMemcpyDeviceToHost, stream));
+            // the columns of the block of Sigma_nm^T (B^T D^-1 B Sigma_nm)
+            CUBLAS_CHECK(cublasDgemm(context.Cublas(), CUBLAS_OP_T, CUBLAS_OP_N, k, num_cols, n, &one, d_cross_cov, n, d_Z.Get<double>(), n,
+                &zero, d_gram.Get<double>() + (size_t)k * first_col, k));
+            ScaleRowsColumnMajor<<<(unsigned int)((block_size + threads - 1) / threads), threads, 0, stream>>>(n, block_size,
+                d_D_inv.Get<double>(), d_X.Get<double>(), d_X.Get<double>());
+            CUDA_CHECK(cudaGetLastError());
+            CUDA_CHECK(cudaMemcpyAsync(D_inv_B_cross_cov.data() + offset, d_X.Get<double>(), sizeof(double) * block_size,
+                cudaMemcpyDeviceToHost, stream));
+        }
+        gram.resize(k, k);
+        CUDA_CHECK(cudaMemcpyAsync(gram.data(), d_gram.Get<double>(), sizeof(double) * (size_t)k * k, cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        // symmetric up to rounding; the Cholesky factorization reads the lower triangle, which is copied to the upper one as on the CPU
+        gram.triangularView<Eigen::StrictlyUpper>() = gram.transpose();
+        return true;
+    }
+
     bool try_spmatmul_gpu(const sp_mat_rm_t& A, const sp_mat_rm_t& B, sp_mat_rm_t& C) {
         GPUContext& context = GPUContext::Get();
         // cuSPARSE reads the arrays of compressed matrices

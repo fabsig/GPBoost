@@ -660,6 +660,29 @@ namespace GPBoost {
 	*/
 	void solve_linear_sys(const chol_den_mat_t& chol, const den_mat_t& R_host, den_mat_t& X_host, bool GPU_use);
 
+	/*!
+	* \brief Products of the matrices B and D of a Vecchia approximation with the cross-covariance Sigma_nm of a full-scale
+	*		Vecchia approximation on the GPU. The Gram matrix is calculated as Sigma_nm^T (B^T D^-1 B Sigma_nm), which equals
+	*		(B Sigma_nm)^T (D^-1 B Sigma_nm) of 'CalcGramCrossCovVecchia()' on the CPU up to rounding
+	* \param B Matrix B
+	* \param D_inv_diag Diagonal of D^-1
+	* \param Bt_D_inv B^T D^-1
+	* \param cross_cov Sigma_nm
+	* \param cross_cov_version Version of Sigma_nm, see matmul_AtDB()
+	* \param[out] D_inv_B_cross_cov D^-1 B Sigma_nm
+	* \param[out] Bt_D_inv_B_cross_cov B^T D^-1 B Sigma_nm
+	* \param[out] gram Sigma_nm^T B^T D^-1 B Sigma_nm
+	* \return False if the products have not been calculated on the GPU (no CUDA build or device, or not enough memory)
+	*/
+	bool VecchiaCrossCovProductsGPU(const sp_mat_rm_t& B,
+		const vec_t& D_inv_diag,
+		const sp_mat_rm_t& Bt_D_inv,
+		const den_mat_t& cross_cov,
+		int64_t cross_cov_version,
+		den_mat_t& D_inv_B_cross_cov,
+		den_mat_t& Bt_D_inv_B_cross_cov,
+		den_mat_t& gram);
+
 }  // namespace GPBoost
 
 #endif   // GPB_GP_UTIL_H_
