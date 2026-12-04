@@ -2981,7 +2981,7 @@ namespace GPBoost {
 								y_tilde2_j = (*Z_j).transpose() * y_tilde2_[cluster_i];
 							}
 						}
-						double yTPsiIGradPsiPsiIy = y_tilde_j.transpose() * y_tilde_j - 2. * (double)(y_tilde_j.transpose() * y_tilde2_j) + y_tilde2_j.transpose() * y_tilde2_j;
+						double yTPsiIGradPsiPsiIy = (y_tilde_j - y_tilde2_j).squaredNorm();
 						yTPsiIGradPsiPsiIy *= cov_pars[j + 1];
 						double trace_PsiInvGradPsi;
 						if (calc_LInvZtZj) {
@@ -3076,7 +3076,7 @@ namespace GPBoost {
 								y_tilde2_j = (*Z_j).transpose() * y_tilde2_[cluster_i];
 							}
 						}
-						double yTPsiIGradPsiPsiIy = y_tilde_j.transpose() * y_tilde_j - 2. * (double)(y_tilde_j.transpose() * y_tilde2_j) + y_tilde2_j.transpose() * y_tilde2_j;
+						double yTPsiIGradPsiPsiIy = (y_tilde_j - y_tilde2_j).squaredNorm();
 						yTPsiIGradPsiPsiIy *= cov_pars[j + 1];
 						//-dSigma^(-1)/dtheta_j
 						vec_t neg_SigmaI_deriv = vec_t::Zero(cum_num_rand_eff_[cluster_i][num_comps_total_]);
@@ -5604,14 +5604,12 @@ namespace GPBoost {
 									mean_pred_id[i] = sigma * ZtYAux[(GetForCluster(re_comps_, cluster_i, 0)[0]->random_effects_indices_of_data_)[i]];
 								}
 								if (calc_var) {
-									vec_t M_aux = (ZtZ_[cluster_i].diagonal().array() / sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array()).matrix();
-									vec_t M_aux2 = (ZtZ_[cluster_i].diagonal().array() - M_aux.array().square()).matrix();
-									vec_t M_aux3 = (sigma - (sigma * sigma * M_aux2.array())).matrix();
-									vec_t M_aux4 = M_aux3.array().sqrt().matrix();
-									sp_mat_t M_aux5 = M_aux4.asDiagonal() * Zt_[cluster_i];
+									// the posterior covariance matrix of the random effects relative to the error variance, (SigmaI + Z^T R^-1 Z)^-1, is diagonal
+									const vec_t post_var_re = cov_pars[0] * sqrt_diag_SigmaI_plus_ZtZ_[cluster_i].array().square().inverse().matrix();
+									const std::vector<data_size_t>& re_index = GetForCluster(re_comps_, cluster_i, 0)[cn]->random_effects_indices_of_data_;
 #pragma omp parallel for schedule(static)
-									for (int i = 0; i < num_data_per_cluster_[cluster_i]; ++i) {
-										var_pred_id[i] = cov_pars[0] * M_aux5.col(i).squaredNorm();
+									for (data_size_t i = 0; i < num_data_per_cluster_[cluster_i]; ++i) {
+										var_pred_id[i] = post_var_re[re_index[i]];
 									}
 								}
 							}//end use_woodbury_identity_ && num_re_group_total_ == 1
@@ -7120,8 +7118,6 @@ namespace GPBoost {
 		std::map<data_size_t, std::vector<T_mat>> Zjt_Zk_;
 		/*! \brief Indicates whether Zjt_Zk_ has been saved */
 		bool Zjt_Zk_saved_ = false;
-		/*! \brief Collects matrices (Z_j^T * Z_k).squaredNorm() (usually not saved, only if use_woodbury_identity_ and Fisher scoring is used) */
-		std::map<data_size_t, std::vector<double>> Zjt_Zk_squaredNorm_;
 
 		// ITERATIVE METHODS for GROUPED RANDOM EFFECTS
 		/*! \brief  Key: labels of independent realizations of REs/GPs, values: Matrix Sigma^-1 + Z^T Z */
@@ -12826,11 +12822,9 @@ namespace GPBoost {
 										Zjt_Zk_[cluster_i].push_back((T_mat)((*Z_j).transpose() * (*Z_k)));
 									}
 								}
-								Zjt_Zk_squaredNorm_[cluster_i].push_back(Zjt_Zk_[cluster_i][counter].squaredNorm());
 							}
 							T_mat LInvZtZj_t_LInvZtZk = LInvZtZj_[cluster_i][j].transpose() * LInvZtZj_[cluster_i][k];
-							double FI_jk = Zjt_Zk_squaredNorm_[cluster_i][counter] + LInvZtZj_t_LInvZtZk.squaredNorm() -
-								2. * (double)(Zjt_Zk_[cluster_i][counter].cwiseProduct(LInvZtZj_t_LInvZtZk)).sum();
+							double FI_jk = (Zjt_Zk_[cluster_i][counter] - LInvZtZj_t_LInvZtZk).squaredNorm();
 							if (transf_scale) {
 								FI_jk *= cov_pars[j + 1] * cov_pars[k + 1];
 							}
