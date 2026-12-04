@@ -144,6 +144,18 @@ namespace GPBoost {
 		den_mat_t& C);
 
 	/*!
+	* \brief Calculate C = A B for a dense matrix A with many more columns than rows (e.g., a k x n matrix of k inducing points
+	*		and n data points) as 'CalcAtDB()' does: with the BLAS library if one is registered, and otherwise as the sum of the
+	*		products of chunks of columns of A and rows of B, which does not depend on the number of threads
+	* \param A Matrix
+	* \param B Matrix with as many rows as A has columns
+	* \param[out] C A B
+	*/
+	void CalcAB(const den_mat_t& A,
+		const den_mat_t& B,
+		den_mat_t& C);
+
+	/*!
 	* \brief Calculate the row-major storage of a block-diagonal sparse matrix B, which is given by its column-major diagonal blocks,
 	*		and of B^T diag(d). Row j of B^T diag(d) is column j of B with every entry B_ij multiplied by d_i, so its row-major storage
 	*		is the column-major storage of B, which is calculated in parallel. B in row-major storage is obtained from it by a counting

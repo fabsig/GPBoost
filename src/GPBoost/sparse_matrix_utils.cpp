@@ -214,6 +214,28 @@ namespace GPBoost {
 		C.triangularView<Eigen::StrictlyUpper>() = C.transpose();
 	}
 
+	void CalcAB(const den_mat_t& A,
+		const den_mat_t& B,
+		den_mat_t& C) {
+		CHECK(A.cols() == B.rows());
+		const int k = (int)A.rows();
+		const int n = (int)A.cols();
+		const int l = (int)B.cols();
+		C.setZero(k, l);
+		if (UseBLAS()) {
+			const double one = 1.;
+			DgemmBLAS("N", "N", &k, &l, &n, &one, A.data(), &k, B.data(), &n, &one, C.data(), &k);
+			return;
+		}
+		// the chunks of rows of 'ParallelSumOfRowChunks()' are chunks of columns of A and rows of B
+		auto add_chunk = [&](int first_col, int num_cols, den_mat_t& C_chunk) {
+			C_chunk.noalias() += A.middleCols(first_col, num_cols) * B.middleRows(first_col, num_cols);
+		};
+		const int num_partial_sums_within_memory = (int)(AT_D_B_MAX_FRACTION_PARTIAL_SUMS * n / k);
+		const int max_num_concurrent_chunks = std::max(AT_D_B_MIN_CONCURRENT_CHUNKS, num_partial_sums_within_memory);
+		ParallelSumOfRowChunks(n, max_num_concurrent_chunks, add_chunk, false, C);
+	}
+
 	void CalcRowMajorBAndBtD(const std::vector<const sp_mat_t*>& B_blocks,
 		const vec_t& d,
 		sp_mat_rm_t& B_rm,
