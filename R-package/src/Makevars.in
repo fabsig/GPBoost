@@ -74,6 +74,7 @@ OBJECTS = \
     GP_utils.o \
     DF_utils.o \
     Vecchia_utils.o \
+    kd_tree.o \
     CG_utils.o \
     cpu_topology.o \
     blas_backend.o \

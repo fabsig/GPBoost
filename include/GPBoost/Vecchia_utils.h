@@ -283,7 +283,9 @@ namespace GPBoost {
 		std::vector<std::vector<int>>& neighbors);
 
 	/*!
-	* \brief Finds the nearest_neighbors among the previous observations using the fast mean-distance-ordered nn search by Ra and Kim (1993)
+	* \brief Finds the nearest neighbors among the previous observations, on the CPU with a k-d tree for up to 20 coordinates and otherwise
+	*		with the mean-distance-ordered search of Ra and Kim (1993). Among points with equal distances, the ones with smaller indices
+	*		are chosen, so that both searches find the same neighbors
 	* \param coords Coordinates of observations
 	* \param num_data Number of observations
 	* \param num_neighbors Maximal number of neighbors
@@ -313,21 +315,26 @@ namespace GPBoost {
 		bool GPU_use);
 
 	/*!
-	* \brief Nearest neighbors of point i among the points before it (and not after 'end_search_at'), see 'find_nearest_neighbors_Vecchia_fast'
-	* \param bound_factor The candidates are visited in the order of 'coords_sum' until the squared difference to 'coords_sum[i]' times
-	*		'bound_factor' exceeds the largest squared distance among the neighbors, see 'ProjectCoordinatesNeighborSearch'
+	* \brief Nearest neighbors of point i among the points before it (and not after 'end_search_at') with the algorithm of Ra and Kim (1993),
+	*		see 'find_nearest_neighbors_Vecchia_fast'. Ties are broken by the index as in the k-d tree, see 'InsertNeighbor'
+	* \param bound_factor The candidates are visited in the order of 'coords_sum' until the squared difference to 'coords_sum[i]'
+	*		exceeds 'bound_factor' times the largest squared distance among the neighbors, see 'ProjectCoordinatesNeighborSearch'
+	* \param coords Coordinates ('num_data' x 'dim_coords', row-major)
+	* \param[out] neighbors_i Indices of the neighbors (length 'num_nearest_neighbors'), sorted by increasing squared distance and index
+	* \param[out] nn_square_dist Squared distances of the neighbors (length 'num_nearest_neighbors')
 	*/
 	void find_nearest_neighbors_fast_internal(const int i,
 		const int num_data,
 		const int num_nearest_neighbors,
 		const int end_search_at,
 		const double bound_factor,
-		const den_mat_t& coords,
+		const double* coords,
+		const int dim_coords,
 		const std::vector<int>& sort_sum,
 		const std::vector<int>& sort_inv_sum,
 		const std::vector<double>& coords_sum,
-		std::vector<int>& neighbors_i,
-		std::vector<double>& nn_square_dist);
+		int* neighbors_i,
+		double* nn_square_dist);
 
 	/*!
 	* \brief Calculate the outer products of the random coefficient covariates of every location and its neighbors

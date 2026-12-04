@@ -11,12 +11,14 @@
 #include <GPBoost/phase_timer.h>
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/CG_utils.h>
+#include <GPBoost/kd_tree.h>
 #include <cmath>
 #include <algorithm> // copy
 #include <iterator> // std::inserter, std::begin, std::end
 #include <numeric> // std::iota
 #include <limits> // std::numeric_limits
 #include <atomic> // std::atomic
+#include <memory> // std::unique_ptr
 #include <LightGBM/utils/log.h>
 using LightGBM::Log;
 
@@ -755,15 +757,26 @@ namespace GPBoost {
 		}
 		//atomic: written and read concurrently in the parallel loops below
 		std::atomic<bool> has_duplicates(false);
-		//Sort along the sum of the coordinates or, if the sums hardly vary, along another direction (not for the GPU, which uses the sums)
+		const int dim_coords = (int)coords.cols();
+		const bool use_GPU_search = GPU_use && neighbor_selection == "nearest";
+		// On the CPU, the nearest neighbors are searched with a k-d tree up to this number of coordinates and otherwise with
+		//	the algorithm of Ra and Kim (1993), which is faster for many coordinates
+		const int max_dim_kd_tree = 20;
+		const bool use_kd_tree = dim_coords <= max_dim_kd_tree;
+		//For the algorithm of Ra and Kim: sort along the sum of the coordinates or, if the sums hardly vary, along another direction
+		//	(not for the GPU, which uses the sums)
 		std::vector<double> coords_sum;
-		const double bound_factor = ProjectCoordinatesNeighborSearch(coords, !GPU_use, coords_sum);
-		std::vector<int> sort_sum(num_data);
-		SortIndeces<double>(coords_sum, sort_sum);
-		std::vector<int> sort_inv_sum(num_data);
+		std::vector<int> sort_sum;
+		std::vector<int> sort_inv_sum;
+		double bound_factor = 0.;
+		if (use_GPU_search || !use_kd_tree) {
+			bound_factor = ProjectCoordinatesNeighborSearch(coords, !GPU_use, coords_sum);
+			SortIndeces<double>(coords_sum, sort_sum);
+			sort_inv_sum.resize(num_data);
 #pragma omp parallel for schedule(static)
-		for (int i = 0; i < num_data; ++i) {
-			sort_inv_sum[sort_sum[i]] = i;
+			for (int i = 0; i < num_data; ++i) {
+				sort_inv_sum[sort_sum[i]] = i;
+			}
 		}
 		//Intialize neighbor vectors
 		for (int i = start_at; i < num_data; ++i) {
@@ -794,7 +807,7 @@ namespace GPBoost {
 		}
 		//Find neighbors for those points where the conditioning set (=candidate neighbors) is larger than 'num_neighbors'
 		if (num_data > num_neighbors) {
-			if (GPU_use && neighbor_selection == "nearest") {
+			if (use_GPU_search) {
 				if (num_data > num_neighbors + 1) {
 					int first_i, brute_force_threshold;
 					// If more than 10-dimensional input use bruteforce GPU algorithm
@@ -870,21 +883,43 @@ namespace GPBoost {
 				if (neighbor_selection == "half_random" || neighbor_selection == "half_random_close_neighbors") {
 					seed_random_neighbors = std::uniform_int_distribution<uint32_t>()(gen);
 				}
-				// dynamic schedule: the search of the first points, which have few candidates, passes over more points
+				// the coordinates of a point are contiguous for the calculation of the distances
+				std::vector<double> coords_row_major((size_t)num_data * dim_coords);
+#pragma omp parallel for schedule(static)
+				for (int i = 0; i < num_data; ++i) {
+					for (int k = 0; k < dim_coords; ++k) {
+						coords_row_major[(size_t)i * dim_coords + k] = coords.coeff(i, k);
+					}
+				}
+				std::unique_ptr<KdTree> kd_tree;
+				if (use_kd_tree && first_i < num_data) {
+					kd_tree.reset(new KdTree(coords_row_major.data(), end_search_at + 1, dim_coords));
+				}
+				// dynamic schedule: the search of Ra and Kim passes over more points for the first points, which have few candidates
 #pragma omp parallel for schedule(dynamic, 256)
 				for (int i = first_i; i < num_data; ++i) {
 					int num_cand_neighbors = std::min<int>({ i, end_search_at + 1 });
+					// For "half_random_close_neighbors", the random neighbors are drawn among the 'num_close_neighbors' nearest ones
+					const bool search_close_neighbors = neighbor_selection == "half_random_close_neighbors" && num_cand_neighbors > num_close_neighbors;
+					int num_search = num_nearest_neighbors;
 					std::vector<int> neighbors_i;
-					std::vector<double> nn_square_dist;
-					if (neighbor_selection == "half_random_close_neighbors" && num_cand_neighbors > num_close_neighbors) {
+					int* neighbors_found = neighbors[i - start_at].data();
+					if (search_close_neighbors) {
+						num_search = num_close_neighbors;
 						neighbors_i.resize(num_close_neighbors);
-						find_nearest_neighbors_fast_internal(i, num_data, num_close_neighbors, end_search_at,
-							bound_factor, coords, sort_sum, sort_inv_sum, coords_sum, neighbors_i, nn_square_dist);
-						std::copy(neighbors_i.begin(), neighbors_i.begin() + num_nearest_neighbors, neighbors[i - start_at].begin());
+						neighbors_found = neighbors_i.data();
+					}
+					std::vector<double> nn_square_dist(num_search);
+					if (use_kd_tree) {
+						kd_tree->FindNearestNeighbors(&coords_row_major[(size_t)i * dim_coords], num_cand_neighbors, num_search,
+							neighbors_found, nn_square_dist.data());
 					}
 					else {
-						find_nearest_neighbors_fast_internal(i, num_data, num_nearest_neighbors, end_search_at,
-							bound_factor, coords, sort_sum, sort_inv_sum, coords_sum, neighbors[i - start_at], nn_square_dist);
+						find_nearest_neighbors_fast_internal(i, num_data, num_search, end_search_at, bound_factor, coords_row_major.data(),
+							dim_coords, sort_sum, sort_inv_sum, coords_sum, neighbors_found, nn_square_dist.data());
+					}
+					if (search_close_neighbors) {
+						std::copy(neighbors_i.begin(), neighbors_i.begin() + num_nearest_neighbors, neighbors[i - start_at].begin());
 					}
 					//Save distances between points and neighbors
 					if (save_distances) {
@@ -1020,21 +1055,23 @@ namespace GPBoost {
 		const int num_nearest_neighbors,
 		const int end_search_at,
 		const double bound_factor,
-		const den_mat_t& coords,
+		const double* coords,
+		const int dim_coords,
 		const std::vector<int>& sort_sum,
 		const std::vector<int>& sort_inv_sum,
 		const std::vector<double>& coords_sum,
-		std::vector<int>& neighbors_i,
-		std::vector<double>& nn_square_dist) {
-		nn_square_dist = std::vector<double>(num_nearest_neighbors);
+		int* neighbors_i,
+		double* nn_square_dist) {
 		for (int j = 0; j < num_nearest_neighbors; ++j) {
+			neighbors_i[j] = std::numeric_limits<int>::max();
 			nn_square_dist[j] = std::numeric_limits<double>::infinity();
 		}
+		const double* coords_i = &coords[(size_t)i * dim_coords];
 		bool down = true;
 		bool up = true;
 		int up_i = sort_inv_sum[i];
 		int down_i = sort_inv_sum[i];
-		double smd, sed;
+		double smd;
 		while (up || down) {
 			if (down_i == 0) {
 				down = false;
@@ -1051,12 +1088,8 @@ namespace GPBoost {
 						down = false;
 					}
 					else {
-						sed = (coords(sort_sum[down_i], Eigen::all) - coords(i, Eigen::all)).squaredNorm();
-						if (sed < nn_square_dist[num_nearest_neighbors - 1]) {
-							nn_square_dist[num_nearest_neighbors - 1] = sed;
-							neighbors_i[num_nearest_neighbors - 1] = sort_sum[down_i];
-							SortVectorsIncreasing<double>(nn_square_dist.data(), neighbors_i.data(), num_nearest_neighbors);
-						}
+						InsertNeighbor(SquaredDistance(&coords[(size_t)sort_sum[down_i] * dim_coords], coords_i, dim_coords),
+							sort_sum[down_i], num_nearest_neighbors, neighbors_i, nn_square_dist);
 					}
 				}
 			}//end down
@@ -1069,12 +1102,8 @@ namespace GPBoost {
 						up = false;
 					}
 					else {
-						sed = (coords(sort_sum[up_i], Eigen::all) - coords(i, Eigen::all)).squaredNorm();
-						if (sed < nn_square_dist[num_nearest_neighbors - 1]) {
-							nn_square_dist[num_nearest_neighbors - 1] = sed;
-							neighbors_i[num_nearest_neighbors - 1] = sort_sum[up_i];
-							SortVectorsIncreasing<double>(nn_square_dist.data(), neighbors_i.data(), num_nearest_neighbors);
-						}
+						InsertNeighbor(SquaredDistance(&coords[(size_t)sort_sum[up_i] * dim_coords], coords_i, dim_coords),
+							sort_sum[up_i], num_nearest_neighbors, neighbors_i, nn_square_dist);
 					}
 				}
 			}//end up
