@@ -2780,16 +2780,48 @@ namespace GPBoost {
 			double& approx_marginal_ll);
 
 		/*!
-		* \brief Calculate Sigma^-1 + Z^T W Z with W = 'information_ll_'. If Z has few nonzero entries per observation
-		*		(e.g., grouped random effects), its sparsity pattern and, for every entry, the contributions
-		*		Z^T(k, i) W_i Z(i, l) of the observations i are determined once, so that no sparse matrix product has to be
-		*		calculated in every iteration of the mode finding. The contributions are summed in the order of the
-		*		observations, as in the sparse matrix product, which gives the same result
+		* \brief If Z has few nonzero entries per observation (e.g., grouped random effects), determine the sparsity pattern
+		*		of Sigma^-1 + Z^T W Z and, for every entry, the contributions Z^T(k, i) W_i Z(i, l) of the observations i, so
+		*		that no sparse matrix product has to be calculated in every iteration of the mode finding. They are determined
+		*		again only if the sparsity pattern of Sigma^-1 or the matrix Z has changed
+		* \param SigmaI Inverse covariance matrix of the random effects
+		*/
+		void UpdatePatternSigmaIPlusZtWZ(const sp_mat_t& SigmaI);
+
+		/*!
+		* \brief Values of Sigma^-1 + Z^T W Z with W = 'information_ll_' from the contributions of
+		*		'UpdatePatternSigmaIPlusZtWZ()', in the order of the entries of 'SigmaI_plus_ZtWZ_pattern_' or, if 'row_major',
+		*		of its row-major storage. The contributions are summed in the order of the observations, as in the sparse
+		*		matrix product, which gives the same result
+		* \param SigmaI Inverse covariance matrix of the random effects
+		* \param row_major If true, the values are in the order of the row-major storage
+		* \param[out] values Values of Sigma^-1 + Z^T W Z (as many as 'SigmaI_plus_ZtWZ_pattern_' has nonzero entries)
+		*/
+		void SumContributionsSigmaIPlusZtWZ(const sp_mat_t& SigmaI,
+			bool row_major,
+			double* values);
+
+		/*!
+		* \brief Calculate Sigma^-1 + Z^T W Z with W = 'information_ll_'
 		* \param SigmaI Inverse covariance matrix of the random effects
 		* \param[out] SigmaI_plus_ZtWZ Sigma^-1 + Z^T W Z
 		*/
 		void CalcSigmaIPlusZtWZ(const sp_mat_t& SigmaI,
 			sp_mat_t& SigmaI_plus_ZtWZ);
+
+		/*!
+		* \brief Calculate Sigma^-1 + Z^T W Z with W = 'information_ll_' in 'SigmaI_plus_ZtWZ_rm_'. With the contributions of
+		*		'UpdatePatternSigmaIPlusZtWZ()', only its values are calculated, and its sparsity pattern is kept
+		* \param SigmaI Inverse covariance matrix of the random effects
+		*/
+		void CalcSigmaIPlusZtWZRowMajor(const sp_mat_t& SigmaI);
+
+		/*!
+		* \brief Calculate the SSOR preconditioner P = L D^-1 L^T of 'SigmaI_plus_ZtWZ_rm_', with L its lower triangle and D its
+		*		diagonal: 'P_SSOR_D_inv_' = D^-1 and 'P_SSOR_L_D_sqrt_inv_rm_' = L D^(-1/2). The sparsity pattern of the latter
+		*		is kept as long as that of 'SigmaI_plus_ZtWZ_rm_' does not change
+		*/
+		void CalcSSORPreconditionerSigmaIPlusZtWZ();
 
 		/*!
 		* \brief Find the mode of the posterior of the latent random effects using Newton's method and calculate the approximative marginal log-likelihood.
@@ -9838,8 +9870,17 @@ namespace GPBoost {
 		/*! \brief Positions of Z^T(k, i) and Z^T(l, i) of a contribution in the values of 'Zt_' */
 		std::vector<int> ZtWZ_contrib_pos_row_;
 		std::vector<int> ZtWZ_contrib_pos_col_;
-		/*! \brief Positions of the entries of Sigma^-1 in 'SigmaI_plus_ZtWZ_pattern_' */
+		/*! \brief Positions of the entries of Sigma^-1 in 'SigmaI_plus_ZtWZ_pattern_' and in its row-major storage */
 		std::vector<int> SigmaI_pos_in_pattern_;
+		std::vector<int> SigmaI_pos_in_pattern_rm_;
+		/*! \brief Incremented whenever 'SigmaI_plus_ZtWZ_pattern_' and the contributions are determined again */
+		int64_t SigmaI_plus_ZtWZ_pattern_version_ = 0;
+		/*! \brief Version of 'SigmaI_plus_ZtWZ_pattern_' whose sparsity pattern 'SigmaI_plus_ZtWZ_rm_' has, or -1 if it has been calculated without the contributions */
+		int64_t SigmaI_plus_ZtWZ_rm_pattern_version_ = -1;
+		/*! \brief Version of 'SigmaI_plus_ZtWZ_pattern_' for which 'P_SSOR_L_D_sqrt_inv_rm_' and 'P_SSOR_diag_pos_' have been determined, or -1 */
+		int64_t P_SSOR_pattern_version_ = -1;
+		/*! \brief Positions of the diagonal entries in the values of 'SigmaI_plus_ZtWZ_rm_' */
+		std::vector<int> P_SSOR_diag_pos_;
 		/*! \brief Sparsity pattern of Sigma^-1 and the matrix Z^T for which 'SigmaI_plus_ZtWZ_pattern_' has been determined */
 		std::vector<int> SigmaI_pattern_outer_;
 		std::vector<int> SigmaI_pattern_inner_;

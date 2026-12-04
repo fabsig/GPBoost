@@ -191,8 +191,7 @@ namespace GPBoost {
 	}//end FindModePostRandEffCalcMLLStable
 
 	template <typename T_mat, typename T_chol>
-	void Likelihood<T_mat, T_chol>::CalcSigmaIPlusZtWZ(const sp_mat_t& SigmaI,
-		sp_mat_t& SigmaI_plus_ZtWZ) {
+	void Likelihood<T_mat, T_chol>::UpdatePatternSigmaIPlusZtWZ(const sp_mat_t& SigmaI) {
 		const sp_mat_t& Zt = *Zt_;
 		// The pattern and the contributions are determined again if the pattern of Sigma^-1 has changed (e.g., the
 		//	neighbors of a Vecchia GP) or if Z has changed
@@ -230,10 +229,14 @@ namespace GPBoost {
 				auto position = [outer, inner](int row, int col) {
 					return (int)(std::lower_bound(inner + outer[col], inner + outer[col + 1], row) - inner);
 				};
+				// Since the pattern is symmetric, its row-major storage has the same arrays, and position p there is the
+				//	entry (l, k) if it is the entry (k, l) in the column-major storage
 				SigmaI_pos_in_pattern_.resize(SigmaI_inner.size());
+				SigmaI_pos_in_pattern_rm_.resize(SigmaI_inner.size());
 				for (int l = 0; l < (int)SigmaI.outerSize(); ++l) {
 					for (int q = SigmaI_outer[l]; q < SigmaI_outer[l + 1]; ++q) {
 						SigmaI_pos_in_pattern_[q] = position(SigmaI_inner[q], l);
+						SigmaI_pos_in_pattern_rm_[q] = position(l, SigmaI_inner[q]);
 					}
 				}
 				// Contributions Z^T(k, i) W_i Z(i, l) of observation i to the entry (k, l), sorted by the entries and, within an
@@ -272,33 +275,128 @@ namespace GPBoost {
 				std::vector<int>().swap(ZtWZ_contrib_pos_row_);
 				std::vector<int>().swap(ZtWZ_contrib_pos_col_);
 				std::vector<int>().swap(SigmaI_pos_in_pattern_);
+				std::vector<int>().swap(SigmaI_pos_in_pattern_rm_);
 			}
+			++SigmaI_plus_ZtWZ_pattern_version_;
 		}
-		if (!use_ZtWZ_contrib_) {
-			SigmaI_plus_ZtWZ = SigmaI + (sp_mat_t)(Zt * information_ll_.asDiagonal() * Zt.transpose());
-			SigmaI_plus_ZtWZ.makeCompressed();
-			return;
+	}//end UpdatePatternSigmaIPlusZtWZ
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::SumContributionsSigmaIPlusZtWZ(const sp_mat_t& SigmaI,
+		bool row_major,
+		double* values) {
+		// Entry (k, l) is the sum of (Z^T(k, i) W_i) Z(i, l). Position p of the row-major storage is the transpose of the entry at
+		//	position p of the column-major storage, so that the two factors of Z are exchanged there
+		const int* pos_first = ZtWZ_contrib_pos_row_.data();
+		const int* pos_second = ZtWZ_contrib_pos_col_.data();
+		const int* SigmaI_pos = SigmaI_pos_in_pattern_.data();
+		if (row_major) {
+			pos_first = ZtWZ_contrib_pos_col_.data();
+			pos_second = ZtWZ_contrib_pos_row_.data();
+			SigmaI_pos = SigmaI_pos_in_pattern_rm_.data();
 		}
-		SigmaI_plus_ZtWZ = SigmaI_plus_ZtWZ_pattern_;
-		double* values = SigmaI_plus_ZtWZ.valuePtr();
-		const double* Zt_values = Zt.valuePtr();
-		const int num_entries = (int)SigmaI_plus_ZtWZ.nonZeros();
-		// (Z^T(k, i) W_i) Z(i, l), summed over i in increasing order, as in the sparse matrix product
+		const double* Zt_values = (*Zt_).valuePtr();
+		const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
+		// summed over i in increasing order, as in the sparse matrix product
 #pragma omp parallel for schedule(static)
 		for (int p = 0; p < num_entries; ++p) {
 			double sum = 0.;
 			for (int k = ZtWZ_contrib_start_[p]; k < ZtWZ_contrib_start_[p + 1]; ++k) {
-				sum += (Zt_values[ZtWZ_contrib_pos_row_[k]] * information_ll_[ZtWZ_contrib_obs_[k]]) * Zt_values[ZtWZ_contrib_pos_col_[k]];
+				sum += (Zt_values[pos_first[k]] * information_ll_[ZtWZ_contrib_obs_[k]]) * Zt_values[pos_second[k]];
 			}
 			values[p] = sum;
 		}
-		int q = 0;
+		// every entry of Sigma^-1 has its own position
+#pragma omp parallel for schedule(static)
 		for (int l = 0; l < (int)SigmaI.outerSize(); ++l) {
+			int q = SigmaI_pattern_outer_[l];
 			for (sp_mat_t::InnerIterator it(SigmaI, l); it; ++it) {
-				values[SigmaI_pos_in_pattern_[q++]] += it.value();
+				values[SigmaI_pos[q++]] += it.value();
 			}
 		}
+	}//end SumContributionsSigmaIPlusZtWZ
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::CalcSigmaIPlusZtWZ(const sp_mat_t& SigmaI,
+		sp_mat_t& SigmaI_plus_ZtWZ) {
+		UpdatePatternSigmaIPlusZtWZ(SigmaI);
+		if (!use_ZtWZ_contrib_) {
+			SigmaI_plus_ZtWZ = SigmaI + (sp_mat_t)((*Zt_) * information_ll_.asDiagonal() * (*Zt_).transpose());
+			SigmaI_plus_ZtWZ.makeCompressed();
+			return;
+		}
+		SigmaI_plus_ZtWZ = SigmaI_plus_ZtWZ_pattern_;
+		SumContributionsSigmaIPlusZtWZ(SigmaI, false, SigmaI_plus_ZtWZ.valuePtr());
 	}//end CalcSigmaIPlusZtWZ
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::CalcSigmaIPlusZtWZRowMajor(const sp_mat_t& SigmaI) {
+		UpdatePatternSigmaIPlusZtWZ(SigmaI);
+		if (!use_ZtWZ_contrib_) {
+			sp_mat_t SigmaI_plus_ZtWZ;
+			CalcSigmaIPlusZtWZ(SigmaI, SigmaI_plus_ZtWZ);
+			SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
+			SigmaI_plus_ZtWZ_rm_pattern_version_ = -1;
+			return;
+		}
+		if (SigmaI_plus_ZtWZ_rm_pattern_version_ != SigmaI_plus_ZtWZ_pattern_version_) {
+			SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ_pattern_);
+			// SumContributionsSigmaIPlusZtWZ() relies on the pattern being symmetric, i.e., on the same arrays in both storages
+			const int num_rows = (int)SigmaI_plus_ZtWZ_pattern_.rows();
+			const int num_entries = (int)SigmaI_plus_ZtWZ_pattern_.nonZeros();
+			CHECK(SigmaI_plus_ZtWZ_rm_.isCompressed() && (int)SigmaI_plus_ZtWZ_rm_.nonZeros() == num_entries);
+			CHECK(std::equal(SigmaI_plus_ZtWZ_rm_.outerIndexPtr(), SigmaI_plus_ZtWZ_rm_.outerIndexPtr() + num_rows + 1,
+				SigmaI_plus_ZtWZ_pattern_.outerIndexPtr()));
+			CHECK(std::equal(SigmaI_plus_ZtWZ_rm_.innerIndexPtr(), SigmaI_plus_ZtWZ_rm_.innerIndexPtr() + num_entries,
+				SigmaI_plus_ZtWZ_pattern_.innerIndexPtr()));
+			SigmaI_plus_ZtWZ_rm_pattern_version_ = SigmaI_plus_ZtWZ_pattern_version_;
+		}
+		SumContributionsSigmaIPlusZtWZ(SigmaI, true, SigmaI_plus_ZtWZ_rm_.valuePtr());
+	}//end CalcSigmaIPlusZtWZRowMajor
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::CalcSSORPreconditionerSigmaIPlusZtWZ() {
+		if (SigmaI_plus_ZtWZ_rm_pattern_version_ < 0) {
+			P_SSOR_D_inv_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
+			vec_t P_SSOR_D_inv_sqrt = P_SSOR_D_inv_.cwiseSqrt(); //need to store this, otherwise slow!
+			sp_mat_rm_t P_SSOR_L_rm = SigmaI_plus_ZtWZ_rm_.triangularView<Eigen::Lower>();
+			P_SSOR_L_D_sqrt_inv_rm_ = P_SSOR_L_rm * P_SSOR_D_inv_sqrt.asDiagonal();
+			P_SSOR_pattern_version_ = -1;
+			return;
+		}
+		const int num_rows = (int)SigmaI_plus_ZtWZ_rm_.rows();
+		const int* outer = SigmaI_plus_ZtWZ_rm_.outerIndexPtr();
+		const int* inner = SigmaI_plus_ZtWZ_rm_.innerIndexPtr();
+		const double* values = SigmaI_plus_ZtWZ_rm_.valuePtr();
+		if (P_SSOR_pattern_version_ != SigmaI_plus_ZtWZ_rm_pattern_version_) {
+			P_SSOR_L_D_sqrt_inv_rm_ = SigmaI_plus_ZtWZ_rm_.triangularView<Eigen::Lower>();
+			CHECK(P_SSOR_L_D_sqrt_inv_rm_.isCompressed());
+			const int* L_outer = P_SSOR_L_D_sqrt_inv_rm_.outerIndexPtr();
+			// the columns of a row are sorted, so that its entries in the lower triangle are those up to the diagonal
+			P_SSOR_diag_pos_.resize(num_rows);
+			for (int i = 0; i < num_rows; ++i) {
+				P_SSOR_diag_pos_[i] = (int)(std::lower_bound(inner + outer[i], inner + outer[i + 1], i) - inner);
+				CHECK(P_SSOR_diag_pos_[i] < outer[i + 1] && inner[P_SSOR_diag_pos_[i]] == i);
+				CHECK(L_outer[i + 1] - L_outer[i] == P_SSOR_diag_pos_[i] - outer[i] + 1);
+			}
+			P_SSOR_pattern_version_ = SigmaI_plus_ZtWZ_rm_pattern_version_;
+		}
+		P_SSOR_D_inv_.resize(num_rows);
+		vec_t P_SSOR_D_inv_sqrt(num_rows);
+#pragma omp parallel for schedule(static)
+		for (int i = 0; i < num_rows; ++i) {
+			P_SSOR_D_inv_[i] = 1. / values[P_SSOR_diag_pos_[i]];
+			P_SSOR_D_inv_sqrt[i] = std::sqrt(P_SSOR_D_inv_[i]);
+		}
+		const int* L_outer = P_SSOR_L_D_sqrt_inv_rm_.outerIndexPtr();
+		double* L_values = P_SSOR_L_D_sqrt_inv_rm_.valuePtr();
+#pragma omp parallel for schedule(static)
+		for (int i = 0; i < num_rows; ++i) {
+			for (int q = outer[i]; q <= P_SSOR_diag_pos_[i]; ++q) {
+				L_values[L_outer[i] + q - outer[i]] = values[q] * P_SSOR_D_inv_sqrt[inner[q]];
+			}
+		}
+	}//end CalcSSORPreconditionerSigmaIPlusZtWZ
 
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::FindModePostRandEffCalcMLLGroupedRE(const double* y_data,
@@ -356,18 +454,14 @@ namespace GPBoost {
 				if (it == 0 || information_changes_during_mode_finding_) {
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), true);
 					GPB_PHASE_TIMER("re_system_and_preconditioner");
-					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
-					SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
+					CalcSigmaIPlusZtWZRowMajor(*SigmaI_ptr);
 					// the preconditioner below changes together with the matrix
 					++re_system_version_;
 					if (cg_preconditioner_type_ == "incomplete_cholesky") {
 						ZeroFillInIncompleteCholeskyFactorization(SigmaI_plus_ZtWZ_rm_, L_SigmaI_plus_ZtWZ_rm_);
 					}
 					else if (cg_preconditioner_type_ == "ssor") {
-						P_SSOR_D_inv_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
-						vec_t P_SSOR_D_inv_sqrt = P_SSOR_D_inv_.cwiseSqrt(); //need to store this, otherwise slow!
-						sp_mat_rm_t P_SSOR_L_rm = SigmaI_plus_ZtWZ_rm_.triangularView<Eigen::Lower>();
-						P_SSOR_L_D_sqrt_inv_rm_ = P_SSOR_L_rm * P_SSOR_D_inv_sqrt.asDiagonal();
+						CalcSSORPreconditionerSigmaIPlusZtWZ();
 					}
 					else if (cg_preconditioner_type_ == "diagonal") {
 						SigmaI_plus_ZtWZ_inv_diag_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
@@ -498,8 +592,7 @@ namespace GPBoost {
 					information_ll_mode_finding_ = information_ll_;// see 'InformationForPreconditioner()'
 					CalcInformationLogLik(y_data, y_data_int, location_par.data(), false);
 					GPB_PHASE_TIMER("re_system_and_preconditioner");
-					CalcSigmaIPlusZtWZ(*SigmaI_ptr, SigmaI_plus_ZtWZ);
-					SigmaI_plus_ZtWZ_rm_ = sp_mat_rm_t(SigmaI_plus_ZtWZ);
+					CalcSigmaIPlusZtWZRowMajor(*SigmaI_ptr);
 					// the preconditioner below changes together with the matrix
 					++re_system_version_;
 					// If the observed Hessian W has negative values, Sigma^-1 + Z^T W Z is only positive definite if the mode is a
@@ -522,10 +615,7 @@ namespace GPBoost {
 						}
 					}
 					else if (cg_preconditioner_type_ == "ssor") {
-						P_SSOR_D_inv_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
-						vec_t P_SSOR_D_inv_sqrt = P_SSOR_D_inv_.cwiseSqrt(); //need to store this, otherwise slow!
-						sp_mat_rm_t P_SSOR_L_rm = SigmaI_plus_ZtWZ_rm_.triangularView<Eigen::Lower>();
-						P_SSOR_L_D_sqrt_inv_rm_ = P_SSOR_L_rm * P_SSOR_D_inv_sqrt.asDiagonal();
+						CalcSSORPreconditionerSigmaIPlusZtWZ();
 					}
 					else if (cg_preconditioner_type_ == "diagonal") {
 						SigmaI_plus_ZtWZ_inv_diag_ = SigmaI_plus_ZtWZ_rm_.diagonal().cwiseInverse();
