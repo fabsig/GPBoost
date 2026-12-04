@@ -1,5 +1,4 @@
 include LICENSE
-include _IS_SOURCE_PACKAGE.txt
 recursive-include gpboost VERSION.txt *.py
 include compile/CMakeLists.txt
 include compile/CMakeIntegratedOpenCL.cmake

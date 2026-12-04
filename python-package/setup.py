@@ -394,6 +394,11 @@ class CustomSdist(sdist):
         if IS_SOURCE_FLAG_PATH.is_file():
             IS_SOURCE_FLAG_PATH.unlink()
 
+    def make_distribution(self) -> None:
+        # The flag file exists only while this command runs, so it is not listed in MANIFEST.in
+        self.filelist.append(IS_SOURCE_FLAG_PATH.name)
+        sdist.make_distribution(self)
+
 
 if __name__ == "__main__":
     CURRENT_DIR = Path(__file__).absolute().parent
@@ -409,7 +414,6 @@ if __name__ == "__main__":
 
     sys.path.insert(0, str(CURRENT_DIR))
 
-    logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger('GPBoost')
 
     setup(name='gpboost',
