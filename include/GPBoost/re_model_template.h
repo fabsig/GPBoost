@@ -3900,7 +3900,8 @@ namespace GPBoost {
 		}// end CalcGradientF
 
 		/*!
-		* \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost)
+		* \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost).
+		*		Data that is not given is kept if the number of data points is the same as before, and removed otherwise
 		* \param num_data_pred Number of data points for which predictions are made
 		* \param cluster_ids_data_pred IDs / labels indicating independent realizations of Gaussian processes (same values = same process realization) for which predictions are to be made
 		* \param re_group_data_pred Labels of group levels for the grouped random effects in column-major format (i.e. first the levels for the first effect, then for the second, etc.). Every group label needs to end with the null character '\0'
@@ -3933,6 +3934,15 @@ namespace GPBoost {
 				&& cluster_ids_data_pred == nullptr && gp_rand_coef_data_pred == nullptr && covariate_data_pred == nullptr)) {
 				CHECK(num_data_pred > 0);
 				CheckNumDataTimesNumColumns(num_data_pred);
+				// Saved data for another number of points does not belong to the new data, also the parts that are not given anew
+				if (num_data_pred != num_data_pred_) {
+					cluster_ids_data_pred_.clear();
+					re_group_levels_pred_.clear();
+					re_group_rand_coef_data_pred_.clear();
+					gp_coords_data_pred_.clear();
+					gp_rand_coef_data_pred_.clear();
+					covariate_data_pred_.clear();
+				}
 				num_data_pred_ = num_data_pred;
 			}
 			if (cluster_ids_data_pred != nullptr) {

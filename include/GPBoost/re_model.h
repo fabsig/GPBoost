@@ -561,7 +561,9 @@ namespace GPBoost {
 		* \param additional_likelihood_data Additional likelihood data (column-major, num_data x num_additional_likelihood_data)
 		* \param y_data Response variable data
 		* \param covariate_data Covariate data of the linear predictor (column-major, nullptr if and only if the model has no linear predictor)
-		* \param fixed_effects Offset of length num_data times the number of fixed effects sets (can be nullptr)
+		* \param fixed_effects Offset of length num_data times the number of fixed effects sets (can be nullptr). It is required if the
+		*		parameters have been estimated with an offset, except in the GPBoost algorithm, where the fixed effects of the tree ensemble
+		*		are given when predicting
 		*/
 		void SetConditioningData(data_size_t num_data,
 			const data_size_t* cluster_ids_data,
@@ -582,6 +584,11 @@ namespace GPBoost {
 		*		training data
 		*/
 		void CheckConditioningDataHasNotBeenSet() const;
+
+		/*!
+		* \brief Mark the data as replaced with 'SetConditioningData()' (used when a model saved after such a replacement is loaded)
+		*/
+		void SetConditioningDataHasBeenSet();
 
 		int GetNumIt() const;
 

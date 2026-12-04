@@ -1726,7 +1726,8 @@ GPBOOST_C_EXPORT int GPB_GetBLAS(int buffer_len,
     char* out_str);
 
 /*!
-* \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost)
+* \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost).
+*        Data that is not given (nullptr) is kept if the number of data points is the same as before, and removed otherwise
 * \param handle Handle of REModel
 * \param num_data_pred Number of data points for which predictions are made
 * \param cluster_ids_data_pred IDs / labels indicating independent realizations of Gaussian processes (same values = same process realization) for which predictions are to be made
@@ -1893,6 +1894,14 @@ GPBOOST_C_EXPORT int GPB_SetConditioningData(REModelHandle handle,
     const double* y_data,
     const double* covariate_data,
     const double* fixed_effects);
+
+/*!
+* \brief Mark the data on which predictions are conditioned as replaced with 'GPB_SetConditioningData()' (used when a model
+*        that has been saved after such a replacement is loaded). Standard errors cannot be calculated anymore afterwards
+* \param handle Handle of REModel
+* \return 0 when succeed, -1 when failure happens
+*/
+GPBOOST_C_EXPORT int GPB_SetConditioningDataHasBeenSet(REModelHandle handle);
 
 /*!
 * \brief Get name of likelihood

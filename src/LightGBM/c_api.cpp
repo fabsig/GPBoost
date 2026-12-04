@@ -3177,6 +3177,13 @@ int GPB_SetConditioningData(REModelHandle handle,
 	API_END();
 }
 
+int GPB_SetConditioningDataHasBeenSet(REModelHandle handle) {
+	API_BEGIN();
+	REModel* ref_remodel = reinterpret_cast<REModel*>(handle);
+	ref_remodel->SetConditioningDataHasBeenSet();
+	API_END();
+}
+
 int GPB_GetLikelihoodName(REModelHandle handle,
 	char* out_str,
 	int* num_char) {

@@ -1199,6 +1199,15 @@ GPBOOST_C_EXPORT SEXP GPB_SetConditioningData_R(
 );
 
 /*!
+* \brief Mark the data on which predictions are conditioned as replaced (used when a saved model is loaded)
+* \param handle Handle of REModel
+* \return R NULL value
+*/
+GPBOOST_C_EXPORT SEXP GPB_SetConditioningDataHasBeenSet_R(
+	SEXP handle
+);
+
+/*!
 * \brief Get name of likelihood
 * \return R character vector (length=1) with likelihood name
 */

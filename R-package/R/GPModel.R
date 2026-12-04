@@ -1406,6 +1406,12 @@ gpb.GPModel <- R6::R6Class(
         } else {
           self$fit(y = private$y_loaded_from_file, params = params, offset = model_list[["offset"]])
         }
+        # The parameters have not been estimated with the saved data if it has been replaced with
+        #   'set_conditioning_data'. The call to 'fit' above has reset this
+        if (isTRUE(model_list[["conditioning_data_has_been_set"]])) {
+          .Call(GPB_SetConditioningDataHasBeenSet_R, private$handle)
+          private$conditioning_data_has_been_set <- TRUE
+        }
       }
     }, # End initialize
     
@@ -1939,40 +1945,19 @@ gpb.GPModel <- R6::R6Class(
         X_pred <- as.vector(matrix(X_pred))
       } # End set data linear fixed-effects
       # Set cluster_ids_pred for independent processes
+      cluster_ids_pred_int <- NULL
       if (!is.null(cluster_ids_pred)) {
-        if (is.vector(cluster_ids_pred)) {
-          if (is.null(private$cluster_ids_map_to_int) & storage.mode(cluster_ids_pred) != "integer") {
-            error_message <- TRUE
-            if (storage.mode(cluster_ids_pred) == "double") {
-              if (all(cluster_ids_pred == floor(cluster_ids_pred))) {
-                error_message <- FALSE
-                cluster_ids_pred <- as.integer(cluster_ids_pred)
-              }
-            }
-            if (error_message) {
-              stop("set_prediction_data: cluster_ids_pred needs to be of type int as the data provided in cluster_ids when initializing the model was also int (or cluster_ids was not provided)")
-            }
-          }
-          if (!is.null(private$cluster_ids_map_to_int)) {
-            cluster_ids_pred_map_to_int <- structure(1:length(unique(cluster_ids_pred)),names=c(unique(cluster_ids_pred)))
-            for (key in names(cluster_ids_pred_map_to_int)) {
-              if (key %in% names(private$cluster_ids_map_to_int)) {
-                cluster_ids_pred_map_to_int[key] = private$cluster_ids_map_to_int[key]
-              } else {
-                cluster_ids_pred_map_to_int[key] = cluster_ids_pred_map_to_int[key] + length(private$cluster_ids_map_to_int)
-              }
-            }
-            cluster_ids_pred <- cluster_ids_pred_map_to_int[cluster_ids_pred]
-          }
-        } else {
-          stop("set_prediction_data: Can only use ", sQuote("vector"), " as ", sQuote("cluster_ids_pred"))
+        cluster_ids_pred_int <- private$convert_cluster_ids_pred(cluster_ids_pred, private$cluster_ids_map_to_int,
+                                                                 num_data_pred, "set_prediction_data")
+      }
+      # Without data, the data for predictions that has been set before is kept. Data for another number of points
+      #   replaces all of it, also the parts that are not given (as in C++)
+      if (num_data_pred > 0) {
+        if (is.null(private$num_data_pred) || num_data_pred != private$num_data_pred) {
+          private$cluster_ids_pred <- NULL
         }
-        if (length(cluster_ids_pred) != num_data_pred) {
-          stop("set_prediction_data: Length of ", sQuote("cluster_ids_pred"), " does not match number of predicted data points")
-        }
-        cluster_ids_pred <- as.vector(cluster_ids_pred)
-      } # End set cluster_ids_pred for independent processes
-      private$num_data_pred <- num_data_pred
+        private$num_data_pred <- num_data_pred
+      }
       if (!is.null(vecchia_pred_type)) {
         private$vecchia_pred_type <- vecchia_pred_type
       }
@@ -2007,7 +1992,7 @@ gpb.GPModel <- R6::R6Class(
         GPB_SetPredictionData_R
         , private$handle
         , num_data_pred
-        , cluster_ids_pred
+        , cluster_ids_pred_int
         , group_data_pred_c_str
         , group_rand_coef_data_pred
         , gp_coords_pred
@@ -2022,6 +2007,9 @@ gpb.GPModel <- R6::R6Class(
         , private$cg_rel_tol_pred
         , private$cg_abs_tol_pred
       )
+      if (!is.null(cluster_ids_pred)) {
+        private$cluster_ids_pred <- cluster_ids_pred
+      }
       return(invisible(self))
     },
     
@@ -2260,39 +2248,9 @@ gpb.GPModel <- R6::R6Class(
         }
         # Set cluster_ids_pred for independent processes
         if (!is.null(cluster_ids_pred)) {
-          if (is.vector(cluster_ids_pred)) {
-            if (is.null(private$cluster_ids_map_to_int) & storage.mode(cluster_ids_pred) != "integer") {
-              error_message <- TRUE
-              if (storage.mode(cluster_ids_pred) == "double") {
-                if (all(cluster_ids_pred == floor(cluster_ids_pred))) {
-                  error_message <- FALSE
-                  cluster_ids_pred <- as.integer(cluster_ids_pred)
-                }
-              }
-              if (error_message) {
-                stop("predict.GPModel: cluster_ids_pred needs to be of type int as the data provided in cluster_ids when initializing the model was also int (or cluster_ids was not provided)")
-              }
-            }
-            if (!is.null(private$cluster_ids_map_to_int)) {
-              cluster_ids_pred_map_to_int <- structure(1:length(unique(cluster_ids_pred)),names=c(unique(cluster_ids_pred)))
-              for (key in names(cluster_ids_pred_map_to_int)) {
-                if (key %in% names(private$cluster_ids_map_to_int)) {
-                  cluster_ids_pred_map_to_int[key] = private$cluster_ids_map_to_int[key]
-                } else {
-                  cluster_ids_pred_map_to_int[key] = cluster_ids_pred_map_to_int[key] + length(private$cluster_ids_map_to_int)
-                }
-              }
-              cluster_ids_pred <- cluster_ids_pred_map_to_int[cluster_ids_pred]
-            }
-          } else {
-            stop("predict.GPModel: Can only use ", sQuote("vector"), " as ", sQuote("cluster_ids_pred"))
-          }
-          if (length(cluster_ids_pred) != num_data_pred) {
-            stop("predict.GPModel: Length of ", sQuote("cluster_ids_pred"), 
-                 " does not match number of predicted data points")
-          }
-          cluster_ids_pred <- as.vector(cluster_ids_pred)
-        } # End set cluster_ids_pred for independent processes
+          cluster_ids_pred <- private$convert_cluster_ids_pred(cluster_ids_pred, private$cluster_ids_map_to_int,
+                                                               num_data_pred, "predict.GPModel")
+        }
       } else { # use_saved_data
         cluster_ids_pred <- NULL
         group_data_pred_c_str <- NULL
@@ -2886,6 +2844,7 @@ gpb.GPModel <- R6::R6Class(
       if (private$model_fitted) {
         model_list[["current_neg_log_likelihood"]] <- self$get_current_neg_log_likelihood()
       }
+      model_list[["conditioning_data_has_been_set"]] <- private$conditioning_data_has_been_set
       # Make sure that data is saved in correct format by RJSONIO::toJSON
       MAYBE_CONVERT_TO_VECTOR <- c("cov_pars", "group_data", "group_rand_coef_data",
                                    "gp_coords", "gp_rand_coef_data",
@@ -3111,6 +3070,8 @@ gpb.GPModel <- R6::R6Class(
     seed = 0L,
     cluster_ids = NULL,
     cluster_ids_map_to_int = NULL,
+    # Labels given as 'cluster_ids_pred' to 'set_prediction_data', encoded anew when the conditioning data is replaced
+    cluster_ids_pred = NULL,
     free_raw_data = FALSE,
     cov_par_names = NULL,
     re_comp_names = NULL,
@@ -3162,6 +3123,38 @@ gpb.GPModel <- R6::R6Class(
         }
       }
       return(list(cluster_ids = as.vector(cluster_ids), map_to_int = map_to_int))
+    },
+
+    # Cluster IDs of predictions as integers for C++, encoded with the map of the cluster IDs of the data returned by
+    #   'convert_cluster_ids'. Labels that are not in the map are mapped to integers that the data does not use
+    convert_cluster_ids_pred = function(cluster_ids_pred, map_to_int, num_data_pred, context) {
+      if (!is.vector(cluster_ids_pred)) {
+        stop(context, ": Can only use ", sQuote("vector"), " as ", sQuote("cluster_ids_pred"))
+      }
+      if (is.null(map_to_int)) {
+        if (storage.mode(cluster_ids_pred) != "integer") {
+          if (storage.mode(cluster_ids_pred) == "double" && all(cluster_ids_pred == floor(cluster_ids_pred))) {
+            cluster_ids_pred <- as.integer(cluster_ids_pred)
+          } else {
+            stop(context, ": cluster_ids_pred needs to be of type int as the data provided in cluster_ids when initializing the model was also int (or cluster_ids was not provided)")
+          }
+        }
+      } else {
+        cluster_ids_pred_unique <- unique(cluster_ids_pred)
+        cluster_ids_pred_map_to_int <- structure(1:length(cluster_ids_pred_unique), names = c(cluster_ids_pred_unique))
+        for (key in names(cluster_ids_pred_map_to_int)) {
+          if (key %in% names(map_to_int)) {
+            cluster_ids_pred_map_to_int[key] <- map_to_int[key]
+          } else {
+            cluster_ids_pred_map_to_int[key] <- cluster_ids_pred_map_to_int[key] + length(map_to_int)
+          }
+        }
+        cluster_ids_pred <- cluster_ids_pred_map_to_int[cluster_ids_pred]
+      }
+      if (length(cluster_ids_pred) != num_data_pred) {
+        stop(context, ": Length of ", sQuote("cluster_ids_pred"), " does not match number of predicted data points")
+      }
+      return(as.vector(cluster_ids_pred))
     },
 
     convert_weights = function(weights, num_data) {
@@ -3291,6 +3284,13 @@ gpb.GPModel <- R6::R6Class(
       if (!is.null(cluster_ids)) {
         cluster_ids_int <- private$convert_cluster_ids(cluster_ids, num_data)
       }
+      # The map of the labels of the cluster IDs to integers can change, and the cluster IDs of the data for predictions
+      #   are thus encoded anew
+      cluster_ids_pred_int <- NULL
+      if (!is.null(private$cluster_ids_pred)) {
+        cluster_ids_pred_int <- private$convert_cluster_ids_pred(
+          private$cluster_ids_pred, cluster_ids_int$map_to_int, length(private$cluster_ids_pred), "set_conditioning_data")
+      }
       if (!is.null(offset)) {
         self$check_format_offset_data(offset, num_data = num_data)
         offset <- as.vector(offset)
@@ -3322,6 +3322,17 @@ gpb.GPModel <- R6::R6Class(
         , X_c
         , offset
       )
+      if (!is.null(cluster_ids_pred_int)) {
+        # Only the cluster IDs are replaced: NULL and -1 leave the other data and the settings unchanged
+        .Call(
+          GPB_SetPredictionData_R
+          , private$handle
+          , length(cluster_ids_pred_int)
+          , cluster_ids_pred_int
+          , NULL, NULL, NULL, NULL, NULL, NULL
+          , -1L, -1, -1L, -1L, NULL, -1, -1
+        )
+      }
       private$num_data <- num_data
       private$cluster_ids_map_to_int <- cluster_ids_int$map_to_int
       if (private$num_group_re > 0) {

@@ -100,6 +100,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     pred_loaded <- predict(gp_model_loaded, gp_coords_pred = coords_pred, X_pred = X_pred, predict_var = TRUE)
     expect_lt(max(abs(pred_loaded$mu - pred$mu)), TOLERANCE)
     expect_lt(max(abs(pred_loaded$var - pred$var)), TOLERANCE)
+    expect_false(is.matrix(get_cov_pars(gp_model_loaded, std_err = TRUE)))
+    expect_false(is.matrix(get_coef(gp_model_loaded, std_err = TRUE)))
     # The conditioning data of a loaded model can be replaced as well
     set_conditioning_data(gp_model_loaded, y = y, gp_coords = coords, X = X)
     pred_loaded <- predict(gp_model_loaded, gp_coords_pred = coords_pred, X_pred = X_pred, predict_var = TRUE)
@@ -109,6 +111,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     fit(gp_model, y = y[ind_window], X = X[ind_window,])
     expect_true(is.matrix(get_cov_pars(gp_model, std_err = TRUE)))
     expect_true(is.matrix(get_coef(gp_model, std_err = TRUE)))
+    saveGPModel(gp_model, filename = filename)
+    gp_model_loaded <- loadGPModel(filename = filename)
+    expect_true(is.matrix(get_cov_pars(gp_model_loaded, std_err = TRUE)))
+    expect_true(is.matrix(get_coef(gp_model_loaded, std_err = TRUE)))
   })
 
   test_that("Vecchia approximation with a space-time covariance function: one-day-ahead predictions ", {
@@ -194,7 +200,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(max(abs(pred$mu - pred_new$mu)), TOLERANCE)
     expect_lt(max(abs(pred$var - pred_new$var)), TOLERANCE)
 
-    # Cluster IDs that are not integers are mapped to integers anew
+    # Cluster IDs that are not integers are mapped to integers anew, also those of the data for predictions that has
+    #   been set with 'set_prediction_data'
     group <- rep(1:30, each = 5)
     cluster_ids <- rep(c("a", "b"), each = n / 2)
     cluster_ids_new <- rep(c("b", "c"), each = n / 2)
@@ -202,15 +209,25 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     gp_model <- fitGPModel(group_data = group[ind_est], cluster_ids = cluster_ids[ind_est], weights = weights[ind_est],
                            y = y[ind_est])
     cov_pars <- gp_model$get_cov_pars()
+    # The clusters 'c' and 'd' are not in the data used for estimating the parameters, and 'd' is in no data
+    group_pred <- c(1, 30, 30, 31)
+    cluster_ids_pred <- c("b", "b", "c", "d")
+    set_prediction_data(gp_model, group_data_pred = group_pred, cluster_ids_pred = cluster_ids_pred)
     expect_error(set_conditioning_data(gp_model, y = y, group_data = group, cluster_ids = cluster_ids_new))# missing weights
     set_conditioning_data(gp_model, y = y, group_data = group, cluster_ids = cluster_ids_new, weights = weights)
-    pred <- predict(gp_model, group_data_pred = c(1, 30, 30, 31), cluster_ids_pred = c("b", "b", "c", "d"),
-                    predict_var = TRUE)
+    pred <- predict(gp_model, group_data_pred = group_pred, cluster_ids_pred = cluster_ids_pred, predict_var = TRUE)
+    pred_saved <- predict(gp_model, use_saved_data = TRUE, predict_var = TRUE)
     gp_model_new <- GPModel(group_data = group, cluster_ids = cluster_ids_new, weights = weights)
-    pred_new <- predict(gp_model_new, y = y, group_data_pred = c(1, 30, 30, 31), cluster_ids_pred = c("b", "b", "c", "d"),
+    pred_new <- predict(gp_model_new, y = y, group_data_pred = group_pred, cluster_ids_pred = cluster_ids_pred,
                         cov_pars = cov_pars, predict_var = TRUE)
     expect_lt(max(abs(pred$mu - pred_new$mu)), TOLERANCE)
     expect_lt(max(abs(pred$var - pred_new$var)), TOLERANCE)
+    expect_lt(max(abs(pred_saved$mu - pred_new$mu)), TOLERANCE)
+    expect_lt(max(abs(pred_saved$var - pred_new$var)), TOLERANCE)
+    # Cluster IDs that have been replaced by data for predictions for another number of points are not set again
+    set_prediction_data(gp_model, group_data_pred = group_pred[1:2])
+    set_conditioning_data(gp_model, y = y, group_data = group, cluster_ids = cluster_ids, weights = weights)
+    expect_error(predict(gp_model, use_saved_data = TRUE), "Missing cluster_id data")
   })
 
   test_that("AR1 multifidelity Gaussian process with fidelity-specific means ", {
@@ -311,12 +328,27 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_error(bst$update())
       expect_error(bst$eval_train())
       # Saving and loading
-      for (save_raw_data in c(FALSE, TRUE)) {
-        bst_loaded <- gpb.load(model_str = bst$save_model_to_string(save_raw_data = save_raw_data))
-        pred_loaded <- predict(bst_loaded, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE,
+      bst_loaded <- lapply(c(FALSE, TRUE), function(save_raw_data) {
+        gpb.load(model_str = bst$save_model_to_string(save_raw_data = save_raw_data))
+      })
+      for (bst_loaded_i in bst_loaded) {
+        pred_loaded <- predict(bst_loaded_i, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE,
                                pred_latent = FALSE)
         expect_lt(max(abs(pred_loaded$response_mean - pred_resp$response_mean)), TOLERANCE)
         expect_lt(max(abs(pred_loaded$response_var - pred_resp$response_var)), TOLERANCE)
+      }
+      # The conditioning data of loaded boosters can be replaced as well
+      ind_window <- 51:n
+      set_conditioning_data(bst, data = X_feat[ind_window,], label = label[ind_window], gp_coords = coords[ind_window,])
+      pred_window <- predict(bst, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE,
+                             pred_latent = FALSE)
+      for (bst_loaded_i in bst_loaded) {
+        set_conditioning_data(bst_loaded_i, data = X_feat[ind_window,], label = label[ind_window],
+                              gp_coords = coords[ind_window,])
+        pred_loaded <- predict(bst_loaded_i, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE,
+                               pred_latent = FALSE)
+        expect_lt(max(abs(pred_loaded$response_mean - pred_window$response_mean)), TOLERANCE)
+        expect_lt(max(abs(pred_loaded$response_var - pred_window$response_var)), TOLERANCE)
       }
     }
   })

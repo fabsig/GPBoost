@@ -240,6 +240,30 @@ def test_predict_training_data_random_effects():
     assert np.all(np.isfinite(arr))
 
 
+def test_predict_with_data_set_with_set_prediction_data():
+    coords, y = _sim_coords()
+    gp_model = gpb.GPModel(gp_coords=coords, cov_function="exponential", cluster_ids=np.repeat([1, 2], 100))
+    # A call without data does not set data
+    gp_model.set_prediction_data(nsim_var_pred=50)
+    with pytest.raises(ValueError, match="No data has been set for making predictions"):
+        gp_model.predict(use_saved_data=True)
+    gp_model.fit(y=y, params={"maxit": 20})
+    coords_test = np.array([[0.1, 0.1], [0.5, 0.5], [0.9, 0.2]])
+    cluster_ids_test = np.array([1, 2, 2])
+    pred = gp_model.predict(gp_coords_pred=coords_test, cluster_ids_pred=cluster_ids_test, predict_var=True)
+    gp_model.set_prediction_data(gp_coords_pred=coords_test, cluster_ids_pred=cluster_ids_test)
+    # Calls without data or with data for the same number of points keep the data that is not given
+    gp_model.set_prediction_data(nsim_var_pred=50)
+    gp_model.set_prediction_data(gp_coords_pred=coords_test)
+    pred_saved = gp_model.predict(use_saved_data=True, predict_var=True)
+    np.testing.assert_allclose(pred_saved["mu"], pred["mu"], rtol=1e-10)
+    np.testing.assert_allclose(pred_saved["var"], pred["var"], rtol=1e-10)
+    # Data for another number of points replaces all data that has been set before
+    gp_model.set_prediction_data(gp_coords_pred=coords[:50])
+    with pytest.raises(gpb.basic.GPBoostError, match="Missing cluster_id data"):
+        gp_model.predict(use_saved_data=True)
+
+
 # ------------------------------------------------------ persistence and misc
 
 def test_save_and_load_model_round_trip(tmp_path):
@@ -976,11 +1000,50 @@ def test_set_conditioning_data():
     pred_after_error = gp_model.predict(gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True)
     np.testing.assert_array_equal(pred_after_error["mu"], pred["mu"])
     # Saved models condition on the new data. The settings for predictions are not saved
-    gp_model_loaded = gpb.GPModel(model_dict=gp_model.model_to_dict())
+    gp_model_loaded = gpb.GPModel(model_dict=json.loads(json.dumps(gp_model.model_to_dict(),
+                                                                   default=gpb.basic.json_default_with_numpy)))
     gp_model_loaded.set_prediction_data(num_neighbors_pred=15)
     pred_loaded = gp_model_loaded.predict(gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True)
     np.testing.assert_allclose(pred_loaded["mu"], pred["mu"], rtol=1e-6, atol=1e-8)
     np.testing.assert_allclose(pred_loaded["var"], pred["var"], rtol=1e-6)
+    # Loaded models have no standard errors either
+    assert gp_model_loaded.get_cov_pars(std_err=True).shape[0] == 1
+    assert gp_model_loaded.get_coef(std_err=True).shape[0] == 1
+    assert not gp_model_loaded._can_calculate_standard_errors_cov_pars()
+    # Standard errors are available again after the parameters have been estimated, also for loaded models
+    gp_model.fit(y=y[50:], X=X[50:])
+    gp_model_loaded = gpb.GPModel(model_dict=gp_model.model_to_dict())
+    assert gp_model_loaded.get_cov_pars(std_err=True).shape[0] == 2
+    assert gp_model_loaded.get_coef(std_err=True).shape[0] == 2
+
+
+def test_set_conditioning_data_cluster_ids():
+    # Cluster IDs that are not integers are mapped to integers anew, also those of the data for predictions that has
+    #   been set with 'set_prediction_data'
+    group, y = _sim_grouped(n=150, n_groups=30)
+    cluster_ids = np.repeat(["a", "b"], 75)
+    cluster_ids_new = np.repeat(["b", "c"], 75)
+    gp_model = gpb.GPModel(group_data=group[:100], cluster_ids=cluster_ids[:100])
+    gp_model.fit(y=y[:100])
+    cov_pars = gp_model.get_cov_pars(format_pandas=False)
+    # The clusters 'c' and 'd' are not in the data used for estimating the parameters, and 'd' is in no data
+    group_pred = np.array([1, 29, 29, 30])
+    cluster_ids_pred = np.array(["b", "b", "c", "d"])
+    gp_model.set_prediction_data(group_data_pred=group_pred, cluster_ids_pred=cluster_ids_pred)
+    gp_model.set_conditioning_data(y=y, group_data=group, cluster_ids=cluster_ids_new)
+    pred_saved = gp_model.predict(use_saved_data=True, predict_var=True)
+    pred = gp_model.predict(group_data_pred=group_pred, cluster_ids_pred=cluster_ids_pred, predict_var=True)
+    gp_model_new = gpb.GPModel(group_data=group, cluster_ids=cluster_ids_new)
+    pred_new = gp_model_new.predict(y=y, group_data_pred=group_pred, cluster_ids_pred=cluster_ids_pred,
+                                    cov_pars=cov_pars, predict_var=True)
+    for pred_i in (pred_saved, pred):
+        np.testing.assert_allclose(pred_i["mu"], pred_new["mu"], rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(pred_i["var"], pred_new["var"], rtol=1e-6)
+    # Cluster IDs that have been replaced by data for predictions for another number of points are not set again
+    gp_model.set_prediction_data(group_data_pred=group_pred[:2])
+    gp_model.set_conditioning_data(y=y, group_data=group, cluster_ids=cluster_ids)
+    with pytest.raises(gpb.basic.GPBoostError, match="Missing cluster_id data"):
+        gp_model.predict(use_saved_data=True)
 
 
 @pytest.mark.parametrize("likelihood", ["gaussian", "bernoulli_probit"])
@@ -1023,8 +1086,19 @@ def test_set_conditioning_data_of_a_booster(likelihood):
     with pytest.raises(gpb.basic.GPBoostError):
         bst.update()
     # Copies and saved models condition on the new data
-    for bst_copy in (copy.deepcopy(bst), pickle.loads(pickle.dumps(bst)),
-                     gpb.Booster(model_str=bst.model_to_string(save_raw_data=True))):
+    bst_copies = [copy.deepcopy(bst), pickle.loads(pickle.dumps(bst)),
+                  gpb.Booster(model_str=bst.model_to_string(save_raw_data=True)),
+                  gpb.Booster(model_str=bst.model_to_string(save_raw_data=False))]
+    for bst_copy in bst_copies:
         pred_copy = bst_copy.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
         np.testing.assert_allclose(pred_copy["response_mean"], pred["response_mean"], rtol=1e-6, atol=1e-8)
         np.testing.assert_allclose(pred_copy["response_var"], pred["response_var"], rtol=1e-6)
+    # The conditioning data of copies and loaded boosters can be replaced as well
+    window = np.arange(50, 200)
+    bst.set_conditioning_data(data=x[window], label=label[window], gp_coords=coords[window])
+    pred_window = bst.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
+    for bst_copy in bst_copies:
+        bst_copy.set_conditioning_data(data=x[window], label=label[window], gp_coords=coords[window])
+        pred_copy = bst_copy.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
+        np.testing.assert_allclose(pred_copy["response_mean"], pred_window["response_mean"], rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(pred_copy["response_var"], pred_window["response_var"], rtol=1e-6)

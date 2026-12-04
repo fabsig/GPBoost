@@ -1408,6 +1408,31 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
   })
 
+  test_that("Predictions with the data set with set_prediction_data ", {
+    # A call of 'set_prediction_data' without data used to set the number of prediction points to zero, and
+    #   predictions with the saved data then wrote into an output vector of length zero. Data for another number of
+    #   points used to keep the parts of the previous data that were not given, e.g., the cluster IDs, and predictions
+    #   then read beyond them
+    y <- eps + xi
+    coords_pred <- matrix(sim_rand_unif(n=3*d, init_c=0.27), ncol=d)
+    cluster_ids_pred <- c(1, 2, 2)
+    gp_model <- GPModel(gp_coords = coords, cov_function = "exponential", cluster_ids = cluster_ids)
+    set_prediction_data(gp_model, nsim_var_pred = 50)
+    expect_error(predict(gp_model, use_saved_data = TRUE), "No data has been set for making predictions")
+    fit(gp_model, y = y)
+    pred <- predict(gp_model, gp_coords_pred = coords_pred, cluster_ids_pred = cluster_ids_pred, predict_var = TRUE)
+    set_prediction_data(gp_model, gp_coords_pred = coords_pred, cluster_ids_pred = cluster_ids_pred)
+    # Calls without data or with data for the same number of points keep the data that is not given
+    set_prediction_data(gp_model, nsim_var_pred = 50)
+    set_prediction_data(gp_model, gp_coords_pred = coords_pred)
+    pred_saved <- predict(gp_model, use_saved_data = TRUE, predict_var = TRUE)
+    expect_lt(max(abs(pred_saved$mu - pred$mu)), TOLERANCE_STRICT)
+    expect_lt(max(abs(pred_saved$var - pred$var)), TOLERANCE_STRICT)
+    # Data for another number of points replaces all data that has been set before
+    set_prediction_data(gp_model, gp_coords_pred = coords[1:50,])
+    expect_error(predict(gp_model, use_saved_data = TRUE), "Missing cluster_id data")
+  })
+
   test_that("Warning for a Gaussian process that is almost constant over the data with several clusters ", {
 
     # The clusters are independent realizations, and the GP is almost constant over the data only if it is almost

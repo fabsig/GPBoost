@@ -1668,7 +1668,9 @@ namespace GPBoost {
 		const double* y_data,
 		const double* covariate_data,
 		const double* fixed_effects) {
-		if (re_model->has_fixed_effects_ && fixed_effects == nullptr) {
+		// In the GPBoost algorithm, the fixed effects of the tree ensemble are given when predicting. The offset of a loaded
+		//	booster consists of these fixed effects for the saved data
+		if (re_model->has_fixed_effects_ && fixed_effects == nullptr && !re_model->used_in_GPBoost_algorithm_) {
 			Log::REFatal("SetConditioningData: the offset is missing, but the model has been estimated with an offset ");
 		}
 		const ConstructorArgs& cargs = constructor_args_;
@@ -1730,6 +1732,10 @@ namespace GPBoost {
 			Log::REFatal("The conditioning data of this model has been replaced with 'set_conditioning_data()'. "
 				"It can therefore not be used anymore for training or evaluating a GPBoost model ");
 		}
+	}
+
+	void REModel::SetConditioningDataHasBeenSet() {
+		conditioning_data_has_been_set_ = true;
 	}
 
 	void REModel::CheckStandardErrorsCanBeCalculated() const {

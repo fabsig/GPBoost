@@ -1560,6 +1560,28 @@ def _cluster_ids_to_int(cluster_ids):
     return cluster_ids.astype(np.int32), map_to_int
 
 
+def _cluster_ids_pred_to_int(cluster_ids_pred, map_to_int):
+    """Cluster IDs of predictions as integers for C++, encoded with the map of the cluster IDs of the data returned by
+    '_cluster_ids_to_int'. Labels that are not in the map are mapped to integers that the data does not use."""
+    if map_to_int is None:
+        is_integer = np.issubdtype(cluster_ids_pred.dtype, np.integer)
+        if np.issubdtype(cluster_ids_pred.dtype, np.double):
+            is_integer = (np.floor(cluster_ids_pred) == cluster_ids_pred).all()
+        if not is_integer:
+            raise ValueError("'cluster_ids_pred' needs to be of type int as the data provided in 'cluster_ids' "
+                             "when initializing the model was also int (or 'cluster_ids' was not provided)")
+    else:
+        cluster_ids_pred_map_to_int = dict(
+            [(cl_name, cl_int) for cl_int, cl_name in enumerate(sorted(set(cluster_ids_pred)))])
+        for key in cluster_ids_pred_map_to_int:
+            if key in map_to_int:
+                cluster_ids_pred_map_to_int[key] = map_to_int[key]
+            else:
+                cluster_ids_pred_map_to_int[key] = cluster_ids_pred_map_to_int[key] + len(map_to_int)
+        cluster_ids_pred = np.array([cluster_ids_pred_map_to_int[x] for x in cluster_ids_pred])
+    return cluster_ids_pred.astype(np.int32)
+
+
 def _conditioning_data_matrix(data, data_name, num_data, num_cols):
     """Numeric data matrix of 'set_conditioning_data' with 'num_data' rows and 'num_cols' columns."""
     if data is None:
@@ -6139,6 +6161,9 @@ class GPModel(object):
         self.seed = 0
         self.cluster_ids = None
         self.cluster_ids_map_to_int = None
+        # Labels given as 'cluster_ids_pred' to 'set_prediction_data', encoded anew when the conditioning data
+        #   is replaced
+        self.cluster_ids_pred = None
         self.free_raw_data = False
         self.cov_par_names = []
         self.re_comp_names = []
@@ -6699,6 +6724,11 @@ class GPModel(object):
                 self.fit(y=self.y_loaded_from_file, X=X_loaded, params=params, offset=offset)
             else:
                 self.fit(y=self.y_loaded_from_file, params=params, offset=offset)
+            # The parameters have not been estimated with the saved data if it has been replaced with
+            #   'set_conditioning_data'. The call to 'fit' above has reset this
+            if model_dict.get("conditioning_data_has_been_set"):
+                _safe_call(_LIB.GPB_SetConditioningDataHasBeenSet(self.handle))
+                self.conditioning_data_has_been_set = True
 
     def __determine_num_cov_pars(self, likelihood):
         if self.cov_function.startswith("ar1_mf_"):
@@ -8086,26 +8116,7 @@ class GPModel(object):
                                                          convert_to_type=None)
                 if cluster_ids_pred.shape[0] != num_data_pred:
                     raise ValueError("Incorrect number of data points in 'cluster_ids_pred'")
-                if self.cluster_ids_map_to_int is None and not np.issubdtype(cluster_ids_pred.dtype, np.integer):
-                    error_message = True
-                    if np.issubdtype(cluster_ids_pred.dtype, np.double):
-                        if (np.floor(cluster_ids_pred) == cluster_ids_pred).all():
-                            error_message = False
-                    if error_message:
-                        raise ValueError("'cluster_ids_pred' needs to be of type int as the data provided in 'cluster_ids' "
-                                         "when initializing the model was also int (or 'cluster_ids' was not provided)")
-                if self.cluster_ids_map_to_int is not None:
-                    # Convert cluster_ids_pred to int
-                    cluster_ids_pred_map_to_int = dict(
-                        [(cl_name, cl_int) for cl_int, cl_name in enumerate(sorted(set(cluster_ids_pred)))])
-                    for key in cluster_ids_pred_map_to_int:
-                        if key in self.cluster_ids_map_to_int:
-                            cluster_ids_pred_map_to_int[key] = self.cluster_ids_map_to_int[key]
-                        else:
-                            cluster_ids_pred_map_to_int[key] = cluster_ids_pred_map_to_int[key] + len(
-                                self.cluster_ids_map_to_int)
-                    cluster_ids_pred = np.array([cluster_ids_pred_map_to_int[x] for x in cluster_ids_pred])
-                cluster_ids_pred = cluster_ids_pred.astype(np.int32)
+                cluster_ids_pred = _cluster_ids_pred_to_int(cluster_ids_pred, self.cluster_ids_map_to_int)
                 cluster_ids_pred_c = cluster_ids_pred.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
             # Set data for linear fixed-effects regression term
             if self.has_covariates:
@@ -8414,27 +8425,8 @@ class GPModel(object):
                                                      convert_to_type=None)
             if cluster_ids_pred.shape[0] != num_data_pred:
                 raise ValueError("Incorrect number of data points in cluster_ids_pred")
-            if self.cluster_ids_map_to_int is None and not np.issubdtype(cluster_ids_pred.dtype, np.integer):
-                error_message = True
-                if np.issubdtype(cluster_ids_pred.dtype, np.double):
-                    if (np.floor(cluster_ids_pred) == cluster_ids_pred).all():
-                        error_message = False
-                if error_message:
-                    raise ValueError("'cluster_ids_pred' needs to be of type int as the data provided in 'cluster_ids' "
-                                     "when initializing the model was also int (or 'cluster_ids' was not provided)")
-            if self.cluster_ids_map_to_int is not None:
-                # Convert cluster_ids_pred to int
-                cluster_ids_pred_map_to_int = dict(
-                    [(cl_name, cl_int) for cl_int, cl_name in enumerate(sorted(set(cluster_ids_pred)))])
-                for key in cluster_ids_pred_map_to_int:
-                    if key in self.cluster_ids_map_to_int:
-                        cluster_ids_pred_map_to_int[key] = self.cluster_ids_map_to_int[key]
-                    else:
-                        cluster_ids_pred_map_to_int[key] = cluster_ids_pred_map_to_int[key] + len(
-                            self.cluster_ids_map_to_int)
-                cluster_ids_pred = np.array([cluster_ids_pred_map_to_int[x] for x in cluster_ids_pred])
-            cluster_ids_pred = cluster_ids_pred.astype(np.int32)
-            cluster_ids_pred_c = cluster_ids_pred.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
+            cluster_ids_pred_int = _cluster_ids_pred_to_int(cluster_ids_pred, self.cluster_ids_map_to_int)
+            cluster_ids_pred_c = cluster_ids_pred_int.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
         # Set data for linear fixed-effects
         if X_pred is not None:
             if not self.has_covariates:
@@ -8454,7 +8446,13 @@ class GPModel(object):
                 X_pred, _ = self._expand_fidelity_specific_covariates(
                     X_pred, self.gp_coords_pred[:, -1], context="set_prediction_data")
             X_pred_c, _, _ = c_float_array(X_pred.flatten(order='F'))
-        self.num_data_pred = num_data_pred
+        # Without data, the data for predictions that has been set before is kept. Data for another number of points
+        #   replaces all of it, also the parts that are not given (as in C++)
+        if num_data_pred > 0:
+            if num_data_pred != self.num_data_pred:
+                self.cluster_ids_pred = None
+            self.num_data_pred = num_data_pred
+            self.prediction_data_is_set = True
         if num_neighbors_pred is not None:
             self.num_neighbors_pred = num_neighbors_pred
         if cg_delta_conv_pred is not None:
@@ -8472,7 +8470,6 @@ class GPModel(object):
             self.nsim_var_pred = nsim_var_pred
         if rank_pred_approx_matrix_lanczos is not None:
             self.rank_pred_approx_matrix_lanczos = rank_pred_approx_matrix_lanczos
-        self.prediction_data_is_set = True
         cg_convergence_criterion_pred_c = ctypes.c_void_p()
         if self.cg_convergence_criterion_pred is not None:
             cg_convergence_criterion_pred_c = c_str(self.cg_convergence_criterion_pred)
@@ -8494,6 +8491,8 @@ class GPModel(object):
             cg_convergence_criterion_pred_c,
             ctypes.c_double(self.cg_rel_tol_pred),
             ctypes.c_double(self.cg_abs_tol_pred)))
+        if cluster_ids_pred is not None:
+            self.cluster_ids_pred = cluster_ids_pred.copy()
         return self
 
     def predict_training_data_random_effects(self, predict_var=False, offset=None):
@@ -8681,6 +8680,11 @@ class GPModel(object):
                 raise ValueError("Incorrect number of data points in 'cluster_ids'")
             cluster_ids_int, cluster_ids_map_to_int = _cluster_ids_to_int(cluster_ids)
             cluster_ids_c = cluster_ids_int.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
+        # The map of the labels of the cluster IDs to integers can change, and the cluster IDs of the data for
+        #   predictions are thus encoded anew
+        cluster_ids_pred_int = None
+        if self.cluster_ids_pred is not None:
+            cluster_ids_pred_int = _cluster_ids_pred_to_int(self.cluster_ids_pred, cluster_ids_map_to_int)
         offset_c = None
         if offset is not None:
             self._check_format_offset_data(offset, num_data=num_data)
@@ -8718,6 +8722,15 @@ class GPModel(object):
             y.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             X_c,
             offset_c))
+        if cluster_ids_pred_int is not None:
+            # Only the cluster IDs are replaced: None and -1 leave the other data and the settings unchanged
+            _safe_call(_LIB.GPB_SetPredictionData(
+                self.handle,
+                ctypes.c_int(cluster_ids_pred_int.shape[0]),
+                cluster_ids_pred_int.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                None, None, None, None, None, None,
+                ctypes.c_int(-1), ctypes.c_double(-1.), ctypes.c_int(-1), ctypes.c_int(-1), None,
+                ctypes.c_double(-1.), ctypes.c_double(-1.)))
         self.num_data = num_data
         self.cluster_ids_map_to_int = cluster_ids_map_to_int
         if self.num_group_re > 0:
@@ -8896,6 +8909,7 @@ class GPModel(object):
         model_dict["model_fitted"] = self.model_fitted
         if self.model_fitted:
             model_dict["current_neg_log_likelihood"] = self.get_current_neg_log_likelihood()
+        model_dict["conditioning_data_has_been_set"] = self.conditioning_data_has_been_set
         return model_dict
 
     def save_model(self, filename):
