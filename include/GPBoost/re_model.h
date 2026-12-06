@@ -771,6 +771,17 @@ namespace GPBoost {
 	private:
 
 		/*!
+		* \brief Back-transform covariance parameters to the original scale. A parameter whose value on the transformed scale is the
+		*		transformation of its initial value given by the user (e.g., a parameter that is not estimated) is set to this given
+		*		value since the back-transformation can differ from it in the last digit (e.g., a fixed smoothness nu = 0.5 of the
+		*		'space_time_gneiting' covariance function would be 0.49999999999999994)
+		* \param cov_pars_trans Covariance parameters on the transformed scale
+		* \param[out] cov_pars_orig Covariance parameters on the original scale
+		*/
+		void TransformBackCovParsKeepGiven(const vec_t& cov_pars_trans,
+			vec_t& cov_pars_orig) const;
+
+		/*!
 		* \brief Number of threads for the operations of this model: the number that has been specified for this model,
 		*		and otherwise the one of the tree-boosting in which it is used, see 'SetNumThreadsBoosting()'
 		* \return Number of threads, or a non-positive number for the default number of threads
@@ -927,6 +938,7 @@ namespace GPBoost {
 		bool cov_pars_initialized_ = false; //This is true if InitializeCovParsIfNotDefined() has been called
 		bool covariance_matrix_has_been_factorized_ = false; //If true, the covariance matrix Psi has been factorized for the cov_pars_ (either through OptimCovPar/OptimLinRegrCoefCovPar or EvalNegLogLikelihood) and will not be factorized anew when making predictions in Predict
 		bool init_cov_pars_provided_ = false;
+		vec_t init_cov_pars_given_orig_; //Initial values for covariance parameters on the original scale as given by the user (see 'TransformBackCovParsKeepGiven()')
 		bool boosting_state_is_current_ = false; //See 'BoostingStateIsCurrent()'
 		bool cov_pars_have_been_provided_for_prediction_ = false; //This is true if Predict() has been called once with cov_pars_pred != nullptr (saved in order to determine whether covariance matrix needs to be factorized again or not)
 		vec_t std_dev_cov_pars_;
