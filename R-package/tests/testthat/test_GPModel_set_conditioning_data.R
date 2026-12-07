@@ -324,8 +324,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
         re_pred <- predict_training_data_random_effects(bst, predict_var = TRUE)
         expect_equal(nrow(re_pred), n)
       }
-      # The booster can neither be trained nor evaluated with its training data anymore
+      # The booster can neither be trained, rolled back, nor evaluated with its training data anymore
       expect_error(bst$update())
+      expect_error(bst$rollback_one_iter())
+      expect_equal(bst$current_iter(), 10L)
       expect_error(bst$eval_train())
       # Saving and loading
       bst_loaded <- lapply(c(FALSE, TRUE), function(save_raw_data) {

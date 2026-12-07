@@ -463,8 +463,10 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 		bool TrainOneIter() {
 			UNIQUE_LOCK(mutex_)
-				// A data set that has been constructed since the last iteration has set its own number of threads
-				GPBoost::SetNumParallelThreadsBoosting(num_threads_);
+				// Checked here since the boosting passes the labels of the training data to the GPModel before the GPModel checks its data
+				CheckGPModelHasTrainingData();
+			// A data set that has been constructed since the last iteration has set its own number of threads
+			GPBoost::SetNumParallelThreadsBoosting(num_threads_);
 			return boosting_->TrainOneIter(nullptr, nullptr);
 		}
 
@@ -481,13 +483,15 @@ yamc::shared_lock<yamc::alternate::shared_mutex> lock(&mtx);
 
 		bool TrainOneIter(const score_t* gradients, const score_t* hessians) {
 			UNIQUE_LOCK(mutex_)
-				GPBoost::SetNumParallelThreadsBoosting(num_threads_);
+				CheckGPModelHasTrainingData();
+			GPBoost::SetNumParallelThreadsBoosting(num_threads_);
 			return boosting_->TrainOneIter(gradients, hessians);
 		}
 
 		void RollbackOneIter() {
 			UNIQUE_LOCK(mutex_)
-				boosting_->RollbackOneIter();
+				CheckGPModelHasTrainingData();
+			boosting_->RollbackOneIter();
 		}
 
 		void SetGPModelParsOfIteration(int num_iteration) {
