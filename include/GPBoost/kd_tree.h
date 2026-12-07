@@ -9,6 +9,7 @@
 #ifndef GPB_KD_TREE_H_
 #define GPB_KD_TREE_H_
 
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -185,7 +186,7 @@ namespace GPBoost {
 			if (nd.left < 0) {
 				for (int j = nd.begin; j < nd.end; ++j) {
 					if (index_[j] < bound) {
-						InsertNeighbor(point_score(&coords_[(size_t)j * dim_], index_[j]), index_[j], k, neighbors, scores);
+						InsertNeighbor(point_score(&coords_[(std::size_t)j * dim_], index_[j]), index_[j], k, neighbors, scores);
 					}
 				}
 				return;
@@ -196,10 +197,10 @@ namespace GPBoost {
 			double left_bound = std::numeric_limits<double>::infinity();
 			double right_bound = std::numeric_limits<double>::infinity();
 			if (search_left) {
-				left_bound = box_bound(&box_lower_[(size_t)nd.left * dim_], &box_upper_[(size_t)nd.left * dim_]);
+				left_bound = box_bound(&box_lower_[(std::size_t)nd.left * dim_], &box_upper_[(std::size_t)nd.left * dim_]);
 			}
 			if (search_right) {
-				right_bound = box_bound(&box_lower_[(size_t)nd.right * dim_], &box_upper_[(size_t)nd.right * dim_]);
+				right_bound = box_bound(&box_lower_[(std::size_t)nd.right * dim_], &box_upper_[(std::size_t)nd.right * dim_]);
 			}
 			if (left_bound <= right_bound) {
 				if (search_left) {
