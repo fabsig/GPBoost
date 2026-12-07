@@ -319,6 +319,20 @@ namespace GPBoost {
 	}//end find_kNN_CoverTree
 
 	/*!
+	* \brief Chunk size of a dynamic schedule over the neighbor searches of 'num_points' points: at most 'max_chunk_size' to keep
+	*		the scheduling overhead small, and at least 16 chunks per thread, such that the threads finish at about the same
+	*		time also for a few points with expensive searches (e.g., predictions for a few points with many training points)
+	*/
+	static int NeighborSearchChunkSize(int num_points,
+		int max_chunk_size) {
+		int num_threads = 1;
+#ifdef _OPENMP
+		num_threads = omp_get_max_threads();
+#endif
+		return std::max(1, std::min(max_chunk_size, num_points / (16 * num_threads)));
+	}
+
+	/*!
 	* \brief Saves the distances of point i to its neighbors if 'save_distances' and checks them for duplicate coordinates if
 	*		'check_has_duplicates'
 	*/
@@ -369,6 +383,7 @@ namespace GPBoost {
 		std::atomic<bool>& has_duplicates) {
 		const std::shared_ptr<RECompGP<den_mat_t>>& re_comp = re_comps_vecchia_cluster_i[0];
 		const int dim_coords = (int)coords.cols();
+		const int chunk_size = NeighborSearchChunkSize(num_data - first_i, 64);
 		if (re_comp->CovFunctionName() == "space_time_gneiting") {
 			std::vector<double> coords_row_major((size_t)num_candidates * dim_coords);
 #pragma omp parallel for schedule(static)
@@ -386,7 +401,7 @@ namespace GPBoost {
 				vec_t coords_i(dim_coords);
 				vec_t coords_j(dim_coords);
 				std::vector<double> scores(num_neighbors);
-#pragma omp for schedule(dynamic, 64)
+#pragma omp for schedule(dynamic, chunk_size)
 				for (int i = first_i; i < num_data; ++i) {
 					coords_i = coords.row(i).transpose();
 					// the same correlation distance as in 'distances_funct'
@@ -448,7 +463,7 @@ namespace GPBoost {
 				std::vector<double> scores(num_neighbors);
 				std::vector<int> candidates;
 				vec_t dist_candidates;
-#pragma omp for schedule(dynamic, 64)
+#pragma omp for schedule(dynamic, chunk_size)
 				for (int i = first_i; i < num_data; ++i) {
 					for (int k = 0; k < dim_space; ++k) {
 						query[k] = coords(i, k);
@@ -1044,7 +1059,8 @@ namespace GPBoost {
 					kd_tree.reset(new KdTree(coords_row_major.data(), end_search_at + 1, dim_coords));
 				}
 				// dynamic schedule: the search of Ra and Kim passes over more points for the first points, which have few candidates
-#pragma omp parallel for schedule(dynamic, 256)
+				const int chunk_size = NeighborSearchChunkSize(num_data - first_i, 256);
+#pragma omp parallel for schedule(dynamic, chunk_size)
 				for (int i = first_i; i < num_data; ++i) {
 					int num_cand_neighbors = std::min<int>({ i, end_search_at + 1 });
 					// For "half_random_close_neighbors", the random neighbors are drawn among the 'num_close_neighbors' nearest ones
