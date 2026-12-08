@@ -136,5 +136,43 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
     expect_lt(abs(nll[2] - nll[1]), TOLERANCE_STRICT)
   })
+
+  test_that("Neighbor searches on the GPU find the same neighbors as on the CPU", {
+    # With GPU_use = TRUE, a CUDA build searches the Vecchia neighbors of the later points on the GPU, and the
+    # likelihood and the predictions are then the same as without the GPU. The grid and the lattice have many equal
+    # distances, which both searches break by the index. In builds without CUDA, both models run on the CPU
+    n_nb <- 1500
+    n_all <- n_nb + 50
+    grid <- as.matrix(expand.grid((0:39) / 40, (0:39) / 40))
+    coords_grid <- grid[order(sim_rand_unif(n = nrow(grid), init_c = 0.53))[1:n_all], ]
+    coords_lattice <- matrix(floor(4 * sim_rand_unif(n = 12 * n_all, init_c = 0.61)), ncol = 12)
+    coords_unif <- matrix(sim_rand_unif(n = 2 * n_all, init_c = 0.29), ncol = 2)
+    coords_space_time <- cbind(ceiling(20 * sim_rand_unif(n = n_all, init_c = 0.83)), coords_unif)
+    cases <- list(
+      list(coords = coords_grid, cov_pars = c(0.1, 1, 0.2),
+           args = list(gp_approx = "vecchia", cov_function = "matern", cov_fct_shape = 1.5)),
+      list(coords = coords_lattice, cov_pars = c(0.1, 1, 2),
+           args = list(gp_approx = "vecchia", cov_function = "exponential")),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "matern", cov_fct_shape = 1.5)),
+      # error variance, sigma2, a, c, alpha, nu, beta, delta
+      list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
+           args = list(gp_approx = "vecchia", cov_function = "space_time_gneiting"))
+    )
+    for (case in cases) {
+      y_nb <- sin(4 * case$coords[, ncol(case$coords)]) + 0.3 * qnorm(sim_rand_unif(n = n_all, init_c = 0.47))
+      results <- list()
+      for (GPU_use in c(FALSE, TRUE)) {
+        invisible(capture.output(gp_model <- do.call(GPModel, c(list(gp_coords = case$coords[1:n_nb, ], likelihood = "gaussian",
+                                                                     num_neighbors = 10, vecchia_ordering = "none",
+                                                                     GPU_use = GPU_use), case$args))))
+        nll <- gp_model$neg_log_likelihood(cov_pars = case$cov_pars, y = y_nb[1:n_nb])
+        pred <- predict(gp_model, y = y_nb[1:n_nb], gp_coords_pred = case$coords[(n_nb + 1):n_all, ],
+                        cov_pars = case$cov_pars, predict_var = TRUE)
+        results[[length(results) + 1]] <- c(nll, pred$mu, pred$var)
+      }
+      expect_equal(results[[2]], results[[1]], tolerance = 1e-8)
+    }
+  })
    
 }

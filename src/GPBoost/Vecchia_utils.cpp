@@ -727,6 +727,65 @@ namespace GPBoost {
 		}
 	}//end FindCorrelationNeighborsBruteForce
 
+#ifdef USE_CUDA_GP
+	/*!
+	* \brief Score type of the brute-force search on the GPU for the correlations of the covariance function of 're_comp', see
+	*		'find_nearest_neighbors_bruteforce_GPU', or 0 if the GPU does not implement this covariance function. It implements the
+	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5 and the 'space_time_gneiting'
+	*		covariance function with nu = 0.5, 1.5, or 2.5
+	* \param coords Coordinates
+	* \param[out] cov_pars Covariance parameters for the GPU
+	* \param[out] half_integer_order Smoothness parameter minus 0.5
+	* \param[out] coords_scaled Coordinates scaled by the range parameters if the covariance function is anisotropic
+	*/
+	static int CorrelationScoreTypeGPU(const RECompGP<den_mat_t>& re_comp,
+		const den_mat_t& coords,
+		vec_t& cov_pars,
+		int& half_integer_order,
+		den_mat_t& coords_scaled) {
+		const string_t cov_fct = re_comp.CovFunctionName();
+		const vec_t& pars = re_comp.CovPars();
+		int score_type;
+		double shape;
+		if (cov_fct == "matern" || cov_fct == "matern_ard" || cov_fct == "matern_space_time") {
+			score_type = 1;
+			shape = re_comp.CovFunctionShape();
+		}
+		else if (cov_fct == "space_time_gneiting") {
+			score_type = 2;
+			shape = pars[4];
+		}
+		else {
+			return 0;
+		}
+		if (TwoNumbersAreEqual<double>(shape, 0.5)) {
+			half_integer_order = 0;
+		}
+		else if (TwoNumbersAreEqual<double>(shape, 1.5)) {
+			half_integer_order = 1;
+		}
+		else if (TwoNumbersAreEqual<double>(shape, 2.5)) {
+			half_integer_order = 2;
+		}
+		else {
+			return 0;
+		}
+		if (score_type == 2) {
+			cov_pars = pars;
+		}
+		else if (re_comp.UseScaledCoordinates()) {
+			// the covariances of the scaled coordinates have the range parameter 1, see 'CalculateCovMat'
+			re_comp.ScaleCoordinates(pars, coords, coords_scaled);
+			cov_pars = vec_t(2);
+			cov_pars << pars[0], 1.;
+		}
+		else {
+			cov_pars = pars.head(2);
+		}
+		return score_type;
+	}//end CorrelationScoreTypeGPU
+#endif
+
 	void find_nearest_neighbors_Vecchia_FSA_fast(const den_mat_t& coords,
 		int num_data,
 		int num_neighbors,
@@ -740,7 +799,6 @@ namespace GPBoost {
 		int end_search_at,
 		bool& check_has_duplicates,
 		bool save_distances,
-		bool prediction,
 		bool cond_on_all,
 		const int& num_data_obs,
 		bool GPU_use) {
@@ -829,87 +887,63 @@ namespace GPBoost {
 			}
 		}
 		//Find neighbors for those points where the conditioning set (=candidate neighbors) is larger than 'num_neighbors'
-		// k-d trees are used for covariance functions for which the correlations of the points in a box can be bounded
-		const bool use_kd_tree = !GPU_use && dist_function == "correlation_Vecchia" &&
-			(re_comp->CovFunctionName() == "space_time_gneiting" || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
-		if (num_data > num_neighbors && use_kd_tree) {
-			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;
-			int num_candidates = num_data_obs;
-			if (cond_on_all) {
-				num_candidates = num_data;
-			}
-			FindCorrelationNeighborsKdTree(coords, num_data, num_neighbors, first_i, num_candidates, corr_diag, chol_ip_cross_cov,
-				re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
-		}
-		else if (num_data > num_neighbors) {
+		if (num_data > num_neighbors) {
 			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;
 			int num_candidates = num_data_obs;
 			if (cond_on_all) {
 				num_candidates = num_data;
 			}
 			const bool residual_correlation = dist_function == "residual_correlation_FSA";
+			// The GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
+			int first_i_GPU = num_data;
 			if (GPU_use) {
-				// The GPU searches the neighbors of the points from 'brute_force_threshold' on
-				int brute_force_threshold = std::min(num_data, std::max(1000, num_neighbors));
-				if (prediction) {
-					brute_force_threshold = std::min(num_data, std::max(first_i + 500, num_neighbors));
-				}
-				FindCorrelationNeighborsBruteForce(coords, first_i, brute_force_threshold, num_neighbors, num_candidates, corr_diag,
-					chol_ip_cross_cov, residual_correlation, re_comps_vecchia_cluster_i, start_at, save_distances, neighbors,
-					dist_obs_neighbors, check_has_duplicates, has_duplicates);
-				vec_t pars = re_comp->CovPars();
-				string_t covfct = re_comp->CovFunctionName();
-				double cov_fct_shape;
-				[[maybe_unused]] int start_dim = 0;
-				int dist_funct = 0;
-				if (covfct == "space_time_gneiting") {
-					cov_fct_shape = pars[4];
-					start_dim = 1;
-					dist_funct = 2;
-				}
-				else if (covfct.rfind("ar1_mf_", 0) == 0) {
-					cov_fct_shape = re_comp->CovFunctionShape();
-					dist_funct = 0;//the generic GPU kernel does not implement composite multifidelity covariances
-				}
-				else {
-					cov_fct_shape = re_comp->CovFunctionShape();
-					dist_funct = 1;
-				}
-				den_mat_t coords_unique_scaled;
-				if (covfct == "matern_ard") {
-					re_comp->ScaleCoordinates(pars, coords, coords_unique_scaled);
-				}
-				else {
-					coords_unique_scaled = coords;
-				}
-				//double var = pars[0];
-				bool success = false;
-				if ((TwoNumbersAreEqual<double>(cov_fct_shape, 0.5) || TwoNumbersAreEqual<double>(cov_fct_shape, 1.5) || TwoNumbersAreEqual<double>(cov_fct_shape, 2.5)) && dist_funct != 0) {
 #ifdef USE_CUDA_GP
-					int cov_fct_shape_int = (int)(cov_fct_shape * 10);// faster to compare int than double on GPU
-					double range_param = (covfct == "matern_ard") ? 1. : pars[1];
-					// the GPU needs the columns in one matrix, they are only copied if the view consists of two matrices
-					den_mat_t chol_ip_cross_cov_copy;
-					const den_mat_t* chol_ip_cross_cov_mat = chol_ip_cross_cov.WholeMatrix();
-					if (chol_ip_cross_cov_mat == nullptr) {
-						chol_ip_cross_cov_copy = chol_ip_cross_cov.ToMatrix();
-						chol_ip_cross_cov_mat = &chol_ip_cross_cov_copy;
+				vec_t cov_pars_GPU;
+				int half_integer_order = 0;
+				den_mat_t coords_scaled;
+				const int score_type = CorrelationScoreTypeGPU(*re_comp, coords, cov_pars_GPU, half_integer_order, coords_scaled);
+				if (score_type > 0) {
+					// the CPU searches the neighbors of the first points, which have few candidates
+					first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
+					const den_mat_t* coords_GPU = &coords;
+					if (coords_scaled.size() > 0) {
+						coords_GPU = &coords_scaled;
 					}
-					success = find_nearest_neighbors_bruteforce_GPU(coords_unique_scaled, num_data, num_neighbors, pars,
-						start_at, brute_force_threshold, end_search_at, (int)coords.cols(), corr_diag, *chol_ip_cross_cov_mat,
-						cov_fct_shape_int, range_param, EPSILON_NUMBERS, dist_funct, neighbors, start_dim);
-#endif 
+					// the GPU needs the columns in one matrix, they are only copied if the view consists of two matrices
+					const den_mat_t no_columns;
+					den_mat_t chol_ip_cross_cov_copy;
+					const den_mat_t* chol_ip_cross_cov_GPU = &no_columns;
+					if (residual_correlation) {
+						chol_ip_cross_cov_GPU = chol_ip_cross_cov.WholeMatrix();
+						if (chol_ip_cross_cov_GPU == nullptr) {
+							chol_ip_cross_cov_copy = chol_ip_cross_cov.ToMatrix();
+							chol_ip_cross_cov_GPU = &chol_ip_cross_cov_copy;
+						}
+					}
+					if (!find_nearest_neighbors_bruteforce_GPU(*coords_GPU, num_data, first_i_GPU, num_candidates, num_neighbors, score_type,
+						cov_pars_GPU, half_integer_order, corr_diag, *chol_ip_cross_cov_GPU, start_at, neighbors)) {
+						Log::REDebug("The neighbor search on the GPU failed, the neighbors are searched on the CPU");
+						first_i_GPU = num_data;
+					}
+					else if (save_distances || check_has_duplicates) {
+#pragma omp parallel for schedule(static)
+						for (int i = first_i_GPU; i < num_data; ++i) {
+							SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
+								check_has_duplicates, has_duplicates);
+						}
+					}
 				}
-				if (!success) {
-					Log::REInfo("GPU neighbor search failed! Restart on CPU!");
-					find_nearest_neighbors_Vecchia_FSA_fast(coords, num_data, num_neighbors, chol_ip_cross_cov, vecchia_neighbor_selection, re_comps_vecchia_cluster_i,
-						neighbors, dist_obs_neighbors, dist_between_neighbors, start_at, end_search_at, check_has_duplicates, save_distances,
-						prediction, cond_on_all, num_data_obs, false);
-					return;
-				}
+#endif
+			}
+			// k-d trees are used for covariance functions for which the correlations of the points in a box can be bounded
+			const bool use_kd_tree = dist_function == "correlation_Vecchia" &&
+				(re_comp->CovFunctionName() == "space_time_gneiting" || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
+			if (use_kd_tree && first_i_GPU == num_data) {
+				FindCorrelationNeighborsKdTree(coords, num_data, num_neighbors, first_i, num_candidates, corr_diag, chol_ip_cross_cov,
+					re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
 			}
 			else {
-				FindCorrelationNeighborsBruteForce(coords, first_i, num_data, num_neighbors, num_candidates, corr_diag, chol_ip_cross_cov,
+				FindCorrelationNeighborsBruteForce(coords, first_i, first_i_GPU, num_neighbors, num_candidates, corr_diag, chol_ip_cross_cov,
 					residual_correlation, re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors,
 					check_has_duplicates, has_duplicates);
 			}
@@ -1047,19 +1081,26 @@ namespace GPBoost {
 		//atomic: written and read concurrently in the parallel loops below
 		std::atomic<bool> has_duplicates(false);
 		const int dim_coords = (int)coords.cols();
-		const bool use_GPU_search = GPU_use && neighbor_selection == "nearest";
 		// On the CPU, the nearest neighbors are searched with a k-d tree up to this number of coordinates and otherwise with
 		//	the algorithm of Ra and Kim (1993), which is faster for many coordinates
 		const int max_dim_kd_tree = 20;
 		const bool use_kd_tree = dim_coords <= max_dim_kd_tree;
+		// On the GPU, the nearest neighbors are searched with the algorithm of Ra and Kim for fewer coordinates than this and
+		//	otherwise by comparing all pairs of points
+		const int min_dim_GPU_brute_force = 10;
+		const bool use_GPU_search = GPU_use && neighbor_selection == "nearest";
+		const bool use_GPU_brute_force = use_GPU_search && dim_coords >= min_dim_GPU_brute_force;
 		//For the algorithm of Ra and Kim: sort along the sum of the coordinates or, if the sums hardly vary, along another direction
-		//	(not for the GPU, which uses the sums)
 		std::vector<double> coords_sum;
 		std::vector<int> sort_sum;
 		std::vector<int> sort_inv_sum;
 		double bound_factor = 0.;
-		if (use_GPU_search || !use_kd_tree) {
-			bound_factor = ProjectCoordinatesNeighborSearch(coords, !GPU_use, coords_sum);
+		double projection_error = 0.;
+		if (!use_kd_tree || (use_GPU_search && !use_GPU_brute_force)) {
+			bound_factor = ProjectCoordinatesNeighborSearch(coords, true, coords_sum);
+			// The projections are sums of 'dim_coords' products of the coordinates with numbers of absolute value at most one
+			projection_error = 2. * (dim_coords + 1) * std::numeric_limits<double>::epsilon() *
+				coords.cwiseAbs().rowwise().sum().maxCoeff();
 			SortIndeces<double>(coords_sum, sort_sum);
 			sort_inv_sum.resize(num_data);
 #pragma omp parallel for schedule(static)
@@ -1096,76 +1137,37 @@ namespace GPBoost {
 		}
 		//Find neighbors for those points where the conditioning set (=candidate neighbors) is larger than 'num_neighbors'
 		if (num_data > num_neighbors) {
-			if (use_GPU_search) {
-				if (num_data > num_neighbors + 1) {
-					int first_i, brute_force_threshold;
-					// If more than 10-dimensional input use bruteforce GPU algorithm
-					if ((int)coords.cols() >= 10) {
-						first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;//The first point (first_i) for which the search is done is the point with index (num_neighbors + 1) or start_at
-						// Brute force kNN search until certain number of data points
-						brute_force_threshold = std::min(num_data, std::max(1000, num_neighbors));
-#pragma omp parallel for schedule(static)
-						for (int i = first_i; i < brute_force_threshold; ++i) {
-							double dist;
-							std::vector<double> nn_corr(num_neighbors);
-#pragma omp parallel for schedule(static)
-							for (int j = 0; j < num_neighbors; ++j) {
-								nn_corr[j] = std::numeric_limits<double>::infinity();
-							}
-							for (int jj = 0; jj < (int)std::min(i, end_search_at); ++jj) {
-								dist = (coords(i, Eigen::all) - coords(jj, Eigen::all)).lpNorm<2>();
-								if (dist < nn_corr[num_neighbors - 1]) {
-									nn_corr[num_neighbors - 1] = dist;
-									neighbors[i - start_at][num_neighbors - 1] = jj;
-									SortVectorsIncreasing<double>(nn_corr.data(), neighbors[i - start_at].data(), num_neighbors);
-								}
-							}
-							//Save distances between points and neighbors
-							if (save_distances) {
-								dist_obs_neighbors[i - start_at].resize(num_neighbors, 1);
-							}
-							for (int jjj = 0; jjj < num_nearest_neighbors; ++jjj) {
-								double dij = (coords(i, Eigen::all) - coords(neighbors[i - start_at][jjj], Eigen::all)).lpNorm<2>();
-								if (save_distances) {
-									dist_obs_neighbors[i - start_at](jjj, 0) = dij;
-								}
-								if (check_has_duplicates && !has_duplicates) {
-									if (dij < EPSILON_NUMBERS) {
-											has_duplicates = true;
-									}
-								}//end check_has_duplicates
-							}
-						}
-					}
-					bool success = false;
+			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;//The first point (first_i) for which the search is done is the point with index (num_neighbors + 1) or start_at
+			// The GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
+			int first_i_GPU = num_data;
 #ifdef USE_CUDA_GP
-					if ((int)coords.cols() >= 10) {
-						vec_t corr_diag, pars;
-						den_mat_t chol_ip_cross_cov;
-						chol_ip_cross_cov.resize(0, 0);
-						corr_diag.resize(0);
-						success = find_nearest_neighbors_bruteforce_GPU(coords, num_data, num_neighbors, pars,
-							start_at, brute_force_threshold, end_search_at, (int)coords.cols(), corr_diag, chol_ip_cross_cov,
-							0, 0., EPSILON_NUMBERS, 3, neighbors, 0);
-					}
-					else {
-						//the GPU function takes a 'bool&', so a temporary is passed and written back
-						bool has_duplicates_gpu = has_duplicates.load(std::memory_order_relaxed);
-						success = find_nearest_neighbors_Vecchia_fast_GPU(coords, num_data, num_neighbors, num_close_neighbors,
-							start_at, end_search_at, (int)coords.cols(), sort_sum, sort_inv_sum, coords_sum, neighbors, dist_obs_neighbors, save_distances, has_duplicates_gpu,
-							check_has_duplicates);
-						has_duplicates.store(has_duplicates_gpu, std::memory_order_relaxed);
-					}
-#endif 
-					if (!success) {
-						Log::REInfo("GPU neighbor search failed! Restart on CPU!");
-						find_nearest_neighbors_Vecchia_fast(coords, num_data, num_neighbors, neighbors, dist_obs_neighbors, dist_between_neighbors,
-							start_at, end_search_at, check_has_duplicates, neighbor_selection, gen, save_distances, false);
+			if (use_GPU_search && first_i < num_data) {
+				bool success;
+				if (use_GPU_brute_force) {
+					// the CPU searches the neighbors of the first points, which have few candidates
+					first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
+					success = find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0,
+						vec_t(), 0, vec_t(), den_mat_t(), start_at, neighbors);
+				}
+				else {
+					first_i_GPU = first_i;
+					success = find_nearest_neighbors_Vecchia_fast_GPU(coords, num_data, num_neighbors, first_i, start_at, end_search_at,
+						bound_factor, projection_error, sort_sum, sort_inv_sum, coords_sum, neighbors);
+				}
+				if (!success) {
+					Log::REDebug("The neighbor search on the GPU failed, the neighbors are searched on the CPU");
+					first_i_GPU = num_data;
+				}
+				else if (save_distances || check_has_duplicates) {
+#pragma omp parallel for schedule(static)
+					for (int i = first_i_GPU; i < num_data; ++i) {
+						SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
+							check_has_duplicates, has_duplicates);
 					}
 				}
 			}
-			else {
-				int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;//The first point (first_i) for which the search is done is the point with index (num_neighbors + 1) or start_at
+#endif
+			if (first_i < first_i_GPU) {
 				// The random neighbors of every point are drawn with a random number generator of their own, which is seeded
 				//	from 'gen', such that they do not depend on the number of threads
 				uint32_t seed_random_neighbors = 0;
@@ -1181,13 +1183,13 @@ namespace GPBoost {
 					}
 				}
 				std::unique_ptr<KdTree> kd_tree;
-				if (use_kd_tree && first_i < num_data) {
+				if (use_kd_tree) {
 					kd_tree.reset(new KdTree(coords_row_major.data(), end_search_at + 1, dim_coords));
 				}
 				// dynamic schedule: the search of Ra and Kim passes over more points for the first points, which have few candidates
-				const int chunk_size = NeighborSearchChunkSize(num_data - first_i, 256);
+				const int chunk_size = NeighborSearchChunkSize(first_i_GPU - first_i, 256);
 #pragma omp parallel for schedule(dynamic, chunk_size)
-				for (int i = first_i; i < num_data; ++i) {
+				for (int i = first_i; i < first_i_GPU; ++i) {
 					int num_cand_neighbors = std::min<int>({ i, end_search_at + 1 });
 					// For "half_random_close_neighbors", the random neighbors are drawn among the 'num_close_neighbors' nearest ones
 					const bool search_close_neighbors = neighbor_selection == "half_random_close_neighbors" && num_cand_neighbors > num_close_neighbors;
@@ -1205,8 +1207,9 @@ namespace GPBoost {
 							neighbors_found, nn_square_dist.data());
 					}
 					else {
-						find_nearest_neighbors_fast_internal(i, num_data, num_search, end_search_at, bound_factor, coords_row_major.data(),
-							dim_coords, sort_sum, sort_inv_sum, coords_sum, neighbors_found, nn_square_dist.data());
+						find_nearest_neighbors_fast_internal(i, num_data, num_search, end_search_at, bound_factor, projection_error,
+							coords_row_major.data(), dim_coords, sort_sum.data(), sort_inv_sum.data(), coords_sum.data(), neighbors_found,
+							nn_square_dist.data());
 					}
 					if (search_close_neighbors) {
 						std::copy(neighbors_i.begin(), neighbors_i.begin() + num_nearest_neighbors, neighbors[i - start_at].begin());
@@ -1339,66 +1342,6 @@ namespace GPBoost {
 		}
 		check_has_duplicates = duplicate_check_result;
 	}//end find_nearest_neighbors_Vecchia_fast_AR1Aware
-
-	void find_nearest_neighbors_fast_internal(const int i,
-		const int num_data,
-		const int num_nearest_neighbors,
-		const int end_search_at,
-		const double bound_factor,
-		const double* coords,
-		const int dim_coords,
-		const std::vector<int>& sort_sum,
-		const std::vector<int>& sort_inv_sum,
-		const std::vector<double>& coords_sum,
-		int* neighbors_i,
-		double* nn_square_dist) {
-		for (int j = 0; j < num_nearest_neighbors; ++j) {
-			neighbors_i[j] = std::numeric_limits<int>::max();
-			nn_square_dist[j] = std::numeric_limits<double>::infinity();
-		}
-		const double* coords_i = &coords[(size_t)i * dim_coords];
-		bool down = true;
-		bool up = true;
-		int up_i = sort_inv_sum[i];
-		int down_i = sort_inv_sum[i];
-		double smd;
-		while (up || down) {
-			if (down_i == 0) {
-				down = false;
-			}
-			if (up_i == (num_data - 1)) {
-				up = false;
-			}
-			if (down) {
-				down_i--;
-				//counting is done on the sorted scale, but the index on the orignal scale needs to be (i) smaller than 'i' in order to be a neighbor (ii) and also below or equal the largest potential neighbor 'end_search_at'
-				if (sort_sum[down_i] < i && sort_sum[down_i] <= end_search_at) {
-					smd = std::pow(coords_sum[sort_sum[down_i]] - coords_sum[i], 2);
-					if (smd > bound_factor * nn_square_dist[num_nearest_neighbors - 1]) {
-						down = false;
-					}
-					else {
-						InsertNeighbor(SquaredDistance(&coords[(size_t)sort_sum[down_i] * dim_coords], coords_i, dim_coords),
-							sort_sum[down_i], num_nearest_neighbors, neighbors_i, nn_square_dist);
-					}
-				}
-			}//end down
-			if (up) {
-				up_i++;
-				//counting is done on the sorted scale, but the index on the orignal scale needs to be (i) smaller than 'i' in order to be a neighbor (ii) and also below or equal the largest potential neighbor 'end_search_at'
-				if (sort_sum[up_i] < i && sort_sum[up_i] <= end_search_at) {
-					smd = std::pow(coords_sum[sort_sum[up_i]] - coords_sum[i], 2);
-					if (smd > bound_factor * nn_square_dist[num_nearest_neighbors - 1]) {
-						up = false;
-					}
-					else {
-						InsertNeighbor(SquaredDistance(&coords[(size_t)sort_sum[up_i] * dim_coords], coords_i, dim_coords),
-							sort_sum[up_i], num_nearest_neighbors, neighbors_i, nn_square_dist);
-					}
-				}
-			}//end up
-		}//end while (up || down)
-	}//end find_nearest_neighbors_fast_internal
 
 	void CalcZOuterZObsNeighbors(const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
 		const std::vector<std::vector<int>>& nearest_neighbors_cluster_i,
@@ -1637,7 +1580,7 @@ namespace GPBoost {
 		if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
 			find_nearest_neighbors_Vecchia_FSA_fast(re_comp->GetCoords(), num_re, num_neighbors, chol_ip_cross_cov, vecchia_neighbor_selection,
 				re_comps_vecchia_cluster_i, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, 0, -1, has_duplicates, save_distances_isotropic_cov_fct,
-				false, false, num_re, GPU_use);
+				false, num_re, GPU_use);
 		}
 		else {
 			// Calculate scaled coordinates
@@ -2251,7 +2194,7 @@ namespace GPBoost {
 			if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
 				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred, vecchia_neighbor_selection,
 					re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, num_re_cli,
-					num_re_cli - 1, check_has_duplicates, distances_saved, true, false, (int)num_re_cli, GPU_use);
+					num_re_cli - 1, check_has_duplicates, distances_saved, false, (int)num_re_cli, GPU_use);
 			}
 			else {
 				if (!scale_coordinates) {
@@ -2273,7 +2216,7 @@ namespace GPBoost {
 			if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
 				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred, vecchia_neighbor_selection,
 					re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, num_re_cli,
-					-1, check_has_duplicates, distances_saved, true, true, (int)num_re_cli, GPU_use);
+					-1, check_has_duplicates, distances_saved, true, (int)num_re_cli, GPU_use);
 			}
 			else {
 				if (!scale_coordinates) {
@@ -2660,7 +2603,7 @@ namespace GPBoost {
 			den_mat_t chol_ip_cross_cov;
 			find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_data_tot, num_neighbors_pred, chol_ip_cross_cov,
 				vecchia_neighbor_selection, re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i,
-				dist_between_neighbors_cluster_i, 0, -1, check_has_duplicates, distances_saved, false, true, num_data_tot, GPU_use);
+				dist_between_neighbors_cluster_i, 0, -1, check_has_duplicates, distances_saved, true, num_data_tot, GPU_use);
 		}
 		else if (!scale_coordinates) {
 			find_nearest_neighbors_Vecchia_fast_AR1Aware(coords_all, num_data_tot, num_neighbors_pred,
@@ -2947,7 +2890,7 @@ namespace GPBoost {
 				find_nearest_neighbors_Vecchia_FSA_fast(coords_all_unique, num_coord_unique, num_neighbors_pred, chol_ip_cross_cov,
 					vecchia_neighbor_selection, re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i,
 					dist_between_neighbors_cluster_i, 0, num_coord_unique_obs - 1, check_has_duplicates, distances_saved,
-					true, false, num_coord_unique_obs, GPU_use);
+					false, num_coord_unique_obs, GPU_use);
 			}
 			else if (!scale_coordinates) {
 				find_nearest_neighbors_Vecchia_fast_AR1Aware(coords_all_unique, num_coord_unique, num_neighbors_pred,
@@ -2967,7 +2910,7 @@ namespace GPBoost {
 				find_nearest_neighbors_Vecchia_FSA_fast(coords_all_unique, num_coord_unique, num_neighbors_pred, chol_ip_cross_cov,
 					vecchia_neighbor_selection, re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i,
 					dist_between_neighbors_cluster_i, 0, -1, check_has_duplicates, distances_saved,
-					true, true, num_coord_unique_obs, GPU_use);
+					true, num_coord_unique_obs, GPU_use);
 			}
 			else if (!scale_coordinates) {
 				find_nearest_neighbors_Vecchia_fast_AR1Aware(coords_all_unique, num_coord_unique, num_neighbors_pred,

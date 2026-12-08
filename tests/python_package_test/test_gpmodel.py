@@ -140,6 +140,43 @@ def test_gp_approximations(gp_approx, kwargs):
     assert np.all(pred["var"] > 0)
 
 
+@pytest.mark.parametrize("case", ["grid", "lattice_12d", "vif_residual_correlation", "space_time_gneiting"])
+def test_gpu_neighbor_search_finds_the_same_neighbors(case):
+    # With GPU_use = True, a CUDA build searches the Vecchia neighbors of the later points on the GPU, and the
+    # likelihood and the predictions are then the same as without the GPU. The grid and the lattice have many equal
+    # distances, which both searches break by the index. In builds without CUDA, both models run on the CPU
+    rng = np.random.default_rng(5)
+    n, n_pred = 1500, 50
+    model_args = {"gp_approx": "vecchia", "num_neighbors": 10, "vecchia_ordering": "none",
+                  "cov_function": "matern", "cov_fct_shape": 1.5}
+    cov_pars = np.array([0.1, 1., 0.2])
+    if case == "grid":
+        grid = np.array([(i, j) for i in range(40) for j in range(40)], dtype=float) / 40
+        coords = grid[rng.permutation(len(grid))[:n + n_pred]]
+    elif case == "lattice_12d":
+        coords = rng.integers(0, 4, size=(n + n_pred, 12)).astype(float)
+        model_args["cov_function"] = "exponential"
+        del model_args["cov_fct_shape"]
+        cov_pars = np.array([0.1, 1., 2.])
+    elif case == "vif_residual_correlation":
+        coords = rng.uniform(size=(n + n_pred, 2))
+        model_args.update(gp_approx="vif_correlation_based", num_ind_points=30)
+    else:
+        coords = np.column_stack([rng.integers(1, 21, size=n + n_pred), rng.uniform(size=(n + n_pred, 2))])
+        model_args["cov_function"] = "space_time_gneiting"
+        del model_args["cov_fct_shape"]
+        # error variance, sigma2, a, c, alpha, nu, beta, delta
+        cov_pars = np.array([0.1, 1., 1., 0.5, 0.5, 1.5, 0.5, 0.5])
+    y = np.sin(4 * coords[:, -1]) + rng.normal(scale=0.3, size=n + n_pred)
+    results = []
+    for GPU_use in (False, True):
+        gp_model = gpb.GPModel(gp_coords=coords[:n], likelihood="gaussian", GPU_use=GPU_use, **model_args)
+        nll = gp_model.neg_log_likelihood(cov_pars=cov_pars, y=y[:n])
+        pred = gp_model.predict(y=y[:n], gp_coords_pred=coords[n:], cov_pars=cov_pars, predict_var=True)
+        results.append(np.concatenate([[nll], pred["mu"], pred["var"]]))
+    np.testing.assert_allclose(results[1], results[0], rtol=1e-8, atol=1e-10)
+
+
 
 
 @pytest.mark.parametrize("gp_approx,kwargs,deterministic", [

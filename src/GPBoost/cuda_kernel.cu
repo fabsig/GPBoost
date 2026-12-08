@@ -17,6 +17,7 @@
 #include <mutex>
 #include <vector>
 #include <GPBoost/GP_utils.h>
+#include <GPBoost/kd_tree.h>
 #include <GPBoost/cuda_context.h>
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
@@ -25,12 +26,7 @@
 #include <LightGBM/utils/log.h>
 using LightGBM::Log;
 
-// Define infinity
-#ifndef CUDART_INF
-#define CUDART_INF __longlong_as_double(0x7ff0000000000000ULL)
-#endif
-
-// Maximum neighbor size per data point
+// Largest number of neighbors of the search of Ra and Kim on the GPU, whose threads keep the distances in local arrays
 #define MAX_K 64
 
 namespace GPBoost {
@@ -63,217 +59,220 @@ namespace GPBoost {
     };
 
 
-    __device__ double Matern_GPU_case(double var, double range_dist, int shape) {
-        switch (shape) {
-        case 5:  return var * exp(-range_dist);
-        case 15: return var * (1. + range_dist) * exp(-range_dist);
-        case 25: return var * (1. + range_dist + range_dist * range_dist / 3.) * exp(-range_dist);
-        default: return 0.0;
+    /*!
+    * \brief Matern covariance with smoothness 0.5, 1.5, or 2.5 for a distance multiplied by the range parameter, with the same
+    *		operations as 'CovarianceMaternShape0_5', 'CovarianceMaternShape1_5', and 'CovarianceMaternShape2_5' in cov_fcts.h
+    * \param half_integer_order Smoothness parameter minus 0.5
+    */
+    __device__ double MaternCovarianceDevice(double range_dist,
+        double var,
+        int half_integer_order) {
+        if (half_integer_order == 0) {
+            return var * exp(-range_dist);
         }
+        if (half_integer_order == 1) {
+            return var * (1. + range_dist) * exp(-range_dist);
+        }
+        return var * (1. + range_dist + range_dist * range_dist / 3.) * exp(-range_dist);
     }
 
-
-    // Device function: compute distance
-    __device__ __forceinline__ double distances_funct_device(
-        double corr_diag_i,            // index i
-        double corr_diag_j,    // indices j
-        int num_ip,                      // number of inducing points
-        int dim_coords,             // coordinate dimension
-        const double* __restrict__ col_i,      // precomputed
-        const double* __restrict__ col_j,      // precomputed
-        const double* __restrict__ coord_i_ptr,      // precomputed
-        const double* __restrict__ coord_j_ptr,      // precomputed
-        const double var,
-        const int shape,
-        const double range,
-        double EPSILON_NUMBERS
-    ) {
-        // Step 1: dot product
-        double dot = 0.0;
-        for (int d = 0; d < num_ip; d++) {
-            dot = fma(col_j[d], col_i[d], dot);
-        }
-        // Step 2: Euclidean distance
-        double sum = 0.0;
-        for (int d = 0; d < dim_coords; d++) {
-            double diff = coord_j_ptr[d] - coord_i_ptr[d];
-            sum = fma(diff, diff, sum);
-        }
-        double range_dist = range * sqrt(sum);
-        double cov = Matern_GPU_case(var, range_dist, shape);
-        double num = cov - dot;
-        return  corr_diag_i * corr_diag_j / (num * num);
+    /*!
+    * \brief 'space_time_gneiting' covariance with nu = 0.5, 1.5, or 2.5 with the same operations as
+    *		'SpaceTimeGneitingCovariance_vec' in cov_fcts.h. Eigen sums the squares of the spatial differences in another order
+    *		for more than two spatial coordinates
+    * \param coords_candidate Time (first coordinate) and spatial coordinates of the candidate neighbor
+    * \param coords_query Time and spatial coordinates of the point whose neighbors are searched
+    */
+    __device__ double SpaceTimeGneitingCovarianceDevice(const double* coords_candidate,
+        const double* coords_query,
+        int dim,
+        const double* pars,
+        int half_integer_order) {
+        const int dim_space = dim - 1;
+        const double dist_time = fabs(coords_candidate[0] - coords_query[0]);
+        const double dist_space = sqrt(SquaredDistance(coords_candidate + 1, coords_query + 1, dim_space));
+        // no fused multiply-add, as on the CPU
+        const double d_aux_time = __dmul_rn(pars[1], pow(dist_time, 2 * pars[3])) + 1.;
+        const double d_aux = pars[2] * dist_space / pow(d_aux_time, pars[5] / 2.);
+        const double d_aux2 = pars[0] / pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.);
+        return MaternCovarianceDevice(d_aux, d_aux2, half_integer_order);
     }
 
-
-    // Brute-force kNN kernel -----------------
-    __global__ void knn_bruteforce_kernel(
-        int n, int d, int k,
-        const double* coords,              // [n * d], row-major
-        const double* corr_diag,           // [n]
-        const double* chol_ip_cross_cov,   // [num_ip * n]
-        const double* __restrict__ pars,      // precomputed
+    /*!
+    * \brief Brute-force search with one block per point, see 'find_nearest_neighbors_bruteforce_GPU'. Every thread keeps a sorted
+    *		list of the neighbors among its candidates in shared memory, and the first thread merges these lists
+    */
+    __global__ void knn_bruteforce_kernel(int first_i,
+        int num_candidates,
+        int dim,
+        int num_neighbors,
+        int score_type,
+        const double* coords,// num_data x dim, row-major
+        const double* cov_pars,
+        int half_integer_order,
+        const double* corr_diag,
+        const double* chol_ip_cross_cov,// num_ip x num_data, column-major
         int num_ip,
-        const int shape,
-        const double range,
-        double EPSILON_NUMBERS,
-        int dist_funct,
-        int* knn_idx,   // [n * k], output
-        int start_at,
-        int end_at,
-        int start_dim
-    ) {
-
-        if (k > MAX_K) return;
-
-        int i = blockIdx.x + start_at;   // one block per query point
-        if (i >= n) return;
-
-        int tid = threadIdx.x;
-
-        extern __shared__ double shmem[];
-        double* dist_buf = shmem;          // [blockDim.x * k]
-        int* idx_buf = (int*)&dist_buf[blockDim.x * k];
-        // local top-k buffers
-        double local_dist[MAX_K];
-        int local_idx[MAX_K];
-        for (int kk = 0; kk < k; kk++) {
-            local_dist[kk] = CUDART_INF;
-            local_idx[kk] = -1;
+        int* neighbors_out) {// (num_data - first_i) x num_neighbors, row-major
+        const int i = first_i + blockIdx.x;
+        extern __shared__ double shared_mem[];
+        double* scores_all = shared_mem;
+        int* neighbors_all = (int*)&scores_all[(size_t)blockDim.x * num_neighbors];
+        double* scores = &scores_all[(size_t)threadIdx.x * num_neighbors];
+        int* neighbors = &neighbors_all[(size_t)threadIdx.x * num_neighbors];
+        for (int k = 0; k < num_neighbors; ++k) {
+            scores[k] = INFINITY;
+            neighbors[k] = INT_MAX;
         }
-        const double* __restrict__ col_i = chol_ip_cross_cov + (size_t)i * num_ip;
-        const double* __restrict__ coord_i_ptr = coords + i * d;
-        double corr_diag_i;
-        if (dist_funct != 3) {
-            corr_diag_i = corr_diag[i];
-        }
-        // each thread checks candidates j < i
-        int end_at_i = min(i, end_at);
-        for (int j = tid; j < end_at_i; j += blockDim.x) {
-            const double* __restrict__ col_j = chol_ip_cross_cov + (size_t)j * num_ip;
-            const double* __restrict__ coord_j_ptr = coords + j * d;
-            double sum = 0.0;
-            for (int dd = start_dim; dd < d; dd++) {
-                double diff = coord_j_ptr[dd] - coord_i_ptr[dd];
-                sum = fma(diff, diff, sum);
-            }
-            double inv_r = rsqrt(sum);
-            double range_dist = 0.;
-            double var;
-            if (dist_funct != 3) {
-                var = pars[0];
-            }
-            double dot = 0.0;
-            for (int dd = 0; dd < num_ip; dd++) {
-                dot = fma(col_j[dd], col_i[dd], dot);
-            }
-            if (dist_funct == 1) {
-                range_dist = range / inv_r;
-            }
-            else if (dist_funct == 2) {
-                double dt = fabs(coord_i_ptr[0] - coord_j_ptr[0]);
-                double d_aux_time_log = (dt < EPSILON_NUMBERS) ? 0. : log(pars[1] * exp(log(dt) * 2 * pars[3]) + 1.);
-                range_dist = pars[2] / (exp(d_aux_time_log * pars[5] * 0.5) * inv_r);
-                var = pars[0] / (exp(d_aux_time_log * (pars[6] + pars[5] * (d - 1) * 0.5)));
-            }
-            double dij;
-            if (dist_funct == 3) {
-                dij = sum;
+        const double* coords_i = &coords[(size_t)i * dim];
+        const double* col_i = &chol_ip_cross_cov[(size_t)i * num_ip];
+        const int end_j = min(i, num_candidates);
+        for (int j = threadIdx.x; j < end_j; j += blockDim.x) {
+            const double* coords_j = &coords[(size_t)j * dim];
+            double score;
+            if (score_type == 0) {
+                score = SquaredDistance(coords_j, coords_i, dim);
             }
             else {
-                double cov = Matern_GPU_case(var, range_dist, shape);
-
-                double num = cov - dot;
-                dij = corr_diag_i * corr_diag[j] / (num * num);
+                double cov;
+                if (score_type == 1) {
+                    cov = MaternCovarianceDevice(cov_pars[1] * sqrt(SquaredDistance(coords_j, coords_i, dim)), cov_pars[0], half_integer_order);
+                }
+                else {
+                    cov = SpaceTimeGneitingCovarianceDevice(coords_j, coords_i, dim, cov_pars, half_integer_order);
+                }
+                // the CPU calculates these inner products in a matrix product, which sums in another order
+                const double* col_j = &chol_ip_cross_cov[(size_t)j * num_ip];
+                double inner_product = 0.;
+                for (int k = 0; k < num_ip; ++k) {
+                    inner_product += col_j[k] * col_i[k];
+                }
+                cov -= inner_product;
+                score = sqrt(1. - fabs(cov / sqrt(corr_diag[i] * corr_diag[j])));
             }
-            // insert into local top-k
-            int worst = 0;
-            for (int kk = 1; kk < k; kk++) {
-                if (local_dist[kk] > local_dist[worst]) worst = kk;
-            }
-            if (dij < local_dist[worst]) {
-                local_dist[worst] = dij;
-                local_idx[worst] = j;
-            }
-        }
-        // write local results to shared memory
-        for (int kk = 0; kk < k; kk++) {
-            dist_buf[tid * k + kk] = local_dist[kk];
-            idx_buf[tid * k + kk] = local_idx[kk];
+            InsertNeighbor(score, j, num_neighbors, neighbors, scores);
         }
         __syncthreads();
-
-        // block reduction: keep only best k
-        if (tid == 0) {
-            double final_dist[MAX_K];
-            int final_idx[MAX_K];
-            for (int kk = 0; kk < k; kk++) {
-                final_dist[kk] = CUDART_INF;
-                final_idx[kk] = -1;
-            }
-
-            int total = blockDim.x * k;
-            for (int t = 0; t < total; t++) {
-                double dval = dist_buf[t];
-                int jval = idx_buf[t];
-                if (jval < 0) continue;
-
-                int worst = 0;
-                for (int kk = 1; kk < k; kk++) {
-                    if (final_dist[kk] > final_dist[worst]) worst = kk;
-                }
-                if (dval < final_dist[worst]) {
-                    final_dist[worst] = dval;
-                    final_idx[worst] = jval;
+        if (threadIdx.x == 0) {
+            for (int t = 1; t < (int)blockDim.x; ++t) {
+                for (int k = 0; k < num_neighbors && neighbors_all[(size_t)t * num_neighbors + k] != INT_MAX; ++k) {
+                    InsertNeighbor(scores_all[(size_t)t * num_neighbors + k], neighbors_all[(size_t)t * num_neighbors + k],
+                        num_neighbors, neighbors, scores);
                 }
             }
-
-            // insertion sort: sort results ascending (closest first)
-            for (int a = 1; a < k; a++) {
-                double key_dist = final_dist[a];
-                int key_idx = final_idx[a];
-                int b = a - 1;
-                while (b >= 0 && final_dist[b] > key_dist) {
-                    final_dist[b + 1] = final_dist[b];
-                    final_idx[b + 1] = final_idx[b];
-                    b--;
-                }
-                final_dist[b + 1] = key_dist;
-                final_idx[b + 1] = key_idx;
-            }
-
-            // write out
-            for (int kk = 0; kk < k; kk++) {
-                knn_idx[(size_t)(i - start_at) * k + kk] = final_idx[kk];
+            for (int k = 0; k < num_neighbors; ++k) {
+                neighbors_out[(size_t)blockIdx.x * num_neighbors + k] = neighbors[k];
             }
         }
     }
 
-    bool find_nearest_neighbors_bruteforce_GPU(
-        const den_mat_t& coords,
+    bool find_nearest_neighbors_bruteforce_GPU(const den_mat_t& coords,
         int num_data,
+        int first_i,
+        int num_candidates,
         int num_neighbors,
-        const vec_t& pars,
-        int start_at,
-        int brute_force_threshold,
-        int end_at,
-        int dim_coords,
+        int score_type,
+        const vec_t& cov_pars,
+        int half_integer_order,
         const vec_t& corr_diag,
         const den_mat_t& chol_ip_cross_cov,
-        const int shape,
-        const double range,
-        double EPSILON_NUMBERS,
-        int dist_funct,
-        std::vector<std::vector<int>>& neighbors,
-        int start_dim
-    ) {
+        int start_at,
+        std::vector<std::vector<int>>& neighbors) {
+        GPUContext& context = GPUContext::Get();
+        // the sorted lists of 32 threads, one warp, need to fit into the shared memory of a block
+        const size_t shared_mem_per_thread = (size_t)num_neighbors * (sizeof(double) + sizeof(int));
+        if (!context.Available() || 32 * shared_mem_per_thread > context.SharedMemPerBlock()) {
+            return false;
+        }
+        const int num_queries = num_data - first_i;
+        if (num_queries <= 0) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(context.Mutex());
+        cudaStream_t stream = context.Stream();
+        const size_t num_neighbor_entries = (size_t)num_queries * num_neighbors;
+        const int num_ip = (int)chol_ip_cross_cov.rows();
+        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> coords_row = coords;
+        DeviceBuffer d_coords(stream), d_cov_pars(stream), d_corr_diag(stream), d_chol_ip_cross_cov(stream), d_neighbors(stream);
+        if (!d_coords.Allocate(coords_row.size() * sizeof(double)) || !d_neighbors.Allocate(num_neighbor_entries * sizeof(int))) {
+            return false;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(d_coords.Get<double>(), coords_row.data(), coords_row.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
+        if (score_type != 0) {
+            if (!d_cov_pars.Allocate(cov_pars.size() * sizeof(double)) || !d_corr_diag.Allocate(corr_diag.size() * sizeof(double))) {
+                return false;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(d_cov_pars.Get<double>(), cov_pars.data(), cov_pars.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
+            CUDA_CHECK(cudaMemcpyAsync(d_corr_diag.Get<double>(), corr_diag.data(), corr_diag.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
+            if (num_ip > 0) {
+                if (!d_chol_ip_cross_cov.Allocate(chol_ip_cross_cov.size() * sizeof(double))) {
+                    return false;
+                }
+                CUDA_CHECK(cudaMemcpyAsync(d_chol_ip_cross_cov.Get<double>(), chol_ip_cross_cov.data(), chol_ip_cross_cov.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
+            }
+        }
+        // largest multiple of the warp size for which the lists of the threads fit into shared memory
+        int threads = (context.MaxThreadsPerBlock() / 32) * 32;
+        while (threads > 32 && threads * shared_mem_per_thread > context.SharedMemPerBlock()) {
+            threads /= 2;
+        }
+        const size_t shared_mem_size = threads * shared_mem_per_thread;
+        Log::REDebug("Brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
+            num_queries, threads, (int)shared_mem_size);
+        knn_bruteforce_kernel << <num_queries, threads, shared_mem_size, stream >> > (first_i, num_candidates, (int)coords.cols(),
+            num_neighbors, score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(), half_integer_order, d_corr_diag.Get<double>(),
+            d_chol_ip_cross_cov.Get<double>(), num_ip, d_neighbors.Get<int>());
+        CUDA_CHECK(cudaGetLastError());
+        std::vector<int> h_neighbors(num_neighbor_entries);
+        CUDA_CHECK(cudaMemcpyAsync(h_neighbors.data(), d_neighbors.Get<int>(), num_neighbor_entries * sizeof(int), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+#pragma omp parallel for schedule(static)
+        for (int i = first_i; i < num_data; ++i) {
+            std::copy(&h_neighbors[(size_t)(i - first_i) * num_neighbors], &h_neighbors[(size_t)(i - first_i + 1) * num_neighbors],
+                neighbors[i - start_at].begin());
+        }
+        return true;
+    }
+
+    /*! \brief Search of Ra and Kim (1993) with one thread per point, see 'find_nearest_neighbors_Vecchia_fast_GPU' */
+    __global__ void find_neighbors_kernel(int first_i,
+        int num_data,
+        int num_neighbors,
+        int end_search_at,
+        double bound_factor,
+        double projection_error,
+        int dim,
+        const double* coords,// num_data x dim, row-major
+        const int* sort_sum,
+        const int* sort_inv_sum,
+        const double* coords_sum,
+        int* neighbors) {// (num_data - first_i) x num_neighbors, row-major
+        const int i = first_i + blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= num_data) {
+            return;
+        }
+        double squared_distances[MAX_K];
+        find_nearest_neighbors_fast_internal(i, num_data, num_neighbors, end_search_at, bound_factor, projection_error, coords, dim,
+            sort_sum, sort_inv_sum, coords_sum, &neighbors[(size_t)(i - first_i) * num_neighbors], squared_distances);
+    }
+
+    bool find_nearest_neighbors_Vecchia_fast_GPU(const den_mat_t& coords,
+        int num_data,
+        int num_neighbors,
+        int first_i,
+        int start_at,
+        int end_search_at,
+        double bound_factor,
+        double projection_error,
+        const std::vector<int>& sort_sum,
+        const std::vector<int>& sort_inv_sum,
+        const std::vector<double>& coords_sum,
+        std::vector<std::vector<int>>& neighbors) {
         GPUContext& context = GPUContext::Get();
         if (!context.Available() || num_neighbors > MAX_K) {
             return false;
         }
-        // one block per query point; the points before 'brute_force_threshold' are searched on the CPU, which covers all
-        //	points for small data
-        const int num_queries = num_data - brute_force_threshold;
+        const int num_queries = num_data - first_i;
         if (num_queries <= 0) {
             return true;
         }
@@ -281,291 +280,30 @@ namespace GPBoost {
         cudaStream_t stream = context.Stream();
         const size_t num_neighbor_entries = (size_t)num_queries * num_neighbors;
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> coords_row = coords;
-        DeviceBuffer d_coords(stream), d_corr_diag(stream), d_chol_ip_cross_cov(stream), d_pars(stream), d_neighbors(stream);
-        if (!d_coords.Allocate(coords_row.size() * sizeof(double)) || !d_neighbors.Allocate(num_neighbor_entries * sizeof(int))) {
+        DeviceBuffer d_coords(stream), d_sort_sum(stream), d_sort_inv_sum(stream), d_coords_sum(stream), d_neighbors(stream);
+        if (!d_coords.Allocate(coords_row.size() * sizeof(double)) || !d_sort_sum.Allocate(num_data * sizeof(int)) ||
+            !d_sort_inv_sum.Allocate(num_data * sizeof(int)) || !d_coords_sum.Allocate(num_data * sizeof(double)) ||
+            !d_neighbors.Allocate(num_neighbor_entries * sizeof(int))) {
             return false;
         }
         CUDA_CHECK(cudaMemcpyAsync(d_coords.Get<double>(), coords_row.data(), coords_row.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
-        if (dist_funct != 3) {
-            if (!d_corr_diag.Allocate(corr_diag.size() * sizeof(double)) || !d_pars.Allocate(pars.size() * sizeof(double)) ||
-                !d_chol_ip_cross_cov.Allocate(chol_ip_cross_cov.size() * sizeof(double))) {
-                return false;
-            }
-            CUDA_CHECK(cudaMemcpyAsync(d_corr_diag.Get<double>(), corr_diag.data(), corr_diag.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
-            CUDA_CHECK(cudaMemcpyAsync(d_pars.Get<double>(), pars.data(), pars.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
-            CUDA_CHECK(cudaMemcpyAsync(d_chol_ip_cross_cov.Get<double>(), chol_ip_cross_cov.data(), chol_ip_cross_cov.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
-        }
-        // largest multiple of the warp size for which the buffers of the block reduction fit into shared memory
-        int threads = (context.MaxThreadsPerBlock() / 32) * 32;
-        if (threads < 32) {
-            threads = 32;
-        }
-        const size_t shared_mem_per_thread = (size_t)num_neighbors * (sizeof(double) + sizeof(int));
-        while (threads > 32 && threads * shared_mem_per_thread > context.SharedMemPerBlock()) {
-            threads /= 2;
-        }
-        const size_t shmem_size = threads * shared_mem_per_thread;
-        Log::REDebug("Brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
-            num_queries, threads, (int)shmem_size);
-        knn_bruteforce_kernel << <num_queries, threads, shmem_size, stream >> > (
-            num_data, dim_coords, num_neighbors,
-            d_coords.Get<double>(), d_corr_diag.Get<double>(), d_chol_ip_cross_cov.Get<double>(), d_pars.Get<double>(),
-            (int)chol_ip_cross_cov.rows(), shape,
-            range, EPSILON_NUMBERS, dist_funct,
-            d_neighbors.Get<int>(), brute_force_threshold, end_at, start_dim
-            );
+        CUDA_CHECK(cudaMemcpyAsync(d_sort_sum.Get<int>(), sort_sum.data(), num_data * sizeof(int), cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_sort_inv_sum.Get<int>(), sort_inv_sum.data(), num_data * sizeof(int), cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_coords_sum.Get<double>(), coords_sum.data(), num_data * sizeof(double), cudaMemcpyHostToDevice, stream));
+        const int threads = 256;
+        const int blocks = (num_queries + threads - 1) / threads;
+        Log::REDebug("Neighbor search on the GPU: %d blocks of %d threads for %d points", blocks, threads, num_queries);
+        find_neighbors_kernel << <blocks, threads, 0, stream >> > (first_i, num_data, num_neighbors, end_search_at, bound_factor,
+            projection_error, (int)coords.cols(), d_coords.Get<double>(), d_sort_sum.Get<int>(), d_sort_inv_sum.Get<int>(),
+            d_coords_sum.Get<double>(), d_neighbors.Get<int>());
         CUDA_CHECK(cudaGetLastError());
         std::vector<int> h_neighbors(num_neighbor_entries);
         CUDA_CHECK(cudaMemcpyAsync(h_neighbors.data(), d_neighbors.Get<int>(), num_neighbor_entries * sizeof(int), cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
 #pragma omp parallel for schedule(static)
-        for (int i = brute_force_threshold; i < num_data; i++) {
-            for (int j = 0; j < num_neighbors; j++) {
-                neighbors[i - start_at][j] = h_neighbors[(size_t)(i - brute_force_threshold) * num_neighbors + j];
-            }
-        }
-        return true;
-    }
-
-
-    __device__ void SortVectorsDecreasing_GPU(double* a, int* b, int n) {
-        int j, k, l;
-        double v;
-        for (j = 1; j <= n - 1; j++) {
-            k = j;
-            while (k > 0 && a[k] < a[k - 1]) {  // decreasing order!
-                v = a[k];
-                l = b[k];
-                a[k] = a[k - 1];
-                b[k] = b[k - 1];
-                a[k - 1] = v;
-                b[k - 1] = l;
-                k--;
-            }
-        }
-    }
-
-    __device__ void find_nearest_neighbors_fast_internal_GPU(
-        const int i,
-        const int num_data,
-        const int num_neighbors,
-        const int end_search_at,
-        const int dim_coords,
-        const double* coords,          // [num_data * dim_coords], row-major
-        const int* sort_sum,           // [num_data]
-        const int* sort_inv_sum,       // [num_data]
-        const double* coords_sum,      // [num_data]
-        int* neighbors_i,              // [num_neighbors], output
-        double* nn_square_dist         // [num_neighbors], output
-    ) {
-
-        bool down = true;
-        bool up = true;
-        int up_i = sort_inv_sum[i];
-        int down_i = sort_inv_sum[i];
-
-        double smd, sed;
-        while (up || down) {
-            if (down_i == 0) { down = false; }
-            if (up_i == (num_data - 1)) { up = false; }
-
-            if (down) {
-                down_i--;
-                int cand = sort_sum[down_i];
-                if (cand < i && cand <= end_search_at) {
-                    smd = (coords_sum[cand] - coords_sum[i]) * (coords_sum[cand] - coords_sum[i]);
-                    if (smd > dim_coords * nn_square_dist[num_neighbors - 1]) {
-                        down = false;
-                    }
-                    else {
-                        // squared Euclidean distance
-                        sed = 0.0;
-                        for (int d = 0; d < dim_coords; d++) {
-                            double diff = coords[cand * dim_coords + d] - coords[i * dim_coords + d];
-                            sed += diff * diff;
-                        }
-                        if (sed < nn_square_dist[num_neighbors - 1]) {
-                            nn_square_dist[num_neighbors - 1] = sed;
-                            neighbors_i[num_neighbors - 1] = cand;
-                            SortVectorsDecreasing_GPU(nn_square_dist, neighbors_i, num_neighbors);
-                        }
-                    }
-                }
-            }
-            if (up) {
-                up_i++;
-                int cand = sort_sum[up_i];
-                if (cand < i && cand <= end_search_at) {
-                    smd = (coords_sum[cand] - coords_sum[i]) * (coords_sum[cand] - coords_sum[i]);
-                    if (smd > dim_coords * nn_square_dist[num_neighbors - 1]) {
-                        up = false;
-                    }
-                    else {
-                        // squared Euclidean distance
-                        sed = 0.0;
-                        for (int d = 0; d < dim_coords; d++) {
-                            double diff = coords[cand * dim_coords + d] - coords[i * dim_coords + d];
-                            sed += diff * diff;
-                        }
-                        if (sed < nn_square_dist[num_neighbors - 1]) {
-                            nn_square_dist[num_neighbors - 1] = sed;
-                            neighbors_i[num_neighbors - 1] = cand;
-                            SortVectorsDecreasing_GPU(nn_square_dist, neighbors_i, num_neighbors);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Kernel
-    __global__ void find_neighbors_kernel(
-        int first_i,
-        int num_data,
-        int num_neighbors,
-        int num_close_neighbors,
-        int start_at,
-        int end_search_at,
-        int dim_coords,
-        const double* coords,         // [num_data * dim_coords]
-        const int* sort_sum,          // [num_data]
-        const int* sort_inv_sum,      // [num_data]
-        const double* coords_sum,     // [num_data]
-        int* neighbors,               // [(num_data - first_i) * num_neighbors]
-        double* dist_obs_neighbors,   // same shape (optional)
-        bool save_distances,
-        bool check_has_duplicates,
-        int* has_duplicates_flag     // global flag (0 or 1)
-    ) {
-        int tid = blockIdx.x * blockDim.x + threadIdx.x;
-        int i = first_i + tid;
-        if (i >= num_data) return;
-        // output pointers for this thread
-        int* neighbors_i = &neighbors[(size_t)(i - first_i) * num_neighbors];
-        double* dist_i = nullptr;
-        if (save_distances) {
-            dist_i = &dist_obs_neighbors[(size_t)(i - first_i) * num_neighbors];
-        }
-        double nn_square_dist[MAX_K];
-
-        // sanity checks
-        if (num_neighbors > MAX_K) {
-            // out-of-bounds risk, just bail
-            return;
-        }
-        // initialize nearest
-        for (int j = 0; j < num_neighbors; j++) {
-            nn_square_dist[j] = CUDART_INF;
-            neighbors_i[j] = -1;
-        }
-        find_nearest_neighbors_fast_internal_GPU(
-            i, num_data, num_neighbors, end_search_at,
-            dim_coords, coords, sort_sum, sort_inv_sum, coords_sum,
-            neighbors_i, nn_square_dist
-        );
-        // --- distances & duplicates ---
-        if (save_distances || (check_has_duplicates && (*has_duplicates_flag == 0))) {
-            for (int j = 0; j < num_neighbors; j++) {
-                double dij = sqrt(nn_square_dist[j]);
-                if (save_distances) dist_i[j] = dij;
-                if (check_has_duplicates && (*has_duplicates_flag == 0) && dij < 1e-12) {
-                    atomicExch(has_duplicates_flag, 1);
-                }
-            }
-        }
-    }
-
-    bool find_nearest_neighbors_Vecchia_fast_GPU(
-        const den_mat_t& coords,
-        int num_data,
-        int num_neighbors,
-        int num_close_neighbors,
-        int start_at,
-        int end_search_at,
-        int dim_coords,
-        const std::vector<int>& sort_sum,
-        const std::vector<int>& sort_inv_sum,
-        const std::vector<double>& coords_sum,
-        std::vector<std::vector<int>>& neighbors,
-        std::vector<den_mat_t>& dist_obs_neighbors,
-        bool save_distances,
-        bool& has_duplicates,
-        bool check_has_duplicates
-    ) {
-        GPUContext& context = GPUContext::Get();
-        if (!context.Available()) {
-            return false;
-        }
-        std::lock_guard<std::mutex> lock(context.Mutex());
-        cudaStream_t stream = context.Stream();
-        int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;
-        // one thread per query point
-        const int num_queries = num_data - first_i;
-        const size_t num_neighbor_entries = (size_t)num_queries * num_neighbors;
-        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> coords_row = coords;
-        DeviceBuffer d_coords(stream), d_sort_sum(stream), d_sort_inv_sum(stream), d_coords_sum(stream), d_neighbors(stream),
-            d_dist_obs_neighbors(stream), d_has_duplicates(stream);
-        if (!d_coords.Allocate(coords_row.size() * sizeof(double)) || !d_sort_sum.Allocate(num_data * sizeof(int)) ||
-            !d_sort_inv_sum.Allocate(num_data * sizeof(int)) || !d_coords_sum.Allocate(num_data * sizeof(double)) ||
-            !d_neighbors.Allocate(num_neighbor_entries * sizeof(int)) || !d_has_duplicates.Allocate(sizeof(int))) {
-            return false;
-        }
-        if (save_distances && !d_dist_obs_neighbors.Allocate(num_neighbor_entries * sizeof(double))) {
-            return false;
-        }
-        CUDA_CHECK(cudaMemcpyAsync(d_coords.Get<double>(), coords_row.data(), (size_t)num_data * dim_coords * sizeof(double), cudaMemcpyHostToDevice, stream));
-        CUDA_CHECK(cudaMemcpyAsync(d_sort_sum.Get<int>(), sort_sum.data(), num_data * sizeof(int), cudaMemcpyHostToDevice, stream));
-        CUDA_CHECK(cudaMemcpyAsync(d_sort_inv_sum.Get<int>(), sort_inv_sum.data(), num_data * sizeof(int), cudaMemcpyHostToDevice, stream));
-        CUDA_CHECK(cudaMemcpyAsync(d_coords_sum.Get<double>(), coords_sum.data(), num_data * sizeof(double), cudaMemcpyHostToDevice, stream));
-        CUDA_CHECK(cudaMemsetAsync(d_has_duplicates.Get<int>(), 0, sizeof(int), stream));
-        const int threads = 256;
-        const int blocks = (num_queries + threads - 1) / threads;
-        Log::REDebug("Neighbor search on the GPU: %d blocks of %d threads for %d points", blocks, threads, num_queries);
-        find_neighbors_kernel << <blocks, threads, 0, stream >> > (
-            first_i,
-            num_data,
-            num_neighbors,
-            num_close_neighbors,
-            start_at,
-            end_search_at,
-            dim_coords,
-            d_coords.Get<double>(),
-            d_sort_sum.Get<int>(),
-            d_sort_inv_sum.Get<int>(),
-            d_coords_sum.Get<double>(),
-            d_neighbors.Get<int>(),
-            d_dist_obs_neighbors.Get<double>(),
-            save_distances,
-            check_has_duplicates,
-            d_has_duplicates.Get<int>()
-            );
-        CUDA_CHECK(cudaGetLastError());
-        std::vector<int> h_neighbors(num_neighbor_entries);
-        CUDA_CHECK(cudaMemcpyAsync(h_neighbors.data(), d_neighbors.Get<int>(), num_neighbor_entries * sizeof(int), cudaMemcpyDeviceToHost, stream));
-        std::vector<double> h_dist;
-        if (save_distances) {
-            h_dist.resize(num_neighbor_entries);
-            CUDA_CHECK(cudaMemcpyAsync(h_dist.data(), d_dist_obs_neighbors.Get<double>(), num_neighbor_entries * sizeof(double), cudaMemcpyDeviceToHost, stream));
-        }
-        int h_has_duplicates = 0;
-        if (check_has_duplicates) {
-            CUDA_CHECK(cudaMemcpyAsync(&h_has_duplicates, d_has_duplicates.Get<int>(), sizeof(int), cudaMemcpyDeviceToHost, stream));
-        }
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        if (check_has_duplicates) {
-            has_duplicates = (h_has_duplicates == 1);
-        }
-        for (int i = first_i; i < num_data; i++) {
-            const size_t offset = (size_t)(i - first_i) * num_neighbors;
-            for (int j = 0; j < num_neighbors; j++) {
-                neighbors[i - start_at][j] = h_neighbors[offset + j];
-            }
-            if (save_distances) {
-                dist_obs_neighbors[i - start_at].resize(num_neighbors, 1);
-                for (int j = 0; j < num_neighbors; j++) {
-                    dist_obs_neighbors[i - start_at](j, 0) = h_dist[offset + j];
-                }
-            }
+        for (int i = first_i; i < num_data; ++i) {
+            std::copy(&h_neighbors[(size_t)(i - first_i) * num_neighbors], &h_neighbors[(size_t)(i - first_i + 1) * num_neighbors],
+                neighbors[i - start_at].begin());
         }
         return true;
     }
