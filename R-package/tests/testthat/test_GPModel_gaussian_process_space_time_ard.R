@@ -602,6 +602,17 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     capture.output( gp_model <- fitGPModel(gp_coords = coords_j, cov_function = "space_time_gneiting", y = y_j,
                                            params = params), file='NUL')
     expect_equal(as.vector(gp_model$get_cov_pars())[6], 150)
+    # Initial values of estimated parameters on a bound are moved into the interior with a warning, since the estimation cannot
+    #   move them: alpha = 1 to 0.999, nu = 150 to 99, and beta = 0 to 0.001. One gradient descent step with a tiny learning rate
+    #   shows the initial values that are used
+    params <- list(optimizer_cov = "gradient_descent", lr_cov = 1e-12, use_nesterov_acc = FALSE, maxit = 1,
+                   init_cov_pars = c(0.1, 1, 1, 2, 1, 150, 0, 1))
+    out <- capture.output( gp_model <- fitGPModel(gp_coords = coords_j, cov_function = "space_time_gneiting", y = y_j,
+                                                  params = params) )
+    expect_true(any(grepl("initial value 1 of the estimated parameter alpha", out)))
+    expect_true(any(grepl("initial value 150 of the estimated smoothness parameter nu", out)))
+    expect_true(any(grepl("initial value 0 of the estimated parameter beta", out)))
+    expect_lt(sum(abs(as.vector(gp_model$get_cov_pars())[c(5,6,7)] - c(0.999, 99, 0.001))), 1e-6)
   })
 
   test_that("ARD Gaussian process model with linear regression term ", {

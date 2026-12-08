@@ -5781,7 +5781,7 @@ class GPModel(object):
 
                     Spatio-temporal covariance function given in Eq. (16) of Gneiting (2002). 
                     Note that the first column in 'gp_coords' must correspond to the time dimension.
-                    This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100.
+                    This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100. Initial values of an estimated alpha, beta, or nu on or close to a bound of its range (alpha = 1, beta = 0 or 1, nu >= 100) are moved into the interior with a warning.
                     You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the 'params' argument in either 
                     the 'fit' function of a 'gp_model' object or the 'set_optim_params' function prior to estimation.
 

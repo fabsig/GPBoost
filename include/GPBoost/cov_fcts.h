@@ -681,9 +681,10 @@ namespace GPBoost {
 
 		/*!
 		* \brief Cap an estimated smoothness parameter of a Matern covariance function at 'MAX_ESTIMATED_MATERN_SHAPE', and move initial
-		*		values of estimated alpha, beta, and nu of 'space_time_gneiting' into the interior of their ranges: at alpha = 1 or beta = 0 or
-		*		1, their internal parameter (see 'GneitingUnitParFromInternal') is zero or infinite, or the derivative w.r.t. its logarithm
-		*		is zero. The internal parameters keep these parameters in their ranges during the estimation
+		*		values of estimated alpha, beta, and nu of 'space_time_gneiting' into the interior of their ranges, with a warning: at alpha = 1
+		*		or beta = 0 or 1, their internal parameter (see 'GneitingUnitParFromInternal') is zero or infinite, or the derivative w.r.t. its
+		*		logarithm is zero, and the estimation cannot move them. The internal parameters keep these parameters in their ranges during
+		*		the estimation
 		* \param pars Vector with covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is. The bound of the smoothness
 		*		applies only to an estimated smoothness and not to a fixed or explicitly given one, which can be larger
@@ -710,10 +711,18 @@ namespace GPBoost {
 					for (int i : {3, 5}) {//alpha, beta
 						const double x = GneitingUnitParFromInternal(pars[i]);
 						if (estimate_par_index[i] > 0 && (x < GNEITING_INIT_UNIT_MARGIN || x > 1. - GNEITING_INIT_UNIT_MARGIN)) {
-							pars[i] = GneitingUnitParToInternal(std::min(std::max(x, GNEITING_INIT_UNIT_MARGIN), 1. - GNEITING_INIT_UNIT_MARGIN));
+							const double x_interior = std::min(std::max(x, GNEITING_INIT_UNIT_MARGIN), 1. - GNEITING_INIT_UNIT_MARGIN);
+							Log::REWarning("The initial value %g of the estimated parameter %s of the 'space_time_gneiting' covariance function is on or "
+								"close to a bound of its range, from which the estimation cannot move it. It is set to %g ",
+								x, i == 3 ? "alpha" : "beta", x_interior);
+							pars[i] = GneitingUnitParToInternal(x_interior);
 						}
 					}
-					if (estimate_par_index[4] > 0 && GneitingNuFromInternal(pars[4]) > 0.99 * MAX_ESTIMATED_MATERN_SHAPE) {//nu
+					const double nu = GneitingNuFromInternal(pars[4]);
+					if (estimate_par_index[4] > 0 && nu > 0.99 * MAX_ESTIMATED_MATERN_SHAPE) {//nu
+						Log::REWarning("The initial value %g of the estimated smoothness parameter nu of the 'space_time_gneiting' covariance function "
+							"is on, above, or close to its upper bound %g, from which the estimation cannot move it. It is set to %g ",
+							nu, MAX_ESTIMATED_MATERN_SHAPE, 0.99 * MAX_ESTIMATED_MATERN_SHAPE);
 						pars[4] = GneitingNuToInternal(0.99 * MAX_ESTIMATED_MATERN_SHAPE);
 					}
 				}
