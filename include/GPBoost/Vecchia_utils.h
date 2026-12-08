@@ -178,61 +178,6 @@ namespace GPBoost {
 		bool distances_saved);
 
 	/*!
-	* \brief Construct Cover Tree
-	* \param coords_mat Coordinates
-	* \param chol_ip_cross_cov inverse of Cholesky factor of inducing point matrix times cross covariance: Sigma_ip^-1/2 Sigma_cross_cov
-	* \param corr_diag The diagonal of Sigma - Sigma_nm Sigma_m^(-1) Sigma_mn
-	* \param start Start index
-	* \param re_comps_vecchia_cluster_i Container that collects the individual component models
-	* \param[out] cover_tree
-	* \param[out] level depth of tree
-	* \param distances_saved
-	* \param dist_function distance function
-	*/
-	void CoverTree_kNN(const den_mat_t& coords_mat,
-		const ColumnBlocksView& chol_ip_cross_cov,
-		const vec_t& corr_diag,
-		const int start,
-		std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
-		std::map<int, std::vector<int>>& cover_tree,
-		int& level,
-		bool distances_saved,
-		string_t dist_function);
-
-	/*!
-	* \brief Find kNN
-	* \param i Index
-	* \param k number of neighbors
-	* \param levels depth of tree
-	* \param distances_saved
-	* \param coord Coordinates
-	* \param chol_ip_cross_cov inverse of Cholesky factor of inducing point matrix times cross covariance: Sigma_ip^-1/2 Sigma_cross_cov
-	* \param corr_diag The diagonal of Sigma - Sigma_nm Sigma_m^(-1) Sigma_mn
-	* \param re_comps_vecchia_cluster_i Container that collects the individual component models
-	* \param[out] neighbors_i
-	* \param[out] dist_of_neighbors_i
-	* \param cover_tree
-	* \param dist_function distance function
-	* \param first_candidate First index of the points in the tree
-	* \param end_candidates One past the last index of the points in the tree. The neighbors are searched among the points
-	*		of the tree with indices smaller than 'i', also if the search in the tree is replaced by a brute-force search
-	*/
-	void find_kNN_CoverTree(const int i,
-		const int k,
-		const int levels,
-		const bool distances_saved,
-		const den_mat_t& coords,
-		const ColumnBlocksView& chol_ip_cross_cov,
-		const vec_t& corr_diag,
-		std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
-		std::vector<int>& neighbors_i,
-		std::vector<double>& dist_of_neighbors_i,
-		const std::map<int, std::vector<int>>& cover_tree,
-		string_t dist_function,
-		int first_candidate,
-		int end_candidates);
-
-	/*!
 	* \brief Finds the nearest_neighbors among the previous observations
 	* \param coords Coordinates of observations
 	* \param num_data Number of observations
