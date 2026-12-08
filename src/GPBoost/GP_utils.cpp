@@ -7,6 +7,7 @@
 * Licensed under the Apache License Version 2.0. See LICENSE file in the project root for license information.
 */
 #include <GPBoost/GP_utils.h>
+#include <GPBoost/blas_backend.h>
 #include <GPBoost/utils.h>
 #include <GPBoost/phase_timer.h>
 #include <GPBoost/sparse_matrix_utils.h>
@@ -19,13 +20,39 @@
 
 namespace GPBoost {
 
-	// C = A * B, or C = A^T * B without forming A^T if 'transpose_A' is true
+	// C = A * B, or C = A^T * B without forming A^T if 'transpose_A' is true, with the registered BLAS library if there is one
 	static void MatmulDenseCPU(const den_mat_t& A, bool transpose_A, const den_mat_t& B, den_mat_t& C) {
+		// op(A) is m x k
+		int m = (int)A.rows();
+		int k = (int)A.cols();
 		if (transpose_A) {
-			CalcAtDB(A, nullptr, B, C);
+			std::swap(m, k);
+		}
+		CHECK(k == B.rows());
+		if (k > m) {
+			// sums of the products of chunks of the long inner dimension, whose number does not depend on the number of threads
+			if (transpose_A) {
+				CalcAtDB(A, nullptr, B, C);
+			}
+			else {
+				CalcAB(A, B, C);
+			}
+			return;
+		}
+		const int n = (int)B.cols();
+		C.resize(m, n);
+		// the leading dimensions of BLAS are at least 1, also for empty matrices
+		const int lda = std::max(1, (int)A.rows());
+		const int ldb = std::max(1, k);
+		const int ldc = std::max(1, m);
+		if (UseBLAS()) {
+			const double one = 1.;
+			const double zero = 0.;
+			DgemmBLAS(transpose_A ? "T" : "N", "N", &m, &n, &k, &one, A.data(), &lda, B.data(), &ldb, &zero, C.data(), &ldc);
 		}
 		else {
-			C = A * B;
+			// tiles of C in parallel, see GemmBuiltin(); Eigen's own product uses its threads less well
+			GemmBuiltin(transpose_A, false, m, n, k, 1., A.data(), lda, B.data(), ldb, 0., C.data(), ldc);
 		}
 	}
 

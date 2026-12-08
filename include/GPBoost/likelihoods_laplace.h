@@ -3516,6 +3516,21 @@ namespace GPBoost {
 	}//end CalcPrecisionDerivativeFSVATimes
 
 	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::CalcLowRankDerivativeTimes(const den_mat_t& cross_cov_grad,
+		const den_mat_t& sigma_ip_inv_cross_cov_T,
+		const den_mat_t& sigma_ip_grad,
+		const den_mat_t& sigma_ip_inv_cross_cov_T_X,
+		const den_mat_t& X,
+		den_mat_t& low_rank_deriv_X) const {
+		// d(C Sigma_ip^-1 C^T) X = dC Y + (Sigma_ip^-1 C^T)^T (dC^T X - dSigma_ip Y) with Y = Sigma_ip^-1 C^T X
+		den_mat_t dCt_X, second_term;
+		GPBoost::matmul(cross_cov_grad.transpose(), X, dCt_X, false);
+		GPBoost::matmul(cross_cov_grad, sigma_ip_inv_cross_cov_T_X, low_rank_deriv_X, false);
+		GPBoost::matmul(sigma_ip_inv_cross_cov_T.transpose(), dCt_X - sigma_ip_grad * sigma_ip_inv_cross_cov_T_X, second_term, false);
+		low_rank_deriv_X += second_term;
+	}//end CalcLowRankDerivativeTimes
+
+	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::CalcGradNegMargLikelihoodLaplaceApproxFSVA(const double* y_data,
 		const int* y_data_int,
 		const double* fixed_effects,
@@ -3670,8 +3685,9 @@ namespace GPBoost {
 					//den_mat_t sigma_ip_inv_sigma_cross_cov_preconditioner = chol_fact_sigma_ip_preconditioner.solve((*cross_cov_preconditioner).transpose());
 					den_mat_t sigma_ip_inv_sigma_cross_cov_preconditioner;
 					GPBoost::solve_linear_sys(chol_fact_sigma_ip_preconditioner, cross_cov_preconditioner_t, sigma_ip_inv_sigma_cross_cov_preconditioner, GPU_use);
-					den_mat_t sigma_ip_inv_cross_cov_preconditioner_PI_Z = sigma_ip_inv_sigma_cross_cov_preconditioner * PI_Z;
-					den_mat_t sigma_ip_inv_cross_cov_PI_Z = sigma_ip_inv_cross_cov_T_cluster_i * PI_Z;
+					den_mat_t sigma_ip_inv_cross_cov_preconditioner_PI_Z, sigma_ip_inv_cross_cov_PI_Z;
+					GPBoost::matmul(sigma_ip_inv_sigma_cross_cov_preconditioner, PI_Z, sigma_ip_inv_cross_cov_preconditioner_PI_Z, false);
+					GPBoost::matmul(sigma_ip_inv_cross_cov_T_cluster_i, PI_Z, sigma_ip_inv_cross_cov_PI_Z, false);
 					CHECK(re_comps_ip_cluster_i.size() == 1);
 					for (int j = 0; j < (int)re_comps_ip_cluster_i.size(); ++j) {
 						for (int ipar = 0; ipar < num_par; ++ipar) {
@@ -3695,10 +3711,9 @@ namespace GPBoost {
 									sigma_woodbury_grad, mode_, SigmaI_deriv_mode_mat);
 								SigmaI_deriv_mode = SigmaI_deriv_mode_mat.col(0);
 								explicit_derivative = 0.5 * (mode_.dot(SigmaI_deriv_mode));
-								den_mat_t PP_deriv_sample_vec = (*cross_cov_grad) * sigma_ip_inv_cross_cov_PI_Z + sigma_ip_inv_cross_cov_T_cluster_i.transpose() * ((*cross_cov_grad).transpose() * PI_Z) -
-									sigma_ip_inv_cross_cov_T_cluster_i.transpose() * (sigma_ip_grad * sigma_ip_inv_cross_cov_PI_Z);
-
-								den_mat_t SigmaI_deriv_sample_vec = PP_deriv_sample_vec;
+								den_mat_t SigmaI_deriv_sample_vec;
+								CalcLowRankDerivativeTimes(*cross_cov_grad, sigma_ip_inv_cross_cov_T_cluster_i, sigma_ip_grad, sigma_ip_inv_cross_cov_PI_Z,
+									PI_Z, SigmaI_deriv_sample_vec);
 #pragma omp parallel for schedule(static)  
 								for (int ii = 0; ii < num_rand_vec_trace_; ii++) {
 									SigmaI_deriv_sample_vec.col(ii) -= D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve((B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(SigmaI_deriv.Apply(D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve((B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(PI_Z.col(ii))))));
@@ -3711,9 +3726,9 @@ namespace GPBoost {
 								den_mat_t sigma_ip_preconditioner_grad = *(re_comps_ip_preconditioner_cluster_i[j]->GetZSigmaZtGrad(ipar, true, 0.));
 								JitterInducingPointsGrad(*(re_comps_ip_preconditioner_cluster_i[j]->GetZSigmaZt()), false, sigma_ip_preconditioner_grad);// the factorization has the jitter of 'JitterMultInducingPoints()'
 								// Variance reduction
-								den_mat_t P_grad_PI_Z = (*cross_cov_preconditioner_grad) * sigma_ip_inv_cross_cov_preconditioner_PI_Z +
-									sigma_ip_inv_sigma_cross_cov_preconditioner.transpose() * ((*cross_cov_preconditioner_grad).transpose() * PI_Z) -
-									sigma_ip_inv_sigma_cross_cov_preconditioner.transpose() * (sigma_ip_preconditioner_grad * sigma_ip_inv_cross_cov_preconditioner_PI_Z);
+								den_mat_t P_grad_PI_Z;
+								CalcLowRankDerivativeTimes(*cross_cov_preconditioner_grad, sigma_ip_inv_sigma_cross_cov_preconditioner, sigma_ip_preconditioner_grad,
+									sigma_ip_inv_cross_cov_preconditioner_PI_Z, PI_Z, P_grad_PI_Z);
 								vec_t diagonal_approx_preconditioner_grad_ = vec_t::Zero(dim_mode_);
 								if (re_comps_cross_cov_preconditioner_cluster_i[j]->VarianceOnDiagonal()) {
 									diagonal_approx_preconditioner_grad_.array() += sigma_ip_preconditioner_grad.coeffRef(0, 0);

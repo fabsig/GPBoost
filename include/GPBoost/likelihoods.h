@@ -9016,6 +9016,23 @@ namespace GPBoost {
 			den_mat_t& SigmaI_deriv_X) const;
 
 		/*!
+		* \brief Derivative of the low-rank matrix C Sigma_ip^-1 C^T with respect to a covariance parameter times X, where C is the
+		*		cross-covariance between the data and the inducing points and Sigma_ip the covariance matrix of the inducing points
+		* \param cross_cov_grad Derivative dC of C
+		* \param sigma_ip_inv_cross_cov_T Sigma_ip^-1 C^T
+		* \param sigma_ip_grad Derivative of Sigma_ip
+		* \param sigma_ip_inv_cross_cov_T_X Sigma_ip^-1 C^T X
+		* \param X Matrix with one row per data point
+		* \param[out] low_rank_deriv_X d(C Sigma_ip^-1 C^T) X
+		*/
+		void CalcLowRankDerivativeTimes(const den_mat_t& cross_cov_grad,
+			const den_mat_t& sigma_ip_inv_cross_cov_T,
+			const den_mat_t& sigma_ip_grad,
+			const den_mat_t& sigma_ip_inv_cross_cov_T_X,
+			const den_mat_t& X,
+			den_mat_t& low_rank_deriv_X) const;
+
+		/*!
 		* \brief Calculate dlog|Sigma W + I|/daux, using stochastic trace estimation and variance reduction.
 		* \param deriv_information_aux_par Negative third derivative of the log-likelihood with respect to (i) two times the location parameter and (ii) an additional parameter of the likelihood
 		* \param D_inv_plus_W_inv_diag Preconditioner "Sigma_inv_plus_BtWB": diagonal of (D^(-1) + W)^(-1)

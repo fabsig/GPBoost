@@ -1518,7 +1518,7 @@ namespace GPBoost {
 						// the factorization of the inducing point matrix has the jitter of 'JitterMultInducingPoints()'
 						JitterInducingPointsGrad(*(re_comps_ip_cluster_i[0]->GetZSigmaZt()), gauss_likelihood, sigma_ip_grad[ipar]);
 						CalcTranspose(*(re_comps_cross_cov_cluster_i[0]->GetZSigmaZtGrad(ipar, true, nugget_var)), sigma_cross_cov_gradT[ipar]);
-						sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar] = sigma_ip_grad[ipar] * sigma_ip_inv_cross_cov_T_cluster_i;
+						GPBoost::matmul(sigma_ip_grad[ipar], sigma_ip_inv_cross_cov_T_cluster_i, sigma_ip_grad_sigma_ip_inv_cross_cov_T_cluster_i[ipar], false);
 					}
 				}
 			}
