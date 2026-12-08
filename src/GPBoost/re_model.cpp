@@ -689,7 +689,7 @@ namespace GPBoost {
 				/*find_learning_rate_for_GPBoost_algo = */ false);
 		}
 		has_covariates_ = false;
-		covariance_matrix_has_been_factorized_ = true;
+		covariance_matrix_has_been_factorized_ = MaxIter() > 0;
 		model_has_been_estimated_ = true;
 		conditioning_data_has_been_set_ = false;
 		std_dev_cov_pars_calculated_ = false;
@@ -791,7 +791,7 @@ namespace GPBoost {
 		}
 		has_covariates_ = true;
 		coef_estimated_ = true;
-		covariance_matrix_has_been_factorized_ = true;
+		covariance_matrix_has_been_factorized_ = MaxIter() > 0;
 		model_has_been_estimated_ = true;
 		conditioning_data_has_been_set_ = false;
 		std_dev_cov_pars_calculated_ = false;
@@ -2128,6 +2128,16 @@ namespace GPBoost {
 
 	bool REModel::BoostingStateIsCurrent() const {
 		return boosting_state_is_current_;
+	}
+
+	int REModel::MaxIter() const {
+		if (matrix_format_ == "sp_mat_t") {
+			return re_model_sp_->max_iter_;
+		}
+		else if (matrix_format_ == "sp_mat_rm_t") {
+			return re_model_sp_rm_->max_iter_;
+		}
+		return re_model_den_->max_iter_;
 	}
 
 	void REModel::RestoreAuxParsBeforeEvaluation() {

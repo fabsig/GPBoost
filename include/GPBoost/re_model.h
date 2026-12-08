@@ -783,6 +783,12 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief Maximal number of iterations of the estimation. With 0, the estimation sets the parameters to their initial
+		*		values without factorizing the covariance matrix
+		*/
+		int MaxIter() const;
+
+		/*!
 		* \brief Replace 're_model' by a model with the same arguments of the constructor and other data, see 'SetConditioningData()'
 		*/
 		template <typename T_mat, typename T_chol>
