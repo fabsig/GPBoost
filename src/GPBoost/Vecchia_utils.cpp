@@ -961,40 +961,48 @@ namespace GPBoost {
 		}
 	}//end find_nearest_neighbors_Vecchia_FSA_fast
 
-	void find_nearest_neighbors_Vecchia(den_mat_t& dist,
-		int num_data,
-		int num_neighbors,
-		std::vector<std::vector<int>>& neighbors) {
-		CHECK((int)neighbors.size() == num_data);
-		CHECK((int)dist.rows() == num_data && (int)dist.cols() == num_data);
-		for (int i = 0; i < num_data; ++i) {
-			if (i > 0 && i <= num_neighbors) {
-				neighbors[i].resize(i);
-				for (int j = 0; j < i; ++j) {
-					neighbors[i][j] = j;
-				}
-			}
-			else if (i > num_neighbors) {
-				neighbors[i].resize(num_neighbors);
-			}
-		}
-		if (num_data > num_neighbors) {
-#pragma omp parallel for schedule(static)
-			for (int i = (num_neighbors + 1); i < num_data; ++i) {
-				std::vector<double> nn_dist(num_neighbors);
-				for (int j = 0; j < num_neighbors; ++j) {
-					nn_dist[j] = std::numeric_limits<double>::infinity();
-				}
-				for (int j = 0; j < i; ++j) {
-					if (dist(i, j) < nn_dist[num_neighbors - 1]) {
-						nn_dist[num_neighbors - 1] = dist(i, j);
-						neighbors[i][num_neighbors - 1] = j;
-						SortVectorsIncreasing<double>(nn_dist.data(), neighbors[i].data(), num_neighbors);
-					}
-				}
-			}
-		}
-	}//end find_nearest_neighbors_Vecchia
+	// Neighbor search with a precomputed matrix of all distances, not used
+//	/*!
+//	* \brief Finds the nearest_neighbors among the previous observations
+//	* \param dist Distance between all observations
+//	* \param num_data Number of observations
+//	* \param num_neighbors Maximal number of neighbors
+//	* \param[out] nearest_neighbor Vector with indices of nearest neighbors for every observations
+//	*/
+//	void find_nearest_neighbors_Vecchia(den_mat_t& dist,
+//		int num_data,
+//		int num_neighbors,
+//		std::vector<std::vector<int>>& neighbors) {
+//		CHECK((int)neighbors.size() == num_data);
+//		CHECK((int)dist.rows() == num_data && (int)dist.cols() == num_data);
+//		for (int i = 0; i < num_data; ++i) {
+//			if (i > 0 && i <= num_neighbors) {
+//				neighbors[i].resize(i);
+//				for (int j = 0; j < i; ++j) {
+//					neighbors[i][j] = j;
+//				}
+//			}
+//			else if (i > num_neighbors) {
+//				neighbors[i].resize(num_neighbors);
+//			}
+//		}
+//		if (num_data > num_neighbors) {
+//#pragma omp parallel for schedule(static)
+//			for (int i = (num_neighbors + 1); i < num_data; ++i) {
+//				std::vector<double> nn_dist(num_neighbors);
+//				for (int j = 0; j < num_neighbors; ++j) {
+//					nn_dist[j] = std::numeric_limits<double>::infinity();
+//				}
+//				for (int j = 0; j < i; ++j) {
+//					if (dist(i, j) < nn_dist[num_neighbors - 1]) {
+//						nn_dist[num_neighbors - 1] = dist(i, j);
+//						neighbors[i][num_neighbors - 1] = j;
+//						SortVectorsIncreasing<double>(nn_dist.data(), neighbors[i].data(), num_neighbors);
+//					}
+//				}
+//			}
+//		}
+//	}//end find_nearest_neighbors_Vecchia
 
 	void find_nearest_neighbors_Vecchia_fast(const den_mat_t& coords,
 		int num_data,

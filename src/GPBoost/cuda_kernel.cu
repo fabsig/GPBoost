@@ -538,9 +538,6 @@ namespace GPBoost {
         CUDA_CHECK(cudaMemset(d_has_duplicates, 0, sizeof(int)));
         int threads = 256;
         int blocks = (total_threads + threads - 1) / threads;
-        printf("Launching kernel with %d blocks, %d threads (n=%d)\n",
-            threads, blocks, total_threads);
-        fflush(stdout);
         // --- run neighbor kernel ---
         find_neighbors_kernel << <blocks, threads >> > (
             first_i,

@@ -216,18 +216,6 @@ namespace GPBoost {
 		bool GPU_use);
 
 	/*!
-	* \brief Finds the nearest_neighbors among the previous observations
-	* \param dist Distance between all observations
-	* \param num_data Number of observations
-	* \param num_neighbors Maximal number of neighbors
-	* \param[out] nearest_neighbor Vector with indices of nearest neighbors for every observations
-	*/
-	void find_nearest_neighbors_Vecchia(den_mat_t& dist,
-		int num_data,
-		int num_neighbors,
-		std::vector<std::vector<int>>& neighbors);
-
-	/*!
 	* \brief Finds the nearest neighbors among the previous observations, on the CPU with a k-d tree for up to 20 coordinates and otherwise
 	*		with the mean-distance-ordered search of Ra and Kim (1993). Among points with equal distances, the ones with smaller indices
 	*		are chosen, so that both searches find the same neighbors
