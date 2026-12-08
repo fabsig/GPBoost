@@ -529,16 +529,15 @@ namespace GPBoost {
 		den_mat_t& means);
 
 	/*
-	Calculate means based on data points and their cluster assignments.
+	One iteration of Lloyd's algorithm: every data point is assigned to its closest mean, and every mean is replaced by the mean of
+	its data points.
 	* \param data data coordinates
-	* \param  clusters index of the mean each data point is closest to
-	* \param[out] means data cluster means that determine the inducing points
-	* \param[out] indices indices of closest data points to means
+	* \param[out] clusters index of the mean each data point is closest to (the first one if several are equally close)
+	* \param[in,out] means data cluster means that determine the inducing points; a mean without data points is not changed
 	*/
 	void calculate_means(const den_mat_t& data,
 		vec_t& clusters,
-		den_mat_t& means,
-		vec_t& indices);
+		den_mat_t& means);
 
 	/*
 	This implementation of k-means uses [Lloyd's Algorithm](https://en.wikipedia.org/wiki/Lloyd%27s_algorithm)

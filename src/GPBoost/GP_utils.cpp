@@ -324,44 +324,66 @@ namespace GPBoost {
 
 	void calculate_means(const den_mat_t& data,
 		vec_t& clusters,
-		den_mat_t& means,
-		vec_t& indices) {
-		den_mat_t means_new(means.rows(), means.cols());
-		means_new.setZero();
-#pragma omp parallel for schedule(static)
-		for (int i = 0; i < data.rows(); ++i) {
-			clusters[i] = 0;
-			double smallest_distance = (data(i, Eigen::all) - means(0, Eigen::all)).lpNorm<2>();
-			for (int j = 1; j < means.rows(); ++j) {
-				double distance = (data(i, Eigen::all) - means(j, Eigen::all)).lpNorm<2>();
-				if (distance < smallest_distance) {
-					smallest_distance = distance;
-					clusters[i] = j;
-				}
+		den_mat_t& means) {
+		const int num_data = (int)data.rows();
+		const int num_means = (int)means.rows();
+		const int dim = (int)data.cols();
+		// the means one after another, so that the distances of a data point to them are calculated in contiguous memory
+		std::vector<double> means_by_row((size_t)num_means * dim);
+		for (int j = 0; j < num_means; ++j) {
+			for (int c = 0; c < dim; ++c) {
+				means_by_row[(size_t)j * dim + c] = means(j, c);
 			}
 		}
-#pragma omp parallel for schedule(static)
-		for (int i = 0; i < means.rows(); ++i) {
-			double smallest_distance = (data(0, Eigen::all) - means(i, Eigen::all)).lpNorm<2>();
-			indices[i] = 0;
-			int count = 0;
-			if (clusters(0) == i) {
-				means_new(i, Eigen::all) += data(0, Eigen::all);
-				count += 1;
-			}
-			for (int j = 1; j < data.rows(); ++j) {
-				double distance = (data(j, Eigen::all) - means(i, Eigen::all)).lpNorm<2>();
-				if (distance < smallest_distance) {
-					smallest_distance = distance;
-					indices[i] = j;
+#pragma omp parallel
+		{
+			std::vector<double> point(dim);
+#pragma omp for schedule(static)
+			for (int i = 0; i < num_data; ++i) {
+				for (int c = 0; c < dim; ++c) {
+					point[c] = data(i, c);
 				}
-				if (clusters(j) == i) {
-					means_new(i, Eigen::all) += data(j, Eigen::all);
-					count += 1;
+				int closest = 0;
+				double smallest_squared_distance = 0.;
+				double smallest_distance = 0.;
+				for (int j = 0; j < num_means; ++j) {
+					const double* mean = means_by_row.data() + (size_t)j * dim;
+					// the squares are summed in the order of the coordinates, as in Eigen's norm() of a row
+					double squared_distance = 0.;
+					for (int c = 0; c < dim; ++c) {
+						const double difference = point[c] - mean[c];
+						const double square = difference * difference;
+						squared_distance += square;
+					}
+					// The closest mean is the first one with the smallest distance, i.e., square root of the squared distance. A
+					//	smaller distance has a smaller squared distance, so the square root is only needed for those
+					if (j == 0) {
+						smallest_squared_distance = squared_distance;
+						smallest_distance = std::sqrt(squared_distance);
+					}
+					else if (squared_distance < smallest_squared_distance) {
+						const double distance = std::sqrt(squared_distance);
+						if (distance < smallest_distance) {
+							smallest_squared_distance = squared_distance;
+							smallest_distance = distance;
+							closest = j;
+						}
+					}
 				}
+				clusters[i] = closest;
 			}
-			if (count > 0) {
-				means(i, Eigen::all) = means_new(i, Eigen::all) / count;
+		}
+		// the sums of the clusters, with the data points added in their order
+		den_mat_t sums = den_mat_t::Zero(num_means, dim);
+		std::vector<int> counts(num_means, 0);
+		for (int i = 0; i < num_data; ++i) {
+			const int j = (int)clusters[i];
+			sums.row(j) += data.row(i);
+			counts[j] += 1;
+		}
+		for (int j = 0; j < num_means; ++j) {
+			if (counts[j] > 0) {
+				means.row(j) = sums.row(j) / counts[j];
 			}
 		}
 	}//end calculate_means
@@ -381,14 +403,12 @@ namespace GPBoost {
 		old_means.setZero();
 		den_mat_t old_old_means = old_means;
 		vec_t clusters(data.rows());
-		vec_t indices_interim(k);
-		indices_interim.setZero();
 		// Calculate new means until convergence is reached or we hit the maximum iteration count
 		int count = 0;
 		do {
 			old_old_means = old_means;
 			old_means = means;
-			calculate_means(data, clusters, means, indices_interim);
+			calculate_means(data, clusters, means);
 			count += 1;
 		} while ((means != old_means && means != old_old_means)
 			&& !(max_it == count));
