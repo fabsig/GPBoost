@@ -60,6 +60,13 @@ namespace GPBoost {
 		int num_running_calls = 0;
 		int num_threads_outside_calls = 0;
 
+		// Largest number of threads that GPBoost sets for OpenBLAS with its own threads, 0 if there is no such limit. OpenBLAS
+		//	before version 0.3.29 can crash (segmentation fault) in the next multithreaded call if its number of threads is
+		//	raised above the number it started with: it crashed with 0.3.27 and 0.3.28, the versions of scipy 1.14 and 1.15, and
+		//	not with 0.3.29 and 0.3.31. For these versions, this is the number of threads that OpenBLAS has when it is registered
+		int max_num_threads_openblas = 0;
+		std::atomic<bool> openblas_thread_limit_reported(false);
+
 		// Calls with fewer floating point operations use a single thread of OpenBLAS or MKL, since starting more threads
 		// costs more than they gain. For the Cholesky factorization, the break-even point is at about n = 800 on
 		// a laptop with six performance cores, both for OpenBLAS with its own threads and with OpenMP
@@ -146,12 +153,22 @@ namespace GPBoost {
 
 		/*!
 		* \brief Calls a routine of the registered library with a single thread or with the number of threads of OpenMP,
-		*		depending on the number of floating point operations. Accelerate uses its own choice
+		*		depending on the number of floating point operations, and with at most 'max_num_threads_openblas' threads of
+		*		OpenBLAS if this limit is set. Accelerate uses its own choice
 		*/
 		template <typename Call>
 		void CallWithThreads(double flops, const Call& call) {
-			const int num_threads = flops < MIN_FLOPS_MULTIPLE_THREADS ? 1 : omp_get_max_threads();
+			int num_threads = flops < MIN_FLOPS_MULTIPLE_THREADS ? 1 : omp_get_max_threads();
 			if (blas_threading == OPENBLAS_PTHREADS) {
+				if (max_num_threads_openblas > 0 && num_threads > max_num_threads_openblas) {
+					num_threads = max_num_threads_openblas;
+					if (!openblas_thread_limit_reported.exchange(true)) {
+						Log::REInfo("GPBoost uses at most %d thread(s) of OpenBLAS, the number that OpenBLAS started with (e.g., "
+							"OPENBLAS_NUM_THREADS), since OpenBLAS before version 0.3.29 can crash when its number of threads is "
+							"raised. Version 0.3.29 or later (e.g., in scipy 1.16 or later) uses the threads of GPBoost ",
+							max_num_threads_openblas);
+					}
+				}
 				// OpenBLAS's own threads: their number is a setting of the whole process. It is restored afterwards, so that
 				// other users of the library in the process (e.g., scipy) are not affected, also by concurrent calls
 				{
@@ -202,6 +219,56 @@ namespace GPBoost {
 			blas = functions;
 			blas_description = description;
 			blas_threading = threading;
+			max_num_threads_openblas = 0;
+		}
+
+		/*!
+		* \brief True if OpenBLAS can crash when its number of threads is raised above the number it started with, see
+		*		'max_num_threads_openblas': versions before 0.3.29, and versions that cannot be read from the configuration
+		* \param config Configuration of OpenBLAS, e.g., "OpenBLAS 0.3.27.dev DYNAMIC_ARCH NO_AFFINITY SkylakeX MAX_THREADS=64"
+		*/
+		bool OpenBLASCrashesWithMoreThreads(const std::string& config) {
+			const std::string prefix = "OpenBLAS ";
+			if (config.compare(0, prefix.size(), prefix) != 0) {
+				return true;
+			}
+			char* end;
+			const long major = std::strtol(config.c_str() + prefix.size(), &end, 10);
+			if (*end != '.') {
+				return true;
+			}
+			const long minor = std::strtol(end + 1, &end, 10);
+			if (*end != '.') {
+				return true;
+			}
+			const long patch = std::strtol(end + 1, &end, 10);
+			return major == 0 && (minor < 3 || (minor == 3 && patch < 29));
+		}
+
+		bool ReadEnvironmentChoosesBuiltin() {
+			const char* value = std::getenv("GPBOOST_BLAS");
+			if (value == nullptr) {
+				return false;
+			}
+			std::string value_lower(value);
+			for (char& c : value_lower) {
+				c = (char)std::tolower((unsigned char)c);
+			}
+			if (value_lower != "builtin" && value_lower != "auto") {
+				Log::REWarning("The value '%s' of the environment variable GPBOOST_BLAS is ignored. Use 'auto' or 'builtin' ",
+					value);
+			}
+			return value_lower == "builtin";
+		}
+
+		/*!
+		* \brief True if the environment variable GPBOOST_BLAS is "builtin" (in any case). GPBoost then registers no BLAS library
+		*		and uses its own code, also after 'SetBLAS("auto")'. The variable is read once, when GPBoost first tries to
+		*		register a library, so that an invalid value is reported only once
+		*/
+		bool EnvironmentChoosesBuiltin() {
+			static const bool builtin = ReadEnvironmentChoosesBuiltin();
+			return builtin;
 		}
 
 		/*!
@@ -343,6 +410,9 @@ namespace GPBoost {
 	}  // namespace
 
 	bool LoadBLAS(const std::string& library_path) {
+		if (EnvironmentChoosesBuiltin()) {
+			return false;
+		}
 		LibraryHandle library = OpenLibrary(library_path);
 		if (library == nullptr) {
 			return false;
@@ -357,7 +427,13 @@ namespace GPBoost {
 
 	void SetOpenBLAS(const OpenBLASFunctions& functions) {
 		CHECK(IsComplete(functions));
+		if (EnvironmentChoosesBuiltin()) {
+			return;
+		}
 		RegisterLibrary(functions, functions.get_config(), functions.get_parallel());
+		if (blas_threading == OPENBLAS_PTHREADS && OpenBLASCrashesWithMoreThreads(blas_description)) {
+			max_num_threads_openblas = functions.get_num_threads();
+		}
 	}
 
 	void SetBLAS(const std::string& choice) {

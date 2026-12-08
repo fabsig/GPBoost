@@ -145,6 +145,16 @@ jobs:
         run: |
           pytest -q --junit-xml=python-test-results.xml tests/python_package_test
 
+      # OpenBLAS before version 0.3.29 crashes when its number of threads is raised above the one it
+      # started with, so GPBoost does not raise it for these versions, see 'max_num_threads_openblas' in
+      # src/GPBoost/blas_backend.cpp. The BLAS tests are therefore also run with scipy 1.15, whose
+      # OpenBLAS is 0.3.28
+      - name: Run the BLAS tests with OpenBLAS 0.3.28 (scipy 1.15)
+        run: |
+          python -m pip install "scipy==1.15.3"
+          python -c "import gpboost; blas = gpboost.get_blas(); print('BLAS:', blas); assert blas.startswith('OpenBLAS 0.3.28'), blas"
+          pytest -q tests/python_package_test/test_blas.py
+
       - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v7

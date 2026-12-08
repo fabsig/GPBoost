@@ -1419,6 +1419,13 @@ SEXP GPB_SetConditioningData_R(SEXP handle,
 	return R_NilValue;
 }
 
+SEXP GPB_SetConditioningDataHasBeenSet_R(SEXP handle) {
+	R_API_BEGIN();
+	CHECK_CALL(GPB_SetConditioningDataHasBeenSet(R_ExternalPtrAddr(handle)));
+	R_API_END();
+	return R_NilValue;
+}
+
 SEXP GPB_GetLikelihoodName_R(SEXP handle) {
 	SEXP ret;
 	std::vector<char> inner_char_buf(128);
@@ -1665,6 +1672,7 @@ static const R_CallMethodDef CallEntries[] = {
   {"GPB_CheckNumSimulatedVectorsPred_R", (DL_FUNC)&GPB_CheckNumSimulatedVectorsPred_R, 9},
   {"GPB_PredictREModelTrainingDataRandomEffects_R", (DL_FUNC)&GPB_PredictREModelTrainingDataRandomEffects_R, 6},
   {"GPB_SetConditioningData_R"        , (DL_FUNC)&GPB_SetConditioningData_R        , 13},
+  {"GPB_SetConditioningDataHasBeenSet_R", (DL_FUNC)&GPB_SetConditioningDataHasBeenSet_R, 1},
   {"GPB_GetLikelihoodName_R"          , (DL_FUNC)&GPB_GetLikelihoodName_R          , 1},
   {"GPB_GetOptimizerCovPars_R"        , (DL_FUNC)&GPB_GetOptimizerCovPars_R        , 1},
   {"GPB_GetOptimizerCoef_R"           , (DL_FUNC)&GPB_GetOptimizerCoef_R           , 1},

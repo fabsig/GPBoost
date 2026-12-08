@@ -826,6 +826,13 @@ Booster <- R6::R6Class(
           stop("set_conditioning_data.gpb.Booster: ", sQuote("gp_coords"), " is missing")
         }
         data <- private$add_fidelity_feature(data, gp_coords)
+      } else {
+        # Models saved with versions before 1.8.0 do not contain the number of features
+        num_features_train <- private$num_features_train()
+        if (!is.null(num_features_train) && ncol(data) != num_features_train) {
+          stop("set_conditioning_data.gpb.Booster: Number of columns of ", sQuote("data"), " (", ncol(data),
+               ") does not match the number of features of the Booster (", num_features_train, ")")
+        }
       }
       # The fixed effects of the tree ensemble at the new data are passed to the gp_model when making predictions
       private$gp_model$.__enclos_env__$private$replace_conditioning_data(

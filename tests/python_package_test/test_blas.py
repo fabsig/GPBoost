@@ -1,5 +1,8 @@
 # coding: utf-8
 """Tests of the BLAS library that is used for dense matrix calculations."""
+import os
+import subprocess
+import sys
 import threading
 
 import numpy as np
@@ -19,6 +22,21 @@ def restore_blas(blas_before):
         gpb.set_blas("auto")
 
 
+def run_in_new_process(code, environment_variables):
+    """Run Python code in a new process and return its output.
+
+    GPBoost and OpenBLAS read the environment variables GPBOOST_BLAS and OPENBLAS_NUM_THREADS when
+    they are loaded, so they are set for a new process.
+    """
+    env = {name: value for name, value in os.environ.items()
+           if name not in ("GPBOOST_BLAS", "OPENBLAS_NUM_THREADS")}
+    env.update(environment_variables)
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                            timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
 def test_blas_can_be_queried_and_switched_off():
     blas_before = gpb.get_blas()
     try:
@@ -33,6 +51,36 @@ def test_blas_can_be_queried_and_switched_off():
             gpb.set_blas(1)
     finally:
         restore_blas(blas_before)
+
+
+def test_environment_variable_keeps_gpboost_from_using_a_blas_library():
+    code = "import gpboost as gpb; print(gpb.get_blas()); gpb.set_blas('auto'); print(gpb.get_blas())"
+    assert run_in_new_process(code, {"GPBOOST_BLAS": "builtin"}).splitlines()[-2:] == ["builtin", "builtin"]
+    # "auto" is the default, and other values are ignored with a warning
+    blas_default = run_in_new_process(code, {}).splitlines()[-1]
+    assert run_in_new_process(code, {"GPBOOST_BLAS": "auto"}).splitlines()[-1] == blas_default
+    output_invalid_value = run_in_new_process(code, {"GPBOOST_BLAS": "openblas"})
+    assert output_invalid_value.splitlines()[-1] == blas_default
+    assert "environment variable GPBOOST_BLAS is ignored" in output_invalid_value
+
+
+def test_openblas_that_started_with_fewer_threads_than_the_model_uses():
+    # OpenBLAS before version 0.3.29 (e.g., the one of scipy 1.15) crashes with a segmentation fault when its
+    # number of threads is raised above the one it started with, so GPBoost does not raise it for these
+    # versions. The model uses four threads, more than the one of OpenBLAS also on a machine with fewer cores,
+    # and n = 900 is large enough that OpenBLAS uses the threads of the model for the Cholesky factorization
+    code = "\n".join([
+        "import numpy as np",
+        "import gpboost as gpb",
+        "rng = np.random.default_rng(1)",
+        "n = 900",
+        "gp_model = gpb.GPModel(gp_coords=rng.uniform(size=(n, 2)), cov_function='exponential',",
+        "                       num_parallel_threads=4)",
+        "print(repr(gp_model.neg_log_likelihood(cov_pars=np.array([0.5, 1., 0.2]), y=rng.normal(size=n))))",
+    ])
+    nll_one_openblas_thread = float(run_in_new_process(code, {"OPENBLAS_NUM_THREADS": "1"}).splitlines()[-1])
+    nll = float(run_in_new_process(code, {}).splitlines()[-1])
+    assert abs(nll_one_openblas_thread - nll) / abs(nll) < 1e-10
 
 
 def test_blas_library_and_builtin_code_agree_for_an_exact_gaussian_process():

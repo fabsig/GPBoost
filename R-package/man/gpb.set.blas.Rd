@@ -17,7 +17,10 @@ This function does not return anything
 Sets whether GPBoost uses a BLAS library (OpenBLAS, MKL, or Accelerate), if one is
              available, or its own code for dense matrix calculations, see \code{\link{gpb.get.blas}}.
              The two give slightly different results due to rounding, and the results of a BLAS
-             library can also differ slightly between types of CPUs.
+             library can also differ slightly between types of CPUs. If the environment variable
+             \code{GPBOOST_BLAS} is \code{"builtin"} when the package is loaded, GPBoost uses no BLAS
+             library at all, also not after \code{gpb.set.blas("auto")}, e.g., to avoid a crash of a
+             BLAS library.
 }
 \examples{
 gpb.set.blas("builtin")

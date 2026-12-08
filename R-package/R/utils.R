@@ -497,7 +497,10 @@ gpb.suppress.num.threads.message <- function() {
 #'              dense parts, e.g., for Vecchia approximations with non-Gaussian likelihoods and for crossed
 #'              grouped random effects. OpenBLAS and MKL use the number of threads of GPBoost, see
 #'              \code{\link{gpb.set.num.threads}}, whereas Accelerate chooses its number of threads
-#'              itself. The library is not used in calculations that GPBoost itself runs in parallel.
+#'              itself. OpenBLAS before version 0.3.29 uses at most the number of threads it started with
+#'              (e.g., \code{OPENBLAS_NUM_THREADS}), since these versions can crash when their number of
+#'              threads is raised. The library is not used in calculations that GPBoost itself runs in
+#'              parallel.
 #' @return A \code{character} of length one: the configuration of OpenBLAS as reported by OpenBLAS
 #'         (version, build options, and CPU type), the version of MKL, or \code{"Accelerate"}, and
 #'         \code{"builtin"} if GPBoost uses its own code
@@ -514,7 +517,10 @@ gpb.get.blas <- function() {
 #' @description Sets whether GPBoost uses a BLAS library (OpenBLAS, MKL, or Accelerate), if one is
 #'              available, or its own code for dense matrix calculations, see \code{\link{gpb.get.blas}}.
 #'              The two give slightly different results due to rounding, and the results of a BLAS
-#'              library can also differ slightly between types of CPUs.
+#'              library can also differ slightly between types of CPUs. If the environment variable
+#'              \code{GPBOOST_BLAS} is \code{"builtin"} when the package is loaded, GPBoost uses no BLAS
+#'              library at all, also not after \code{gpb.set.blas("auto")}, e.g., to avoid a crash of a
+#'              BLAS library.
 #' @param blas A \code{character}: \code{"auto"} uses the BLAS library if one is available, which is
 #'             the default when the package is loaded, and \code{"builtin"} uses GPBoost's own code
 #' @return This function does not return anything
