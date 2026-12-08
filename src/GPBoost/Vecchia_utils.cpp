@@ -862,6 +862,10 @@ namespace GPBoost {
 				[[maybe_unused]] int start_dim = 0;
 				int dist_funct = 0;
 				if (covfct == "space_time_gneiting") {
+					// the GPU kernel uses alpha, nu, and beta and not their internal parameters (see 'GneitingUnitParFromInternal' in cov_fcts.h)
+					pars[3] = GneitingUnitParFromInternal(pars[3]);
+					pars[4] = GneitingNuFromInternal(pars[4]);
+					pars[5] = GneitingUnitParFromInternal(pars[5]);
 					cov_fct_shape = pars[4];
 					start_dim = 1;
 					dist_funct = 2;

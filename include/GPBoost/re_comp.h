@@ -225,9 +225,11 @@ namespace GPBoost {
 		*		smoothness parameter at its upper bound
 		* \param[out] pars Covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is
+		* \param initial_values If true, pars are the initial values of an estimation (see 'CovFunction::CapPars()')
 		*/
 		virtual void CapCovPars(vec_t& pars,
-			const int* estimate_par_index) const = 0;
+			const int* estimate_par_index,
+			bool initial_values) const = 0;
 
 	protected:
 		/*! \brief Number of data points */
@@ -768,7 +770,8 @@ namespace GPBoost {
 		}
 
 		void CapCovPars(vec_t& ,
-			const int* ) const override { }
+			const int* ,
+			bool ) const override { }
 
 	private:
 		/*! \brief Number of groups */
@@ -1919,17 +1922,9 @@ namespace GPBoost {
 		}
 
 		void CapCovPars(vec_t& pars,
-			const int* estimate_par_index) const override {
-			cov_function_->CapPars(pars, estimate_par_index);
-		}
-
-		/*!
-		* \brief Set whether the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and delta are on the
-		*		natural scale (see 'CovFunction::SetGradNaturalScaleGneiting')
-		* \param grad_natural_scale If true, the gradients w.r.t. alpha, beta, and delta are on the natural scale
-		*/
-		void SetGradNaturalScaleGneiting(bool grad_natural_scale) {
-			cov_function_->SetGradNaturalScaleGneiting(grad_natural_scale);
+			const int* estimate_par_index,
+			bool initial_values) const override {
+			cov_function_->CapPars(pars, estimate_par_index, initial_values);
 		}
 
 	private:

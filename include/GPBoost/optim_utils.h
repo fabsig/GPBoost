@@ -109,6 +109,7 @@ namespace GPBoost {
 			else {
 				cov_pars = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 			}
+			re_model_templ_->SetFixedCovPars(objfn_data->cov_pars_, objfn_data->profile_out_error_variance_ ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 			if (re_model_templ_->EstimateAuxPars()) {
 				aux_pars = pars.segment(num_cov_pars_optim + num_coef, num_aux_pars).array().exp().matrix();
 				aux_pars_ptr = aux_pars.data();
@@ -212,68 +213,6 @@ namespace GPBoost {
 		return neg_log_likelihood;
 	} // end EvalLLforOptimLib
 
-	/*! \brief Initial values of alpha and beta of the 'space_time_gneiting' covariance function are at least this far from 0 and 1 in the coordinates of 'GneitingCovParsToOptimCoords' */
-	const double GNEITING_OPTIM_UNIT_MARGIN = 1e-3;
-
-	/*!
-	* \brief Coordinates in which the 'lbfgs' optimizer works on the covariance parameters q = (eta, a, c, alpha, nu, beta, delta) of a
-	*		'space_time_gneiting' GP (see 'UseGneitingOptimCoords' in re_model_template.h), where eta = sigma2 / nugget for a Gaussian
-	*		likelihood with a profiled-out nugget and eta = sigma2 otherwise:
-	*		phi = (log(eta), log(a), log(c), asin(sqrt(alpha)), log(nu) - log(1 - nu / nu_max), asin(sqrt(beta)), log(delta)),
-	*		i.e., alpha = sin(phi_3)^2 and beta = sin(phi_5)^2 in [0, 1], and nu = nu_max / (1 + nu_max * exp(-phi_4)) < nu_max, where
-	*		nu_max = 'MAX_ESTIMATED_MATERN_SHAPE' (cov_fcts.h). On the log-scale, the optimizer can move alpha and beta beyond 1 and nu
-	*		beyond nu_max, where these parameters are capped (see 'CapPars' in cov_fcts.h) and the likelihood does not change with them,
-	*		and the line search then often fails. Since 0 and 1 are stationary points of sin^2, initial values of alpha and beta are
-	*		moved into [margin, 1 - margin], and initial values of nu into (0, 0.99 * nu_max]
-	* \param q Covariance parameters (eta, a, c, alpha, nu, beta, delta)
-	* \param[out] phi Optimizer coordinates
-	*/
-	inline void GneitingCovParsToOptimCoords(const vec_t& q,
-		vec_t& phi) {
-		CHECK((int)q.size() == 7);
-		const double alpha = std::min(std::max(q[3], GNEITING_OPTIM_UNIT_MARGIN), 1. - GNEITING_OPTIM_UNIT_MARGIN);
-		const double beta = std::min(std::max(q[5], GNEITING_OPTIM_UNIT_MARGIN), 1. - GNEITING_OPTIM_UNIT_MARGIN);
-		const double nu = std::min(q[4], 0.99 * MAX_ESTIMATED_MATERN_SHAPE);
-		phi = vec_t(7);
-		phi[0] = std::log(q[0]);
-		phi[1] = std::log(q[1]);
-		phi[2] = std::log(q[2]);
-		phi[3] = std::asin(std::sqrt(alpha));
-		phi[4] = std::log(nu) - std::log1p(-nu / MAX_ESTIMATED_MATERN_SHAPE);
-		phi[5] = std::asin(std::sqrt(beta));
-		phi[6] = std::log(q[6]);
-	}//end GneitingCovParsToOptimCoords
-
-	/*!
-	* \brief Covariance parameters q = (eta, a, c, alpha, nu, beta, delta) of the optimizer coordinates phi of 'GneitingCovParsToOptimCoords',
-	*		and the derivatives of q~ = (log(eta), log(a), log(c), alpha, log(nu), beta, delta) w.r.t. phi (the Jacobian is diagonal). The
-	*		gradient w.r.t. phi is the gradient w.r.t. q~ times these derivatives. The gradients w.r.t. alpha, beta, and delta are on the
-	*		natural scale (see 'SetGradNaturalScaleGneiting' in re_model_template.h) since beta can be zero
-	* \param phi Optimizer coordinates
-	* \param[out] q Covariance parameters
-	* \param[out] jac Derivatives of q~ w.r.t. phi
-	* \return False if q is not in the parameter space, i.e., if it is not finite or if eta, a, c, alpha, nu, or delta is zero
-	*		(underflow)
-	*/
-	inline bool GneitingCovParsFromOptimCoords(const vec_t& phi,
-		vec_t& q,
-		vec_t& jac) {
-		CHECK((int)phi.size() == 7);
-		const double sin_alpha = std::sin(phi[3]), sin_beta = std::sin(phi[5]);
-		const double delta = std::exp(phi[6]);
-		// nu = nu_max / (1 + nu_max * exp(-phi_4)) without overflow
-		const double nu = phi[4] > std::log(MAX_ESTIMATED_MATERN_SHAPE) ? MAX_ESTIMATED_MATERN_SHAPE / (1. + MAX_ESTIMATED_MATERN_SHAPE * std::exp(-phi[4])) :
-			std::exp(phi[4]) / (1. + std::exp(phi[4]) / MAX_ESTIMATED_MATERN_SHAPE);
-		q = vec_t(7);
-		q << std::exp(phi[0]), std::exp(phi[1]), std::exp(phi[2]), sin_alpha * sin_alpha, nu, sin_beta * sin_beta, delta;
-		jac = vec_t(7);
-		jac << 1., 1., 1., std::sin(2. * phi[3]), 1. - nu / MAX_ESTIMATED_MATERN_SHAPE, std::sin(2. * phi[5]), delta;
-		if (!q.allFinite() || !jac.allFinite()) {
-			return(false);
-		}
-		return(q[0] > 0. && q[1] > 0. && q[2] > 0. && q[3] > 0. && q[4] > 0. && q[6] > 0.);
-	}//end GneitingCovParsFromOptimCoords
-
 	template<typename T_mat, typename T_chol>
 	class EvalLLforLBFGSpp {
 	public:
@@ -290,22 +229,19 @@ namespace GPBoost {
 		double sigma2_lo_;// error variance at the best point found so far in a line search (see 'SaveProfiledOutVariablesLo()')
 		vec_t beta_lo_;// linear regression coefficients at the best point found so far in a line search (see 'SaveProfiledOutVariablesLo()')
 		bool profiled_out_variables_lo_have_been_set_ = false;
-		bool gneiting_coords_;// If true, the covariance parameters are in the coordinates of 'GneitingCovParsToOptimCoords' instead of on the log-scale
 
 		EvalLLforLBFGSpp(REModelTemplate<T_mat, T_chol>* re_model_templ,
 			const double* fixed_effects,
 			bool learn_cov_aux_pars,
 			const vec_t& cov_pars,
 			bool profile_out_error_variance,
-			bool profile_out_regression_coef,
-			bool gneiting_coords = false) {
+			bool profile_out_regression_coef) {
 			re_model_templ_ = re_model_templ;
 			fixed_effects_ = fixed_effects;
 			learn_cov_aux_pars_ = learn_cov_aux_pars;
 			cov_pars_ = cov_pars;
 			profile_out_error_variance_ = profile_out_error_variance;
 			profile_out_regression_coef_ = profile_out_regression_coef;
-			gneiting_coords_ = gneiting_coords && learn_cov_aux_pars;
 			if (profile_out_error_variance_) {
 				CHECK(re_model_templ_->IsGaussLikelihood());
 			}
@@ -338,28 +274,9 @@ namespace GPBoost {
 				num_coef = re_model_templ_->GetNumCoef();
 			}
 			CHECK((int)pars.size() == num_cov_pars_optim + num_coef + num_aux_pars);
-			vec_t jac_gneiting;// derivatives of the covariance parameters w.r.t. the optimizer coordinates (only if 'gneiting_coords_')
 			// Extract covariance parameters, regression coefficients, and additional likelihood parameters from pars vector
 			if (learn_cov_aux_pars_) {
-				if (gneiting_coords_) {
-					vec_t cov_pars_gneiting;
-					const bool in_par_space = GneitingCovParsFromOptimCoords(pars.segment(0, num_cov_pars_optim), cov_pars_gneiting, jac_gneiting);
-					if (profile_out_error_variance_) {
-						cov_pars = vec_t(num_cov_pars_optim + 1);
-						cov_pars[0] = re_model_templ_->Sigma2();//nugget effect
-						cov_pars.segment(1, num_cov_pars_optim) = cov_pars_gneiting;
-					}
-					else {
-						cov_pars = cov_pars_gneiting;
-					}
-					if (!in_par_space) {// the line search backtracks; nothing is evaluated such that the modes and profiled-out variables do not change
-						if (calc_gradient) {
-							gradient.setConstant(std::numeric_limits<double>::quiet_NaN());
-						}
-						return(std::numeric_limits<double>::infinity());
-					}
-				}
-				else if (profile_out_error_variance_) {
+				if (profile_out_error_variance_) {
 					cov_pars = vec_t(num_cov_pars_optim + 1);
 					cov_pars[0] = re_model_templ_->Sigma2();//nugget effect
 					cov_pars.segment(1, num_cov_pars_optim) = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
@@ -367,6 +284,7 @@ namespace GPBoost {
 				else {
 					cov_pars = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 				}
+				re_model_templ_->SetFixedCovPars(cov_pars_, profile_out_error_variance_ ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 				if (re_model_templ_->EstimateAuxPars()) {
 					aux_pars = pars.segment(num_cov_pars_optim + num_coef, num_aux_pars).array().exp().matrix();
 					re_model_templ_->SetAuxPars(aux_pars.data());
@@ -430,9 +348,6 @@ namespace GPBoost {
 					grad_cov, grad_beta, gradient_contains_error_var, false, fixed_effects_ptr, false);//note: fixed_effects_ptr is only used for non-Gaussian likelihood
 				if (learn_cov_aux_pars_) {
 					gradient.segment(0, num_cov_pars_optim) = grad_cov.segment(0, num_cov_pars_optim);
-					if (gneiting_coords_) {
-						gradient.segment(0, num_cov_pars_optim) = gradient.segment(0, num_cov_pars_optim).cwiseProduct(jac_gneiting);//chain rule
-					}
 				}
 				if (estimate_coef_using_bfgs) {
 					gradient.segment(num_cov_pars_optim, num_coef) = grad_beta;
@@ -644,6 +559,7 @@ namespace GPBoost {
 				else {
 					cov_pars = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 				}
+				re_model_templ_->SetFixedCovPars(cov_pars_, profile_out_error_variance_ ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 				if (re_model_templ_->EstimateAuxPars()) {
 					aux_pars = pars.segment(num_cov_pars_optim + num_coef, num_aux_pars).array().exp().matrix();
 					aux_pars_ptr = aux_pars.data();
@@ -652,11 +568,6 @@ namespace GPBoost {
 			else {
 				cov_pars = cov_pars_;
 				aux_pars_ptr = re_model_templ_->GetAuxPars();
-			}
-			if (gneiting_coords_) {
-				vec_t cov_pars_gneiting, jac_unused;
-				GneitingCovParsFromOptimCoords(pars.segment(0, num_cov_pars_optim), cov_pars_gneiting, jac_unused);
-				cov_pars.segment(profile_out_error_variance_ ? 1 : 0, num_cov_pars_optim) = cov_pars_gneiting;
 			}
 			if (estimate_coef_using_bfgs) {
 				beta = pars.segment(num_cov_pars_optim, num_coef);
@@ -719,32 +630,6 @@ namespace GPBoost {
 		}//end GetMaximalLearningRate
 
 	};//end EvalLLforLBFGSpp
-
-	/*!
-	* \brief While an object of this class exists, the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and
-	*		delta are on the natural scale (see 'SetGradNaturalScaleGneiting' in re_model_template.h). The log-scale is restored when it
-	*		is destroyed, also if an exception is thrown, since, e.g., standard errors assume the log-scale
-	*/
-	template<typename T_mat, typename T_chol>
-	class GradNaturalScaleGneitingGuard {
-	public:
-		GradNaturalScaleGneitingGuard(REModelTemplate<T_mat, T_chol>* re_model_templ,
-			bool active) : re_model_templ_(re_model_templ), active_(active) {
-			if (active_) {
-				re_model_templ_->SetGradNaturalScaleGneiting(true);
-			}
-		}
-		~GradNaturalScaleGneitingGuard() {
-			if (active_) {
-				re_model_templ_->SetGradNaturalScaleGneiting(false);
-			}
-		}
-		GradNaturalScaleGneitingGuard(const GradNaturalScaleGneitingGuard&) = delete;
-		GradNaturalScaleGneitingGuard& operator=(const GradNaturalScaleGneitingGuard&) = delete;
-	private:
-		REModelTemplate<T_mat, T_chol>* re_model_templ_;
-		bool active_;
-	};
 
 	/*!
 	* \brief Find minimum for parameters using an external optimization library (OptimLib)
@@ -836,6 +721,11 @@ namespace GPBoost {
 			else {
 				pars_init.segment(0, num_cov_pars_optim) = cov_pars.segment(0, num_cov_pars_optim).array().log().matrix();//transform to log-scale
 			}
+			for (int i = 0; i < num_cov_pars_optim; ++i) {//parameters that are not estimated are not log-transformed, see 'SetFixedCovPars' in re_model_template.h
+				if (!re_model_templ->CovParIsEstimated(i + (profile_out_error_variance ? 1 : 0))) {
+					pars_init[i] = 0.;//not used
+				}
+			}
 			if (re_model_templ->EstimateAuxPars()) {
 				for (int i = 0; i < num_aux_pars; ++i) {
 					pars_init[num_cov_pars_optim + num_coef + i] = std::log(aux_pars[i]);//transform to log-scale
@@ -844,14 +734,6 @@ namespace GPBoost {
 		}
 		if (has_covariates && !profile_out_regression_coef) {
 			pars_init.segment(num_cov_pars_optim, num_coef) = beta;//regresion coefficients
-		}
-		// For a single 'space_time_gneiting' GP, 'lbfgs' works on the covariance parameters in the coordinates of 'GneitingCovParsToOptimCoords'
-		const bool gneiting_coords = learn_cov_aux_pars && optimizer == "lbfgs" && re_model_templ->UseGneitingOptimCoords(profile_out_error_variance);
-		if (gneiting_coords) {
-			CHECK(num_cov_pars_optim == 7);
-			vec_t phi_init;
-			GneitingCovParsToOptimCoords(cov_pars.segment(profile_out_error_variance ? 1 : 0, num_cov_pars_optim), phi_init);
-			pars_init.segment(0, num_cov_pars_optim) = phi_init;
 		}
 		//Do optimization
 		optim::algo_settings_t settings;
@@ -893,8 +775,7 @@ namespace GPBoost {
 			param_LBFGSpp.m = m_lbfgs;
 			param_LBFGSpp.initial_step_factor = initial_step_factor;
 			EvalLLforLBFGSpp<T_mat, T_chol> ll_fun(re_model_templ, fixed_effects, learn_cov_aux_pars,
-				cov_pars.segment(0, num_cov_par), profile_out_error_variance, profile_out_regression_coef, gneiting_coords);
-			GradNaturalScaleGneitingGuard<T_mat, T_chol> grad_natural_scale_guard(re_model_templ, gneiting_coords);
+				cov_pars.segment(0, num_cov_par), profile_out_error_variance, profile_out_regression_coef);
 			// A single run of lbfgs can terminate without having converged, in particular when the line search fails
 			//	(this happens, e.g., for non-smooth approximate marginal likelihoods). 'max_num_restarts_lbfgs' restarts
 			//	are then done from the current parameters with a re-initialized approximate Hessian (the first search
@@ -1011,15 +892,11 @@ namespace GPBoost {
 			else {
 				cov_pars.segment(0, num_cov_par) = pars_init.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 			}
+			re_model_templ->SetFixedCovPars(opt_data.cov_pars_, profile_out_error_variance ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 			if (re_model_templ->EstimateAuxPars()) {
 				for (int i = 0; i < num_aux_pars; ++i) {
 					cov_pars[num_cov_par + i] = std::exp(pars_init[num_cov_pars_optim + num_coef + i]);//back-transform to original scale
 				}
-			}
-			if (gneiting_coords) {
-				vec_t cov_pars_gneiting, jac_unused;
-				GneitingCovParsFromOptimCoords(pars_init.segment(0, num_cov_pars_optim), cov_pars_gneiting, jac_unused);
-				cov_pars.segment(profile_out_error_variance ? 1 : 0, num_cov_pars_optim) = cov_pars_gneiting;
 			}
 		}
 		if (has_covariates && !profile_out_regression_coef) {

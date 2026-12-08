@@ -830,49 +830,6 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Indicates whether the covariance parameters are optimized by 'lbfgs' in the coordinates of 'GneitingCovParsToOptimCoords'
-		*		(optim_utils.h) instead of on the log-scale. This is the case for a single 'space_time_gneiting' GP without other
-		*		random effects (gp_approx = "none" or "vecchia") when all covariance parameters are estimated. 'OptimExternal'
-		*		uses these coordinates only with 'lbfgs' and not with 'lbfgs_linesearch_nocedal_wright': outside the parameter space,
-		*		the coordinates return +Inf, which the backtracking line search of 'lbfgs' handles with a shorter step, and they have
-		*		been tested with this line search only
-		* \param profile_out_error_variance If true, the error variance (nugget effect) is profiled out
-		*/
-		bool UseGneitingOptimCoords(bool profile_out_error_variance) const {
-			if (num_comps_total_ != 1 || num_gp_total_ != 1 || num_sets_re_ != 1 || (gp_approx_ != "none" && gp_approx_ != "vecchia")) {
-				return(false);
-			}
-			if (CovFunctionName() != "space_time_gneiting") {
-				return(false);
-			}
-			if (gauss_likelihood_ && !profile_out_error_variance) {
-				return(false);
-			}
-			return(std::all_of(estimate_cov_par_index_.begin(), estimate_cov_par_index_.end(), [](int x) { return x > 0; }));
-		}
-
-		/*!
-		* \brief Set whether the gradients of the 'space_time_gneiting' covariance function w.r.t. alpha, beta, and delta are on the
-		*		natural scale (see 'CovFunction::SetGradNaturalScaleGneiting')
-		* \param grad_natural_scale If true, the gradients w.r.t. alpha, beta, and delta are on the natural scale
-		*/
-		void SetGradNaturalScaleGneiting(bool grad_natural_scale) {
-			for (const auto& cluster_i : unique_clusters_) {
-				for (int j = 0; j < num_comps_total_; ++j) {
-					if (gp_approx_ == "vecchia") {
-						GetForCluster(re_comps_vecchia_, cluster_i, 0)[j]->SetGradNaturalScaleGneiting(grad_natural_scale);
-					}
-					else {
-						std::shared_ptr<RECompGP<T_mat>> re_comp_gp = std::dynamic_pointer_cast<RECompGP<T_mat>>(GetForCluster(re_comps_, cluster_i, 0)[j]);
-						if (re_comp_gp) {
-							re_comp_gp->SetGradNaturalScaleGneiting(grad_natural_scale);
-						}
-					}
-				}
-			}
-		}
-
-		/*!
 		* \brief Reset the modes of the Laplace approximations to zero (does nothing for a Gaussian likelihood).
 		*		This is used, e.g., for restarts of the optimizer ('max_num_restarts_lbfgs') to make sure that
 		*		the modes are not warm-started differently in different restarts
@@ -1493,7 +1450,7 @@ namespace GPBoost {
 			}
 			// The optimization starts from the capped values: beyond a cap, the objective function does not change with a parameter
 			vec_t init_cov_pars_capped = Eigen::Map<const vec_t>(init_cov_pars, num_cov_par_);
-			CapCovPars(init_cov_pars_capped);
+			CapCovPars(init_cov_pars_capped, true);
 			vec_t cov_aux_pars = vec_t(num_cov_par_estimate);
 			cov_aux_pars.segment(0, num_cov_par_) = init_cov_pars_capped;
 			if (gauss_likelihood_) {
@@ -1801,7 +1758,7 @@ namespace GPBoost {
 						if (optimizer_cov_pars_ == "bfgs_optim_lib" || optimizer_cov_pars_ == "lbfgs" || optimizer_cov_pars_ == "lbfgs_linesearch_nocedal_wright") {
 							if (learn_covariance_parameters) {
 								for (int i = 0; i < (int)cov_aux_pars.size(); ++i) {
-									if (std::isnan(cov_aux_pars[i]) || std::isinf(cov_aux_pars[i])) {
+									if (CovParIsEstimated(i) && (std::isnan(cov_aux_pars[i]) || std::isinf(cov_aux_pars[i]))) {//parameters that are not estimated can be infinite (see 'SetFixedCovPars')
 										na_or_inf_occurred = true;
 									}
 								}
@@ -2060,7 +2017,7 @@ namespace GPBoost {
 						else {
 							if (learn_covariance_parameters) {
 								for (int i = 0; i < (int)cov_aux_pars.size(); ++i) {
-									if (std::isnan(cov_aux_pars[i]) || std::isinf(cov_aux_pars[i])) {
+									if (CovParIsEstimated(i) && (std::isnan(cov_aux_pars[i]) || std::isinf(cov_aux_pars[i]))) {//parameters that are not estimated can be infinite (see 'SetFixedCovPars')
 										na_or_inf_occurred = true;
 										terminate_optim = true;
 									}
@@ -3240,6 +3197,34 @@ namespace GPBoost {
 		*/
 		int GetNumCovPar() {
 			return num_cov_par_;
+		}
+
+		/*!
+		* \brief True if the covariance parameter 'par_index' is estimated, false if it is held fixed (see 'estimate_cov_par_index')
+		* \param par_index Index of a covariance parameter, the nugget effect variance of a Gaussian likelihood having the index 0
+		*/
+		bool CovParIsEstimated(int par_index) const {
+			return(par_index >= (int)estimate_cov_par_index_.size() || estimate_cov_par_index_[par_index] > 0);
+		}
+
+		/*!
+		* \brief Set the covariance parameters that are not estimated to their values in 'cov_pars_fixed'. The optimizers work on the
+		*		logarithm of the covariance parameters (on the transformed scale, see 'TransformCovPars'), but not of those that are not
+		*		estimated: these keep their values, which can thus also be zero, infinite, or negative on the transformed scale (e.g.,
+		*		beta = 0 or 1, alpha = 1, or a smoothness nu >= 'MAX_ESTIMATED_MATERN_SHAPE' of the 'space_time_gneiting' covariance
+		*		function), where the logarithm is not finite or not defined
+		* \param cov_pars_fixed Covariance parameters from which the values of the parameters that are not estimated are taken
+		* \param first_par Index of the first covariance parameter that is set (1 if the error variance is profiled out, else 0)
+		* \param[out] cov_pars Covariance parameters (possibly followed by auxiliary parameters, which are not changed)
+		*/
+		void SetFixedCovPars(const vec_t& cov_pars_fixed,
+			int first_par,
+			vec_t& cov_pars) const {
+			for (int i = first_par; i < num_cov_par_ && i < (int)cov_pars.size(); ++i) {
+				if (!CovParIsEstimated(i)) {
+					cov_pars[i] = cov_pars_fixed[i];
+				}
+			}
 		}
 
 		/*!
@@ -10146,8 +10131,10 @@ namespace GPBoost {
 		*		smoothness parameter at its upper bound. The optimizers do not know such bounds (e.g., alpha and beta <= 1 for
 		*		'space_time_gneiting'), and the returned estimates should be the values that have been used
 		* \param[out] cov_pars Covariance parameters (on transformed scale)
+		* \param initial_values If true, cov_pars are the initial values of an estimation (see 'CovFunction::CapPars()')
 		*/
-		void CapCovPars(vec_t& cov_pars) {
+		void CapCovPars(vec_t& cov_pars,
+			bool initial_values = false) {
 			CHECK(cov_pars.size() == num_cov_par_);
 			CHECK((int)estimate_cov_par_index_.size() == num_cov_par_);
 			for (int igp = 0; igp < num_sets_re_; ++igp) {
@@ -10157,16 +10144,16 @@ namespace GPBoost {
 					vec_t pars = cov_pars.segment(ind_first_par, num_par_comp);
 					const int* estimate_par_index = estimate_cov_par_index_.data() + ind_first_par;
 					if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
-						GetForCluster(re_comps_ip_, unique_clusters_[0], igp)[j]->CapCovPars(pars, estimate_par_index);
+						GetForCluster(re_comps_ip_, unique_clusters_[0], igp)[j]->CapCovPars(pars, estimate_par_index, initial_values);
 					}
 					else if (gp_approx_ == "vecchia" && !grouped_RE_and_vecchia_GP_) {
-						GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[j]->CapCovPars(pars, estimate_par_index);
+						GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[j]->CapCovPars(pars, estimate_par_index, initial_values);
 					}
 					else if (grouped_RE_and_vecchia_GP_ && j == (num_comps_total_ - 1)) {
-						GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[0]->CapCovPars(pars, estimate_par_index);
+						GetForCluster(re_comps_vecchia_, unique_clusters_[0], igp)[0]->CapCovPars(pars, estimate_par_index, initial_values);
 					}
 					else {
-						GetForCluster(re_comps_, unique_clusters_[0], igp)[j]->CapCovPars(pars, estimate_par_index);
+						GetForCluster(re_comps_, unique_clusters_[0], igp)[j]->CapCovPars(pars, estimate_par_index, initial_values);
 					}
 					cov_pars.segment(ind_first_par, num_par_comp) = pars;
 				}
@@ -10549,6 +10536,7 @@ namespace GPBoost {
 				}
 				if (armijo_condition_ && use_nesterov_acc) {
 					vec_t delta_pars = cov_aux_pars.array().log().matrix() - cov_pars_after_grad_aux.array().log().matrix();//gradient steps / update is done on log-scale
+					SetFixedCovPars(vec_t::Zero(delta_pars.size()), 0, delta_pars);//parameters that are not estimated are not log-transformed and do not change
 					vec_t delta_cov_pars;
 					if (profile_out_error_variance_) {
 						delta_cov_pars = delta_pars.segment(1, num_grad_cov_par);
@@ -10841,12 +10829,14 @@ namespace GPBoost {
 				else {
 					cov_pars_new = (cov_pars.array().log() - update.array()).exp().matrix();//make update on log-scale
 				}
+				SetFixedCovPars(cov_pars, profile_out_error_variance_ ? 1 : 0, cov_pars_new);//parameters that are not estimated are not log-transformed
 				ApplyGaussianNuggetLowerBound(cov_pars_new, "updating Gaussian covariance parameters");
 				// Apply Nesterov acceleration
 				if (use_nesterov_acc) {
 					cov_pars_after_grad_aux = cov_pars_new;
 					ApplyMomentumStep(it, cov_pars_after_grad_aux, cov_pars_after_grad_aux_lag1, cov_pars_new, acc_rate_cov,
 						nesterov_schedule_version, profile_out_error_variance_, momentum_offset, true);
+					SetFixedCovPars(cov_pars_after_grad_aux, profile_out_error_variance_ ? 1 : 0, cov_pars_new);
 					// Note: (i) cov_pars_after_grad_aux and cov_pars_after_grad_aux_lag1 correspond to the parameters obtained after calculating the gradient before applying acceleration
 					//		 (ii) cov_pars (below this) are the parameters obtained after applying acceleration (and cov_pars_lag1 is simply the value of the previous iteration)
 					// We first apply a gradient step and then an acceleration step (and not the other way aroung) since this is computationally more efficient 
@@ -13244,6 +13234,11 @@ namespace GPBoost {
 			vec_t pars_change1, pars_change2, grad_change1, grad_change2;
 			vec_t unused_dummy;
 			for (int i = 0; i < length_grad; ++i) {
+				if (!CovParIsEstimated(i + offset) && !std::isfinite(log_pars[i + offset])) {
+					// a parameter that is not estimated can be zero, infinite, or negative (see 'SetFixedCovPars'), and its row is not needed
+					H.row(i).setZero();
+					continue;
+				}
 				// cov_aux_pars plus / minus delta
 				pars_change1 = cov_aux_pars;
 				pars_change2 = cov_aux_pars;
