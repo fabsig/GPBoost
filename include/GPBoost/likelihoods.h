@@ -8985,6 +8985,29 @@ namespace GPBoost {
 			const vec_t& D_inv_diag) const;
 
 		/*!
+		* \brief Derivative of the precision matrix Sigma^-1 = P - P C M^-1 C^T P of a full-scale Vecchia approximation with respect to
+		*		a covariance parameter times X, where P = B^T D^-1 B is the precision matrix of the Vecchia approximation of the residual
+		*		process, C the cross-covariance between the data and the inducing points, and M = Sigma_ip + C^T P C. P is applied as
+		*		B^T D^-1 (B X) instead of being formed, since it has several times the non-zeros of B
+		* \param SigmaI_deriv Derivative dP of P
+		* \param cross_cov C
+		* \param cross_cov_grad Derivative dC of C
+		* \param Bt_D_inv_B_cross_cov P C
+		* \param chol_fact_sigma_woodbury Cholesky factor of M
+		* \param sigma_woodbury_grad Derivative dM of M
+		* \param X Matrix with one row per data point
+		* \param[out] SigmaI_deriv_X dSigma^-1 X
+		*/
+		void CalcPrecisionDerivativeFSVATimes(const VecchiaPrecisionDerivative& SigmaI_deriv,
+			const den_mat_t& cross_cov,
+			const den_mat_t& cross_cov_grad,
+			const den_mat_t& Bt_D_inv_B_cross_cov,
+			const chol_den_mat_t& chol_fact_sigma_woodbury,
+			const den_mat_t& sigma_woodbury_grad,
+			const Eigen::Ref<const den_mat_t>& X,
+			den_mat_t& SigmaI_deriv_X) const;
+
+		/*!
 		* \brief Calculate dlog|Sigma W + I|/daux, using stochastic trace estimation and variance reduction.
 		* \param deriv_information_aux_par Negative third derivative of the log-likelihood with respect to (i) two times the location parameter and (ii) an additional parameter of the likelihood
 		* \param D_inv_plus_W_inv_diag Preconditioner "Sigma_inv_plus_BtWB": diagonal of (D^(-1) + W)^(-1)
