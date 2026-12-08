@@ -731,8 +731,9 @@ namespace GPBoost {
 	/*!
 	* \brief Score type of the brute-force search on the GPU for the correlations of the covariance function of 're_comp', see
 	*		'find_nearest_neighbors_bruteforce_GPU', or 0 if the GPU does not implement this covariance function. It implements the
-	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5 and the 'space_time_gneiting'
-	*		covariance function with nu = 0.5, 1.5, or 2.5
+	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5. The correlation-based neighbors of
+	*		the 'space_time_gneiting' and the 'ar1_mf_' covariance functions are searched on the CPU, whose k-d trees are much
+	*		faster than the comparison of all pairs of points on the GPU
 	* \param coords Coordinates
 	* \param[out] cov_pars Covariance parameters for the GPU
 	* \param[out] half_integer_order Smoothness parameter minus 0.5
@@ -744,20 +745,10 @@ namespace GPBoost {
 		int& half_integer_order,
 		den_mat_t& coords_scaled) {
 		const string_t cov_fct = re_comp.CovFunctionName();
-		const vec_t& pars = re_comp.CovPars();
-		int score_type;
-		double shape;
-		if (cov_fct == "matern" || cov_fct == "matern_ard" || cov_fct == "matern_space_time") {
-			score_type = 1;
-			shape = re_comp.CovFunctionShape();
-		}
-		else if (cov_fct == "space_time_gneiting") {
-			score_type = 2;
-			shape = pars[4];
-		}
-		else {
+		if (cov_fct != "matern" && cov_fct != "matern_ard" && cov_fct != "matern_space_time") {
 			return 0;
 		}
+		const double shape = re_comp.CovFunctionShape();
 		if (TwoNumbersAreEqual<double>(shape, 0.5)) {
 			half_integer_order = 0;
 		}
@@ -770,10 +761,8 @@ namespace GPBoost {
 		else {
 			return 0;
 		}
-		if (score_type == 2) {
-			cov_pars = pars;
-		}
-		else if (re_comp.UseScaledCoordinates()) {
+		const vec_t& pars = re_comp.CovPars();
+		if (re_comp.UseScaledCoordinates()) {
 			// the covariances of the scaled coordinates have the range parameter 1, see 'CalculateCovMat'
 			re_comp.ScaleCoordinates(pars, coords, coords_scaled);
 			cov_pars = vec_t(2);
@@ -782,7 +771,7 @@ namespace GPBoost {
 		else {
 			cov_pars = pars.head(2);
 		}
-		return score_type;
+		return 1;
 	}//end CorrelationScoreTypeGPU
 #endif
 
@@ -1085,18 +1074,17 @@ namespace GPBoost {
 		//	the algorithm of Ra and Kim (1993), which is faster for many coordinates
 		const int max_dim_kd_tree = 20;
 		const bool use_kd_tree = dim_coords <= max_dim_kd_tree;
-		// On the GPU, the nearest neighbors are searched with the algorithm of Ra and Kim for fewer coordinates than this and
-		//	otherwise by comparing all pairs of points
-		const int min_dim_GPU_brute_force = 10;
-		const bool use_GPU_search = GPU_use && neighbor_selection == "nearest";
-		const bool use_GPU_brute_force = use_GPU_search && dim_coords >= min_dim_GPU_brute_force;
+		// The GPU compares all pairs of points, which is faster than the searches on the CPU from this number of coordinates
+		//	on (n = 10^6, RTX 4090 against 16 threads of an EPYC 9554)
+		const int min_dim_GPU_search = 12;
+		const bool use_GPU_search = GPU_use && neighbor_selection == "nearest" && dim_coords >= min_dim_GPU_search;
 		//For the algorithm of Ra and Kim: sort along the sum of the coordinates or, if the sums hardly vary, along another direction
 		std::vector<double> coords_sum;
 		std::vector<int> sort_sum;
 		std::vector<int> sort_inv_sum;
 		double bound_factor = 0.;
 		double projection_error = 0.;
-		if (!use_kd_tree || (use_GPU_search && !use_GPU_brute_force)) {
+		if (!use_kd_tree) {
 			bound_factor = ProjectCoordinatesNeighborSearch(coords, true, coords_sum);
 			// The projections are sums of 'dim_coords' products of the coordinates with numbers of absolute value at most one
 			projection_error = 2. * (dim_coords + 1) * std::numeric_limits<double>::epsilon() *
@@ -1141,20 +1129,11 @@ namespace GPBoost {
 			// The GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
 			int first_i_GPU = num_data;
 #ifdef USE_CUDA_GP
-			if (use_GPU_search && first_i < num_data) {
-				bool success;
-				if (use_GPU_brute_force) {
-					// the CPU searches the neighbors of the first points, which have few candidates
-					first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
-					success = find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0,
-						vec_t(), 0, vec_t(), den_mat_t(), start_at, neighbors);
-				}
-				else {
-					first_i_GPU = first_i;
-					success = find_nearest_neighbors_Vecchia_fast_GPU(coords, num_data, num_neighbors, first_i, start_at, end_search_at,
-						bound_factor, projection_error, sort_sum, sort_inv_sum, coords_sum, neighbors);
-				}
-				if (!success) {
+			if (use_GPU_search) {
+				// the CPU searches the neighbors of the first points, which have few candidates
+				first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
+				if (!find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0, vec_t(), 0,
+					vec_t(), den_mat_t(), start_at, neighbors)) {
 					Log::REDebug("The neighbor search on the GPU failed, the neighbors are searched on the CPU");
 					first_i_GPU = num_data;
 				}
@@ -1208,8 +1187,7 @@ namespace GPBoost {
 					}
 					else {
 						find_nearest_neighbors_fast_internal(i, num_data, num_search, end_search_at, bound_factor, projection_error,
-							coords_row_major.data(), dim_coords, sort_sum.data(), sort_inv_sum.data(), coords_sum.data(), neighbors_found,
-							nn_square_dist.data());
+							coords_row_major.data(), dim_coords, sort_sum, sort_inv_sum, coords_sum, neighbors_found, nn_square_dist.data());
 					}
 					if (search_close_neighbors) {
 						std::copy(neighbors_i.begin(), neighbors_i.begin() + num_nearest_neighbors, neighbors[i - start_at].begin());
@@ -1342,6 +1320,69 @@ namespace GPBoost {
 		}
 		check_has_duplicates = duplicate_check_result;
 	}//end find_nearest_neighbors_Vecchia_fast_AR1Aware
+
+	void find_nearest_neighbors_fast_internal(const int i,
+		const int num_data,
+		const int num_nearest_neighbors,
+		const int end_search_at,
+		const double bound_factor,
+		const double projection_error,
+		const double* coords,
+		const int dim_coords,
+		const std::vector<int>& sort_sum,
+		const std::vector<int>& sort_inv_sum,
+		const std::vector<double>& coords_sum,
+		int* neighbors_i,
+		double* nn_square_dist) {
+		for (int j = 0; j < num_nearest_neighbors; ++j) {
+			neighbors_i[j] = std::numeric_limits<int>::max();
+			nn_square_dist[j] = std::numeric_limits<double>::infinity();
+		}
+		const double* coords_i = &coords[(size_t)i * dim_coords];
+		// bound of the relative rounding errors of the squared distances and of the products in the comparison
+		const double rel_error_bound = 1. + 4. * (dim_coords + 4) * std::numeric_limits<double>::epsilon();
+		bool down = true;
+		bool up = true;
+		int up_i = sort_inv_sum[i];
+		int down_i = sort_inv_sum[i];
+		while (up || down) {
+			if (down_i == 0) {
+				down = false;
+			}
+			if (up_i == (num_data - 1)) {
+				up = false;
+			}
+			if (down) {
+				down_i--;
+				//counting is done on the sorted scale, but the index on the orignal scale needs to be (i) smaller than 'i' in order to be a neighbor (ii) and also below or equal the largest potential neighbor 'end_search_at'
+				const int candidate = sort_sum[down_i];
+				if (candidate < i && candidate <= end_search_at) {
+					const double min_diff_sum = std::abs(coords_sum[candidate] - coords_sum[i]) - projection_error;
+					if (min_diff_sum > 0. && min_diff_sum * min_diff_sum > rel_error_bound * bound_factor * nn_square_dist[num_nearest_neighbors - 1]) {
+						down = false;
+					}
+					else {
+						InsertNeighbor(SquaredDistance(&coords[(size_t)candidate * dim_coords], coords_i, dim_coords),
+							candidate, num_nearest_neighbors, neighbors_i, nn_square_dist);
+					}
+				}
+			}//end down
+			if (up) {
+				up_i++;
+				const int candidate = sort_sum[up_i];
+				if (candidate < i && candidate <= end_search_at) {
+					const double min_diff_sum = std::abs(coords_sum[candidate] - coords_sum[i]) - projection_error;
+					if (min_diff_sum > 0. && min_diff_sum * min_diff_sum > rel_error_bound * bound_factor * nn_square_dist[num_nearest_neighbors - 1]) {
+						up = false;
+					}
+					else {
+						InsertNeighbor(SquaredDistance(&coords[(size_t)candidate * dim_coords], coords_i, dim_coords),
+							candidate, num_nearest_neighbors, neighbors_i, nn_square_dist);
+					}
+				}
+			}//end up
+		}//end while (up || down)
+	}//end find_nearest_neighbors_fast_internal
 
 	void CalcZOuterZObsNeighbors(const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
 		const std::vector<std::vector<int>>& nearest_neighbors_cluster_i,

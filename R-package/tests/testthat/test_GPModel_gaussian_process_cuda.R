@@ -138,14 +138,16 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   })
 
   test_that("Neighbor searches on the GPU find the same neighbors as on the CPU", {
-    # With GPU_use = TRUE, a CUDA build searches the Vecchia neighbors of the later points on the GPU, and the
-    # likelihood and the predictions are then the same as without the GPU. The grid and the lattice have many equal
-    # distances, which both searches break by the index. In builds without CUDA, both models run on the CPU
+    # With GPU_use = TRUE, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
+    # the largest residual correlations of VIF for the later points on the GPU, and the likelihood and the predictions
+    # are then the same as without the GPU. The other cases are searched on the CPU in both models. The grid and the
+    # lattice have many equal distances, which all searches break by the index. In builds without CUDA, both models run
+    # on the CPU
     n_nb <- 1500
     n_all <- n_nb + 50
     grid <- as.matrix(expand.grid((0:39) / 40, (0:39) / 40))
     coords_grid <- grid[order(sim_rand_unif(n = nrow(grid), init_c = 0.53))[1:n_all], ]
-    coords_lattice <- matrix(floor(4 * sim_rand_unif(n = 12 * n_all, init_c = 0.61)), ncol = 12)
+    coords_lattice <- matrix(floor(4 * sim_rand_unif(n = 20 * n_all, init_c = 0.61)), ncol = 20)
     coords_unif <- matrix(sim_rand_unif(n = 2 * n_all, init_c = 0.29), ncol = 2)
     coords_space_time <- cbind(ceiling(20 * sim_rand_unif(n = n_all, init_c = 0.83)), coords_unif)
     cases <- list(

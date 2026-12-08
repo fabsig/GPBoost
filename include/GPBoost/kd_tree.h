@@ -9,9 +9,6 @@
 #ifndef GPB_KD_TREE_H_
 #define GPB_KD_TREE_H_
 
-#include <cfloat>
-#include <climits>
-#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -73,83 +70,6 @@ namespace GPBoost {
 		scores[t] = score;
 		neighbors[t] = index;
 	}
-
-	/*!
-	* \brief Nearest neighbors of point i among the points before it (and not after 'end_search_at') with the algorithm of Ra and
-	*		Kim (1993), on the CPU and on the GPU. Ties are broken by the index as in the k-d tree, see 'InsertNeighbor'
-	* \param bound_factor The candidates are visited in the order of 'coords_sum' until the squared difference to 'coords_sum[i]'
-	*		exceeds 'bound_factor' times the largest squared distance among the neighbors, see 'ProjectCoordinatesNeighborSearch'.
-	*		The absolute difference is first reduced by 'projection_error' and the squared distance enlarged by its rounding
-	*		error, such that rounding does not drop a candidate that is as near as the farthest neighbor, e.g., on a grid
-	* \param projection_error Bound of the rounding errors of the differences of 'coords_sum'
-	* \param coords Coordinates ('num_data' x 'dim_coords', row-major)
-	* \param sort_sum Indices of the points sorted by 'coords_sum'
-	* \param sort_inv_sum Positions of the points in 'sort_sum'
-	* \param[out] neighbors_i Indices of the neighbors (length 'num_nearest_neighbors'), sorted by increasing squared distance and index
-	* \param[out] nn_square_dist Squared distances of the neighbors (length 'num_nearest_neighbors')
-	*/
-	GPB_HOST_DEVICE inline void find_nearest_neighbors_fast_internal(const int i,
-		const int num_data,
-		const int num_nearest_neighbors,
-		const int end_search_at,
-		const double bound_factor,
-		const double projection_error,
-		const double* coords,
-		const int dim_coords,
-		const int* sort_sum,
-		const int* sort_inv_sum,
-		const double* coords_sum,
-		int* neighbors_i,
-		double* nn_square_dist) {
-		for (int j = 0; j < num_nearest_neighbors; ++j) {
-			neighbors_i[j] = INT_MAX;
-			nn_square_dist[j] = INFINITY;
-		}
-		const double* coords_i = &coords[(std::size_t)i * dim_coords];
-		// bound of the relative rounding errors of the squared distances and of the products in the comparison
-		const double rel_error_bound = 1. + 4. * (dim_coords + 4) * DBL_EPSILON;
-		bool down = true;
-		bool up = true;
-		int up_i = sort_inv_sum[i];
-		int down_i = sort_inv_sum[i];
-		while (up || down) {
-			if (down_i == 0) {
-				down = false;
-			}
-			if (up_i == (num_data - 1)) {
-				up = false;
-			}
-			if (down) {
-				down_i--;
-				//counting is done on the sorted scale, but the index on the orignal scale needs to be (i) smaller than 'i' in order to be a neighbor (ii) and also below or equal the largest potential neighbor 'end_search_at'
-				const int candidate = sort_sum[down_i];
-				if (candidate < i && candidate <= end_search_at) {
-					const double min_diff_sum = fabs(coords_sum[candidate] - coords_sum[i]) - projection_error;
-					if (min_diff_sum > 0. && min_diff_sum * min_diff_sum > rel_error_bound * bound_factor * nn_square_dist[num_nearest_neighbors - 1]) {
-						down = false;
-					}
-					else {
-						InsertNeighbor(SquaredDistance(&coords[(std::size_t)candidate * dim_coords], coords_i, dim_coords),
-							candidate, num_nearest_neighbors, neighbors_i, nn_square_dist);
-					}
-				}
-			}//end down
-			if (up) {
-				up_i++;
-				const int candidate = sort_sum[up_i];
-				if (candidate < i && candidate <= end_search_at) {
-					const double min_diff_sum = fabs(coords_sum[candidate] - coords_sum[i]) - projection_error;
-					if (min_diff_sum > 0. && min_diff_sum * min_diff_sum > rel_error_bound * bound_factor * nn_square_dist[num_nearest_neighbors - 1]) {
-						up = false;
-					}
-					else {
-						InsertNeighbor(SquaredDistance(&coords[(std::size_t)candidate * dim_coords], coords_i, dim_coords),
-							candidate, num_nearest_neighbors, neighbors_i, nn_square_dist);
-					}
-				}
-			}//end up
-		}//end while (up || down)
-	}//end find_nearest_neighbors_fast_internal
 
 	/*!
 	* \brief k-d tree for the k points with the smallest scores (e.g., the squared distances to a query point) among the points

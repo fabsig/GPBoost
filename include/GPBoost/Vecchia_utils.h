@@ -83,17 +83,17 @@ namespace GPBoost {
 	/*!
 	* \brief Brute-force search on the GPU for the neighbors of the points i = first_i, ..., num_data - 1 among the points
 	*		j < min(i, num_candidates): the nearest neighbors ('score_type' 0) or the neighbors with the largest correlations, or
-	*		residual correlations if 'chol_ip_cross_cov' has rows, of a Matern covariance function ('score_type' 1) or of the
-	*		'space_time_gneiting' covariance function ('score_type' 2). The scores and the order of ties are those of the searches
-	*		on the CPU, see 'FindCorrelationNeighborsBruteForce' and 'InsertNeighbor'
+	*		residual correlations if 'chol_ip_cross_cov' has rows, of a Matern covariance function ('score_type' 1). The scores
+	*		and the order of ties are those of the searches on the CPU, see 'FindCorrelationNeighborsBruteForce' and
+	*		'InsertNeighbor'
 	* \param coords Coordinates, scaled for the anisotropic Matern covariance functions
 	* \param num_data Number of points
 	* \param first_i First point whose neighbors are searched
 	* \param num_candidates The candidates of point i are the points j < min(i, num_candidates)
 	* \param num_neighbors Number of neighbors
-	* \param score_type 0: squared Euclidean distance, 1: Matern correlation, 2: 'space_time_gneiting' correlation
-	* \param cov_pars The variance and the range for 'score_type' 1, all covariance parameters for 'score_type' 2
-	* \param half_integer_order Smoothness parameter minus 0.5 (0, 1, or 2) for 'score_type' 1 and 2
+	* \param score_type 0: squared Euclidean distance, 1: Matern correlation
+	* \param cov_pars The variance and the range for 'score_type' 1
+	* \param half_integer_order Smoothness parameter minus 0.5 (0, 1, or 2) for 'score_type' 1
 	* \param corr_diag Variances, minus the squared norms of the columns of 'chol_ip_cross_cov' for residual correlations
 	* \param chol_ip_cross_cov Sigma_ip^-1/2 Sigma_cross_cov for residual correlations, otherwise a matrix without rows
 	* \param start_at Index of the first point in 'neighbors'
@@ -111,36 +111,6 @@ namespace GPBoost {
 		const vec_t& corr_diag,
 		const den_mat_t& chol_ip_cross_cov,
 		int start_at,
-		std::vector<std::vector<int>>& neighbors);
-
-	/*!
-	* \brief Nearest neighbors on the GPU of the points i = first_i, ..., num_data - 1 among the points before them and not after
-	*		'end_search_at', with the same search of Ra and Kim (1993) as on the CPU, see 'find_nearest_neighbors_fast_internal'
-	* \param coords Coordinates
-	* \param num_data Number of points
-	* \param num_neighbors Number of neighbors
-	* \param first_i First point whose neighbors are searched
-	* \param start_at Index of the first point in 'neighbors'
-	* \param end_search_at Index of the last point that can be a neighbor
-	* \param bound_factor See 'find_nearest_neighbors_fast_internal'
-	* \param projection_error See 'find_nearest_neighbors_fast_internal'
-	* \param sort_sum See 'find_nearest_neighbors_fast_internal'
-	* \param sort_inv_sum See 'find_nearest_neighbors_fast_internal'
-	* \param coords_sum See 'find_nearest_neighbors_fast_internal'
-	* \param[out] neighbors Neighbors of the points first_i, ..., num_data - 1, sorted by increasing distance and index
-	* \return False if the GPU is not available or there are too many neighbors
-	*/
-	bool find_nearest_neighbors_Vecchia_fast_GPU(const den_mat_t& coords,
-		int num_data,
-		int num_neighbors,
-		int first_i,
-		int start_at,
-		int end_search_at,
-		double bound_factor,
-		double projection_error,
-		const std::vector<int>& sort_sum,
-		const std::vector<int>& sort_inv_sum,
-		const std::vector<double>& coords_sum,
 		std::vector<std::vector<int>>& neighbors);
 
 #endif  // USE_CUDA_GP
@@ -234,6 +204,32 @@ namespace GPBoost {
 		RNG_t& gen,
 		bool save_distances,
 		bool GPU_use);
+
+	/*!
+	* \brief Nearest neighbors of point i among the points before it (and not after 'end_search_at') with the algorithm of Ra and Kim (1993),
+	*		see 'find_nearest_neighbors_Vecchia_fast'. Ties are broken by the index as in the k-d tree, see 'InsertNeighbor'
+	* \param bound_factor The candidates are visited in the order of 'coords_sum' until the squared difference to 'coords_sum[i]'
+	*		exceeds 'bound_factor' times the largest squared distance among the neighbors, see 'ProjectCoordinatesNeighborSearch'.
+	*		The absolute difference is first reduced by 'projection_error' and the squared distance enlarged by its rounding
+	*		error, such that rounding does not drop a candidate that is as near as the farthest neighbor, e.g., on a grid
+	* \param projection_error Bound of the rounding errors of the differences of 'coords_sum'
+	* \param coords Coordinates ('num_data' x 'dim_coords', row-major)
+	* \param[out] neighbors_i Indices of the neighbors (length 'num_nearest_neighbors'), sorted by increasing squared distance and index
+	* \param[out] nn_square_dist Squared distances of the neighbors (length 'num_nearest_neighbors')
+	*/
+	void find_nearest_neighbors_fast_internal(const int i,
+		const int num_data,
+		const int num_nearest_neighbors,
+		const int end_search_at,
+		const double bound_factor,
+		const double projection_error,
+		const double* coords,
+		const int dim_coords,
+		const std::vector<int>& sort_sum,
+		const std::vector<int>& sort_inv_sum,
+		const std::vector<double>& coords_sum,
+		int* neighbors_i,
+		double* nn_square_dist);
 
 	/*!
 	* \brief Calculate the outer products of the random coefficient covariates of every location and its neighbors

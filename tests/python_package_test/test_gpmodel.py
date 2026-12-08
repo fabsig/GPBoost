@@ -140,11 +140,13 @@ def test_gp_approximations(gp_approx, kwargs):
     assert np.all(pred["var"] > 0)
 
 
-@pytest.mark.parametrize("case", ["grid", "lattice_12d", "vif_residual_correlation", "space_time_gneiting"])
+@pytest.mark.parametrize("case", ["grid", "lattice_20d", "vif_residual_correlation", "space_time_gneiting"])
 def test_gpu_neighbor_search_finds_the_same_neighbors(case):
-    # With GPU_use = True, a CUDA build searches the Vecchia neighbors of the later points on the GPU, and the
-    # likelihood and the predictions are then the same as without the GPU. The grid and the lattice have many equal
-    # distances, which both searches break by the index. In builds without CUDA, both models run on the CPU
+    # With GPU_use = True, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
+    # the largest residual correlations of VIF for the later points on the GPU, and the likelihood and the predictions
+    # are then the same as without the GPU. The other cases are searched on the CPU in both models. The grid and the
+    # lattice have many equal distances, which all searches break by the index. In builds without CUDA, both models
+    # run on the CPU
     rng = np.random.default_rng(5)
     n, n_pred = 1500, 50
     model_args = {"gp_approx": "vecchia", "num_neighbors": 10, "vecchia_ordering": "none",
@@ -153,8 +155,8 @@ def test_gpu_neighbor_search_finds_the_same_neighbors(case):
     if case == "grid":
         grid = np.array([(i, j) for i in range(40) for j in range(40)], dtype=float) / 40
         coords = grid[rng.permutation(len(grid))[:n + n_pred]]
-    elif case == "lattice_12d":
-        coords = rng.integers(0, 4, size=(n + n_pred, 12)).astype(float)
+    elif case == "lattice_20d":
+        coords = rng.integers(0, 4, size=(n + n_pred, 20)).astype(float)
         model_args["cov_function"] = "exponential"
         del model_args["cov_fct_shape"]
         cov_pars = np.array([0.1, 1., 2.])
