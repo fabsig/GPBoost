@@ -1698,7 +1698,7 @@ GPBOOST_C_EXPORT int GPB_SuppressAutoNumParallelThreadsMessage();
 * \brief Use a BLAS and LAPACK library for dense Cholesky factorizations, inverses, and triangular solves and for the
 *   dense kernels of the sparse Cholesky factorization: OpenBLAS (also with the symbol prefix 'scipy_'), Intel MKL
 *   (mkl_rt), or Apple's Accelerate. Nothing changes if the file cannot be loaded, is none of them, or uses 64-bit
-*   integers
+*   integers, or if the environment variable GPBOOST_BLAS is "builtin"
 * \param library_path Path of the shared library file (UTF-8)
 * \param[out] success 1 if the library is used from now on and 0 otherwise
 * \return 0 when succeed, -1 when failure happens

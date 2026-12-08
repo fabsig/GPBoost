@@ -233,8 +233,10 @@ def get_blas():
     without approximation, and for Cholesky factorizations of sparse matrices with dense parts, e.g.,
     for Vecchia approximations with non-Gaussian likelihoods and for crossed grouped random effects.
     OpenBLAS and MKL use the number of threads of GPBoost, see set_num_threads(), whereas Accelerate
-    chooses its number of threads itself. The library is not used in calculations that GPBoost itself
-    runs in parallel.
+    chooses its number of threads itself. OpenBLAS before version 0.3.29 (e.g., in scipy 1.15 or
+    earlier) uses at most the number of threads it started with (e.g., OPENBLAS_NUM_THREADS), since
+    these versions can crash when their number of threads is raised. The library is not used in
+    calculations that GPBoost itself runs in parallel.
 
     Returns
     -------
@@ -261,6 +263,9 @@ def set_blas(blas):
     GPBoost uses a BLAS library (OpenBLAS, MKL, or Accelerate), if one is available, or its own code
     for dense matrix calculations, see get_blas(). The two give slightly different results due to
     rounding, and the results of a BLAS library can also differ slightly between types of CPUs.
+    If the environment variable GPBOOST_BLAS is "builtin" when the package is imported, GPBoost
+    uses no BLAS library at all, also not after set_blas("auto"), e.g., to avoid a crash of a BLAS
+    library.
 
     Parameters
     ----------

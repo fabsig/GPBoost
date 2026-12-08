@@ -111,4 +111,60 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   })
 
+  # Runs R code in a new R process and returns its output. GPBoost and OpenBLAS read the environment variables
+  # GPBOOST_BLAS and OPENBLAS_NUM_THREADS when they are loaded, so they are set for a new process
+  run_in_new_r_process <- function(code, environment_variables = character(0)) {
+    variables_used <- c("GPBOOST_BLAS", "OPENBLAS_NUM_THREADS")
+    values_before <- Sys.getenv(variables_used, unset = NA)
+    script <- tempfile(fileext = ".R")
+    on.exit({
+      unlink(script)
+      Sys.unsetenv(variables_used)
+      if (any(!is.na(values_before))) {
+        do.call(Sys.setenv, as.list(values_before[!is.na(values_before)]))
+      }
+    }, add = TRUE)
+    # The new process uses the same libraries, e.g., the one in which R CMD check installs the package
+    writeLines(c(paste0(".libPaths(", paste(deparse(.libPaths()), collapse = ""), ")"), code), script)
+    Sys.unsetenv(variables_used)
+    if (length(environment_variables) > 0) {
+      do.call(Sys.setenv, as.list(environment_variables))
+    }
+    output <- suppressWarnings(system2(file.path(R.home("bin"), "Rscript"), shQuote(script),
+                                       stdout = TRUE, stderr = TRUE))
+    expect_null(attr(output, "status"), info = paste(output, collapse = "\n"))
+    return(trimws(output))
+  }
+
+  test_that("The environment variable GPBOOST_BLAS keeps GPBoost from using a BLAS library", {
+
+    code <- c("library(gpboost)", "writeLines(gpb.get.blas())", "gpb.set.blas('auto')", "writeLines(gpb.get.blas())")
+    expect_equal(tail(run_in_new_r_process(code, c(GPBOOST_BLAS = "builtin")), 2), c("builtin", "builtin"))
+    # "auto" is the default, and other values are ignored with a warning
+    blas_default <- tail(run_in_new_r_process(code), 1)
+    expect_equal(tail(run_in_new_r_process(code, c(GPBOOST_BLAS = "auto")), 1), blas_default)
+    output_invalid_value <- run_in_new_r_process(code, c(GPBOOST_BLAS = "openblas"))
+    expect_equal(tail(output_invalid_value, 1), blas_default)
+    expect_true(any(grepl("environment variable GPBOOST_BLAS is ignored", output_invalid_value)))
+
+  })
+
+  test_that("OpenBLAS that started with fewer threads than the model uses", {
+
+    # OpenBLAS before version 0.3.29 crashes with a segmentation fault when its number of threads is raised above the
+    # one it started with, so GPBoost does not raise it for these versions. The model uses four threads, more than the
+    # one of OpenBLAS also on a machine with fewer cores, and n = 900 is large enough that OpenBLAS uses the threads of
+    # the model for the Cholesky factorization
+    code <- c("library(gpboost)",
+              "n <- 900",
+              "coords <- cbind(((1:n) * 0.6180339887) %% 1, ((1:n) * 0.7548776662) %% 1)",
+              "y <- sin(10 * coords[, 1]) + cos(7 * coords[, 2])",
+              "gp_model <- GPModel(gp_coords = coords, cov_function = 'exponential', num_parallel_threads = 4)",
+              "writeLines(format(gp_model$neg_log_likelihood(cov_pars = c(0.5, 1, 0.2), y = y), digits = 17))")
+    nll_one_openblas_thread <- as.numeric(tail(run_in_new_r_process(code, c(OPENBLAS_NUM_THREADS = "1")), 1))
+    nll <- as.numeric(tail(run_in_new_r_process(code), 1))
+    expect_lt(abs(nll_one_openblas_thread - nll) / abs(nll), 1E-10)
+
+  })
+
 }

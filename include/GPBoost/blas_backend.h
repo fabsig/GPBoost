@@ -52,14 +52,15 @@ namespace GPBoost {
 	* \brief Use the BLAS and LAPACK library in a shared library file: OpenBLAS, whose symbols may have the prefix
 	*		'scipy_' as in the OpenBLAS of the Python package scipy, Intel MKL (its single dynamic library mkl_rt), or
 	*		Apple's Accelerate (macOS 13.3 or later). Nothing changes if the file cannot be loaded, is none of them, or
-	*		uses 64-bit integers
+	*		uses 64-bit integers, or if the environment variable GPBOOST_BLAS is "builtin"
 	* \param library_path Path of the shared library (UTF-8)
 	* \return True if the library is used from now on
 	*/
 	bool LoadBLAS(const std::string& library_path);
 
 	/*!
-	* \brief Use an OpenBLAS library that is linked into GPBoost
+	* \brief Use an OpenBLAS library that is linked into GPBoost. Nothing changes if the environment variable GPBOOST_BLAS is
+	*		"builtin"
 	* \param functions Routines of the library, all of which have to be given
 	*/
 	void SetOpenBLAS(const OpenBLASFunctions& functions);

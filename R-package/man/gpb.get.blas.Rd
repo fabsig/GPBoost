@@ -24,7 +24,10 @@ Returns the BLAS and LAPACK library that GPBoost uses for dense Cholesky
              dense parts, e.g., for Vecchia approximations with non-Gaussian likelihoods and for crossed
              grouped random effects. OpenBLAS and MKL use the number of threads of GPBoost, see
              \code{\link{gpb.set.num.threads}}, whereas Accelerate chooses its number of threads
-             itself. The library is not used in calculations that GPBoost itself runs in parallel.
+             itself. OpenBLAS before version 0.3.29 uses at most the number of threads it started with
+             (e.g., \code{OPENBLAS_NUM_THREADS}), since these versions can crash when their number of
+             threads is raised. The library is not used in calculations that GPBoost itself runs in
+             parallel.
 }
 \examples{
 gpb.get.blas()
