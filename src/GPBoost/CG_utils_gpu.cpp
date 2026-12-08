@@ -716,6 +716,7 @@ namespace GPBoost {
 		int p,
 		const double delta_conv,
 		const double THRESHOLD_ZERO_RHS_CG,
+		const bool run_in_parallel_do_not_report_non_convergence,
 		const CGConvergenceParams& convergence_params) {
 		if (omp_in_parallel() || !CGDevice::Available()) {
 			return false;
@@ -737,7 +738,10 @@ namespace GPBoost {
 			return false;
 		}
 		NA_or_Inf_found = NA_or_Inf;
-		// as CGVIFLaplace_Version_SigmaPlusWinvVec() when it runs in parallel for several systems, non-convergence is not reported
+		if (!run_in_parallel_do_not_report_non_convergence && std::find(converged.begin(), converged.end(), false) != converged.end()) {
+			Log::REDebug("CGVIFLaplaceSigmaPlusWinvVecsGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i) "
+				"for some right-hand sides. This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
+		}
 		return true;
 	} // end CGVIFLaplaceSigmaPlusWinvVecsGPU
 
@@ -858,6 +862,7 @@ namespace GPBoost {
 		const double delta_conv,
 		const double THRESHOLD_ZERO_RHS_CG,
 		const string_t& cg_preconditioner_type,
+		const bool run_in_parallel_do_not_report_non_convergence,
 		const CGConvergenceParams& convergence_params) {
 		if (omp_in_parallel() || !CGDevice::Available()) {
 			return false;
@@ -879,7 +884,10 @@ namespace GPBoost {
 			return false;
 		}
 		NA_or_Inf_found = NA_or_Inf;
-		// as CGFVIFLaplaceVec() when it runs in parallel for several systems, non-convergence is not reported
+		if (!run_in_parallel_do_not_report_non_convergence && std::find(converged.begin(), converged.end(), false) != converged.end()) {
+			Log::REDebug("CGFVIFLaplaceVecsGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i) "
+				"for some right-hand sides. This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
+		}
 		return true;
 	} // end CGFVIFLaplaceVecsGPU
 

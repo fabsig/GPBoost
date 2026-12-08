@@ -2204,9 +2204,9 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Solve (Sigma + W^-1) u = rhs for the first 'num_columns' columns of 'rhs' with the settings of the predictions, each as
-		*		CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc" preconditioner and a starting value of 0 does, together on
-		*		the GPU if it is used. The operators are those of TryCGVIFLaplaceSigmaPlusWinvVecGPU()
+		* \brief Solve (Sigma + W^-1) u = rhs for the first 'num_columns' columns of 'rhs', each as CGVIFLaplace_Version_SigmaPlusWinvVec()
+		*		with the "fitc" preconditioner, a starting value of 0, and the given settings does, together on the GPU if it is used.
+		*		The operators are those of TryCGVIFLaplaceSigmaPlusWinvVecGPU()
 		* \param[out] solutions Solutions in the first 'num_columns' columns (dim_mode_ x at least num_columns)
 		* \param[out] has_NA_or_Inf True if NA or Inf has occurred in a system
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
@@ -2217,13 +2217,17 @@ namespace GPBoost {
 			const den_mat_t& rhs,
 			int num_columns,
 			den_mat_t& solutions,
-			bool& has_NA_or_Inf) {
+			bool& has_NA_or_Inf,
+			double delta_conv,
+			bool run_in_parallel_do_not_report_non_convergence,
+			const CGConvergenceParams& convergence_params) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
 				std::vector<bool> NA_or_Inf;
 				if (CGVIFLaplaceSigmaPlusWinvVecsGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
 					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
-					rhs, num_columns, solutions, NA_or_Inf, cg_max_num_it_, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_convergence_params_pred_)) {
+					rhs, num_columns, solutions, NA_or_Inf, cg_max_num_it_, delta_conv, ZERO_RHS_CG_THRESHOLD,
+					run_in_parallel_do_not_report_non_convergence, convergence_params)) {
 					has_NA_or_Inf = std::find(NA_or_Inf.begin(), NA_or_Inf.end(), true) != NA_or_Inf.end();
 					return true;
 				}
@@ -2287,8 +2291,8 @@ namespace GPBoost {
 		}
 
 		/*!
-		* \brief Several systems (Sigma^-1 + W) u = rhs with the settings of the predictions, each as TryCGFVIFLaplaceVecGPU() with a
-		*		starting value of 0 solves it, together on the GPU if it is used
+		* \brief Several systems (Sigma^-1 + W) u = rhs, each as TryCGFVIFLaplaceVecGPU() with a starting value of 0 and the given
+		*		settings solves it, together on the GPU if it is used
 		* \param[out] solutions Solutions in the first 'num_columns' columns (dim_mode_ x at least num_columns)
 		* \param[out] has_NA_or_Inf True if NA or Inf has occurred in a system
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
@@ -2300,13 +2304,17 @@ namespace GPBoost {
 			const den_mat_t& rhs,
 			int num_columns,
 			den_mat_t& solutions,
-			bool& has_NA_or_Inf) {
+			bool& has_NA_or_Inf,
+			double delta_conv,
+			bool run_in_parallel_do_not_report_non_convergence,
+			const CGConvergenceParams& convergence_params) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
 				std::vector<bool> NA_or_Inf;
 				if (CGFVIFLaplaceVecsGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
 					vecchia_factors_version_, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury, rhs, num_columns, solutions, NA_or_Inf,
-					cg_max_num_it_, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, cg_convergence_params_pred_)) {
+					cg_max_num_it_, delta_conv, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, run_in_parallel_do_not_report_non_convergence,
+					convergence_params)) {
 					has_NA_or_Inf = std::find(NA_or_Inf.begin(), NA_or_Inf.end(), true) != NA_or_Inf.end();
 					return true;
 				}

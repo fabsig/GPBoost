@@ -3779,22 +3779,34 @@ namespace GPBoost {
 					// (Sigma^-1+W)^-1 = W^-1 (Sigma+W^-1)^-1 Sigma (same recipe as the implicit-derivative solve above),
 					// then diag ~= mean_k(x_k * r_k)
 					CHECK(num_sets_re_ == 1);
-					den_mat_t SigmaI_plus_W_inv_RV_I(dim_mode_, num_rand_vec_trace_);
-					bool has_NA_or_Inf_stoch_diag = false;
+					// Sigma R = B^-1 D B^-T R + C Sigma_ip^-1 C^T R for the random vectors R
+					den_mat_t Ct_RV, C_Sigma_ip_inv_Ct_RV;
+					GPBoost::matmul((*cross_cov).transpose(), rand_vec_trace_I2_, Ct_RV, false);
+					GPBoost::matmul(*cross_cov, chol_fact_sigma_ip.solve(Ct_RV), C_Sigma_ip_inv_Ct_RV, false);
+					den_mat_t Sigma_RV(dim_mode_, num_rand_vec_trace_);
+#pragma omp parallel for schedule(static)
 					for (int k = 0; k < num_rand_vec_trace_; ++k) {
-						vec_t Sigma_rv = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve((B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(rand_vec_trace_I2_.col(k))) +
-							(*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * rand_vec_trace_I2_.col(k)));
-						vec_t W_result(dim_mode_);
-						bool has_NA_or_Inf_k = false;
-						CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_.cwiseInverse(), D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
-							chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, Sigma_rv, W_result, has_NA_or_Inf_k,
-							cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
-							cg_convergence_params_);
-						SigmaI_plus_W_inv_RV_I.col(k) = information_ll_.cwiseInverse().cwiseProduct(W_result);
-						if (has_NA_or_Inf_k) {
-							has_NA_or_Inf_stoch_diag = true;
+						Sigma_RV.col(k) = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve((B_rm_.transpose().template triangularView<Eigen::UpLoType::UnitUpper>()).solve(rand_vec_trace_I2_.col(k))) +
+							C_Sigma_ip_inv_Ct_RV.col(k);
+					}
+					den_mat_t W_SigmaI_plus_W_inv_RV_I(dim_mode_, num_rand_vec_trace_);
+					bool has_NA_or_Inf_stoch_diag = false;
+					if (!TryCGVIFLaplaceSigmaPlusWinvVecsGPU(diag_WI, chol_ip_cross_cov, cross_cov_preconditioner, Sigma_RV, num_rand_vec_trace_,
+						W_SigmaI_plus_W_inv_RV_I, has_NA_or_Inf_stoch_diag, cg_delta_conv_, false, cg_convergence_params_)) {
+						for (int k = 0; k < num_rand_vec_trace_; ++k) {
+							vec_t W_result(dim_mode_);
+							bool has_NA_or_Inf_k = false;
+							CGVIFLaplace_Version_SigmaPlusWinvVec(diag_WI, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
+								chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, Sigma_RV.col(k), W_result, has_NA_or_Inf_k,
+								cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
+								cg_convergence_params_);
+							W_SigmaI_plus_W_inv_RV_I.col(k) = W_result;
+							if (has_NA_or_Inf_k) {
+								has_NA_or_Inf_stoch_diag = true;
+							}
 						}
 					}
+					const den_mat_t SigmaI_plus_W_inv_RV_I = diag_WI.asDiagonal() * W_SigmaI_plus_W_inv_RV_I;
 					if (has_NA_or_Inf_stoch_diag) {
 						Log::REDebug(CG_NA_OR_INF_WARNING_GRADIENT_);
 					}
@@ -4144,21 +4156,20 @@ namespace GPBoost {
 					CHECK(num_sets_re_ == 1);
 					den_mat_t SigmaI_plus_W_inv_RV_I(dim_mode_, num_rand_vec_trace_);
 					bool has_NA_or_Inf_stoch_diag = false;
-					for (int k = 0; k < num_rand_vec_trace_; ++k) {
-						vec_t SigmaI_plus_W_inv_RV_I_col(dim_mode_);
-						bool has_NA_or_Inf_k = false;
-						const vec_t rand_vec_trace_I2_col = rand_vec_trace_I2_.col(k);
-						if (!TryCGFVIFLaplaceVecGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
-							rand_vec_trace_I2_col, SigmaI_plus_W_inv_RV_I_col, has_NA_or_Inf_k, cg_max_num_it_, true, cg_delta_conv_, false,
-							cg_convergence_params_)) {
+					if (!TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
+						rand_vec_trace_I2_, num_rand_vec_trace_, SigmaI_plus_W_inv_RV_I, has_NA_or_Inf_stoch_diag, cg_delta_conv_, false,
+						cg_convergence_params_)) {
+						for (int k = 0; k < num_rand_vec_trace_; ++k) {
+							vec_t SigmaI_plus_W_inv_RV_I_col(dim_mode_);
+							bool has_NA_or_Inf_k = false;
 							CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov,
-								W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, rand_vec_trace_I2_col, SigmaI_plus_W_inv_RV_I_col, has_NA_or_Inf_k,
+								W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, rand_vec_trace_I2_.col(k), SigmaI_plus_W_inv_RV_I_col, has_NA_or_Inf_k,
 								cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
 								cg_convergence_params_);
-						}
-						SigmaI_plus_W_inv_RV_I.col(k) = SigmaI_plus_W_inv_RV_I_col;
-						if (has_NA_or_Inf_k) {
-							has_NA_or_Inf_stoch_diag = true;
+							SigmaI_plus_W_inv_RV_I.col(k) = SigmaI_plus_W_inv_RV_I_col;
+							if (has_NA_or_Inf_k) {
+								has_NA_or_Inf_stoch_diag = true;
+							}
 						}
 					}
 					if (has_NA_or_Inf_stoch_diag) {
@@ -6195,10 +6206,9 @@ namespace GPBoost {
 					}
 				};
 				// Adds the predictions of simulation i with (Sigma^-1 + W)^-1 z_i to the (co-)variances and the posterior samples, and
-				//	those with (Sigma^-1 + W)^-1 z_2 if W has negative values. Returns true if NA or Inf has occurred in the latter solve
-				auto add_simulation = [&](int i, int batch_start, const vec_t& rand_vec_pred_SigmaI_plus_W_inv, const vec_t& rand_vec_pred_W_neg,
+				//	those with (Sigma^-1 + W)^-1 z_2 if W has negative values
+				auto add_simulation = [&](int i, int batch_start, const vec_t& rand_vec_pred_SigmaI_plus_W_inv, const vec_t& rand_vec_pred_W_neg_inv,
 					vec_t& pred_var_private) {
-					bool has_NA_or_Inf = false;
 					vec_t sigma_woodbury_vec = (*cross_cov) * chol_fact_sigma_woodbury.solve(Bt_D_inv_B_cross_cov.transpose() * rand_vec_pred_SigmaI_plus_W_inv);
 					//z_i ~ N(0, (Sigma_pm Sigma_ip^-1 Sigma_mn - B_p^-1 B_po (B_o^T D_o^-1 B_o)^-1) Sigma^{-1} (Sigma^{-1} + W)^{-1} Sigma^{-1} (Sigma_nm Sigma_ip^-1 Sigma_mp - (B_o^T D_o^-1 B_o)^-1 B_po^T B_p^-1 ))
 					vec_t sigma_pred_sigma_inv_vec = cross_cov_pred_ip * chol_fact_sigma_ip.solve(Bt_D_inv_B_cross_cov.transpose() * (rand_vec_pred_SigmaI_plus_W_inv - sigma_woodbury_vec));
@@ -6229,11 +6239,6 @@ namespace GPBoost {
 						post_samples_id.col(i - num_sim_var_pred) += rand_vec_pred;
 					}
 					if (information_has_negative_values && i < num_sim_var_pred) {
-						vec_t rand_vec_pred_W_neg_inv(dim_mode_);
-						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
-							chol_fact_sigma_woodbury_woodbury_, rand_vec_pred_W_neg, rand_vec_pred_W_neg_inv, has_NA_or_Inf, cg_max_num_it_,
-							true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
-							cg_convergence_params_pred_);
 						sigma_woodbury_vec = (*cross_cov) * chol_fact_sigma_woodbury.solve(Bt_D_inv_B_cross_cov.transpose() * rand_vec_pred_W_neg_inv);
 						sigma_pred_sigma_inv_vec = cross_cov_pred_ip * chol_fact_sigma_ip.solve(Bt_D_inv_B_cross_cov.transpose() * (rand_vec_pred_W_neg_inv - sigma_woodbury_vec));
 						sigmSigmaI_modechiSigmaI_mode = Bpo_rm * (rand_vec_pred_W_neg_inv - sigma_woodbury_vec);
@@ -6305,7 +6310,6 @@ namespace GPBoost {
 //									pred_var_prec_prod += (pred_var_private_prec - pred_var_prec_ex).cwiseProduct(pred_var_private);
 //								}
 //							}
-					return has_NA_or_Inf;
 				};
 				const int num_columns_gpu = NumColumnsCGVIFLaplaceGPU();
 				if (num_columns_gpu > 0) {
@@ -6317,18 +6321,26 @@ namespace GPBoost {
 						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
 					}
 					den_mat_t rhs_batch(dim_mode_, batch_size), solutions_batch(dim_mode_, batch_size);
-					std::vector<vec_t> rand_vecs_W_neg(batch_size);
+					// z_2 and (Sigma^-1 + W)^-1 z_2 of the simulations of a batch if W has negative values
+					den_mat_t rhs_W_neg_batch, solutions_W_neg_batch;
+					if (information_has_negative_values) {
+						rhs_W_neg_batch.resize(dim_mode_, batch_size);
+						solutions_W_neg_batch.resize(dim_mode_, batch_size);
+					}
 					for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
 						const int batch_end = std::min(batch_start + batch_size, num_sim);
 #pragma omp parallel for schedule(static)
 						for (int i = batch_start; i < batch_end; ++i) {
-							vec_t rand_vec_pred_SigmaI_plus_W;
-							simulate_rhs(i, rand_vec_pred_SigmaI_plus_W, rand_vecs_W_neg[i - batch_start]);
+							vec_t rand_vec_pred_SigmaI_plus_W, rand_vec_pred_W_neg;
+							simulate_rhs(i, rand_vec_pred_SigmaI_plus_W, rand_vec_pred_W_neg);
 							if (solve_Sigma_plus_W_inv) {
 								rhs_batch.col(i - batch_start) = Sigma_times(rand_vec_pred_SigmaI_plus_W);
 							}
 							else {
 								rhs_batch.col(i - batch_start) = rand_vec_pred_SigmaI_plus_W;
+							}
+							if (information_has_negative_values && i < num_sim_var_pred) {
+								rhs_W_neg_batch.col(i - batch_start) = rand_vec_pred_W_neg;
 							}
 						}
 						const int num_columns = batch_end - batch_start;
@@ -6336,11 +6348,11 @@ namespace GPBoost {
 						bool solved_on_gpu;
 						if (solve_Sigma_plus_W_inv) {
 							solved_on_gpu = TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs_batch,
-								num_columns, solutions_batch, has_NA_or_Inf);
+								num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
 						}
 						else {
 							solved_on_gpu = TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
-								rhs_batch, num_columns, solutions_batch, has_NA_or_Inf);
+								rhs_batch, num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
 						}
 						if (!solved_on_gpu) {
 #pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf)
@@ -6357,7 +6369,22 @@ namespace GPBoost {
 								has_NA_or_Inf = has_NA_or_Inf || has_NA_or_Inf_i;
 							}
 						}
-						if (has_NA_or_Inf) {
+						// W has negative values only with the "vifdu" preconditioner or none
+						const int num_columns_W_neg = std::min(batch_end, num_sim_var_pred) - batch_start;
+						bool has_NA_or_Inf_W_neg = false;
+						if (information_has_negative_values && num_columns_W_neg > 0 &&
+							!TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, rhs_W_neg_batch,
+								num_columns_W_neg, solutions_W_neg_batch, has_NA_or_Inf_W_neg, cg_delta_conv_pred_, true, cg_convergence_params_pred_)) {
+#pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf_W_neg)
+							for (int i = batch_start; i < batch_start + num_columns_W_neg; ++i) {
+								vec_t solution(dim_mode_);
+								bool has_NA_or_Inf_i = false;
+								solve_on_cpu(rhs_W_neg_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
+								solutions_W_neg_batch.col(i - batch_start) = solution;
+								has_NA_or_Inf_W_neg = has_NA_or_Inf_W_neg || has_NA_or_Inf_i;
+							}
+						}
+						if (has_NA_or_Inf || has_NA_or_Inf_W_neg) {
 							na_inf_flag_4 = true;
 						}
 #pragma omp parallel
@@ -6368,15 +6395,17 @@ namespace GPBoost {
 #else
 							thread_nb = 0;
 #endif
-#pragma omp for schedule(static, 1) reduction(||:na_inf_flag_4)
+#pragma omp for schedule(static, 1)
 							for (int i = batch_start; i < batch_end; ++i) {
 								vec_t rand_vec_pred_SigmaI_plus_W_inv = solutions_batch.col(i - batch_start);
 								if (solve_Sigma_plus_W_inv) {
 									rand_vec_pred_SigmaI_plus_W_inv = information_ll_inv.asDiagonal() * rand_vec_pred_SigmaI_plus_W_inv;
 								}
-								if (add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vecs_W_neg[i - batch_start], pred_var_of_thread[thread_nb])) {
-									na_inf_flag_4 = true;
+								vec_t rand_vec_pred_W_neg_inv;
+								if (information_has_negative_values && i < num_sim_var_pred) {
+									rand_vec_pred_W_neg_inv = solutions_W_neg_batch.col(i - batch_start);
 								}
+								add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vec_pred_W_neg_inv, pred_var_of_thread[thread_nb]);
 							}
 							const int num_sim_pred_cov_batch = std::min(batch_end, num_sim_var_pred) - batch_start;
 							if (sum_sim_pred_cov_in_batches && num_sim_pred_cov_batch > 0) {
@@ -6409,7 +6438,15 @@ namespace GPBoost {
 								vec_t rand_vec_pred_SigmaI_plus_W_inv(dim_mode_);
 								bool has_NA_or_Inf = false;
 								solve_on_cpu(rand_vec_pred_SigmaI_plus_W, rand_vec_pred_SigmaI_plus_W_inv, has_NA_or_Inf);
-								if (add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vec_pred_W_neg, pred_var_private) || has_NA_or_Inf) {
+								vec_t rand_vec_pred_W_neg_inv;
+								if (information_has_negative_values && i < num_sim_var_pred) {
+									rand_vec_pred_W_neg_inv.resize(dim_mode_);
+									bool has_NA_or_Inf_W_neg = false;
+									solve_on_cpu(rand_vec_pred_W_neg, rand_vec_pred_W_neg_inv, has_NA_or_Inf_W_neg);
+									has_NA_or_Inf = has_NA_or_Inf || has_NA_or_Inf_W_neg;
+								}
+								add_simulation(i, batch_start, rand_vec_pred_SigmaI_plus_W_inv, rand_vec_pred_W_neg_inv, pred_var_private);
+								if (has_NA_or_Inf) {
 									na_inf_flag_4 = true;
 								}
 							}

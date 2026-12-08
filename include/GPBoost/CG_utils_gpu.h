@@ -131,8 +131,8 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params);
 
 	/*!
-	* \brief Several systems (Sigma + W^-1) u = rhs, each as CGVIFLaplaceSigmaPlusWinvVecGPU() with a starting value of 0 solves it
-	*		and without reporting non-convergence, solved together on the GPU as in CGVecchiaLaplaceVecsGPU()
+	* \brief Several systems (Sigma + W^-1) u = rhs, each as CGVIFLaplaceSigmaPlusWinvVecGPU() with a starting value of 0 solves it,
+	*		solved together on the GPU as in CGVecchiaLaplaceVecsGPU()
 	* \param rhs Right-hand sides (n x at least num_columns)
 	* \param num_columns Number of systems
 	* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
@@ -156,6 +156,7 @@ namespace GPBoost {
 		int p,
 		const double delta_conv,
 		const double THRESHOLD_ZERO_RHS_CG,
+		const bool run_in_parallel_do_not_report_non_convergence,
 		const CGConvergenceParams& convergence_params);
 
 	/*!
@@ -189,8 +190,8 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params);
 
 	/*!
-	* \brief Several systems (Sigma^-1 + W) u = rhs, each as CGFVIFLaplaceVecGPU() with a starting value of 0 solves it and
-	*		without reporting non-convergence, solved together on the GPU as in CGVecchiaLaplaceVecsGPU()
+	* \brief Several systems (Sigma^-1 + W) u = rhs, each as CGFVIFLaplaceVecGPU() with a starting value of 0 solves it, solved
+	*		together on the GPU as in CGVecchiaLaplaceVecsGPU()
 	* \param rhs Right-hand sides (n x at least num_columns)
 	* \param num_columns Number of systems
 	* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
@@ -215,6 +216,7 @@ namespace GPBoost {
 		const double delta_conv,
 		const double THRESHOLD_ZERO_RHS_CG,
 		const string_t& cg_preconditioner_type,
+		const bool run_in_parallel_do_not_report_non_convergence,
 		const CGConvergenceParams& convergence_params);
 
 	/*!
