@@ -1064,13 +1064,19 @@ def test_set_conditioning_data_of_a_booster(likelihood):
     cov_pars = gp_model.get_cov_pars(format_pandas=False)
     with pytest.raises(ValueError):
         gp_model.set_conditioning_data(y=label, gp_coords=coords)  # needs the booster
-    bst.set_conditioning_data(data=x, label=label, gp_coords=coords)
+    # Wrong numbers of features
+    with pytest.raises(ValueError):
+        bst.set_conditioning_data(data=x[:, :1], label=label, gp_coords=coords)
+    with pytest.raises(ValueError):
+        bst.set_conditioning_data(data=np.column_stack((x, np.zeros(200))), label=label, gp_coords=coords)
+    offset = 0.3 * np.sin(np.arange(200) / 7)
+    bst.set_conditioning_data(data=x, label=label, gp_coords=coords, offset=offset)
     np.testing.assert_array_equal(gp_model.get_cov_pars(format_pandas=False), cov_pars)
     x_pred = rng.uniform(size=(10, 2))
     coords_pred = rng.uniform(size=(10, 2))
     pred = bst.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
     # Model created with the new data and the fixed effects of the tree ensemble
-    f_cond = bst.predict(data=x, pred_latent=True, ignore_gp_model=True)
+    f_cond = bst.predict(data=x, pred_latent=True, ignore_gp_model=True) + offset
     f_pred = bst.predict(data=x_pred, pred_latent=True, ignore_gp_model=True)
     gp_model_new = gpb.GPModel(gp_coords=coords, cov_function="exponential", likelihood=likelihood)
     if likelihood == "gaussian":
@@ -1095,10 +1101,11 @@ def test_set_conditioning_data_of_a_booster(likelihood):
         np.testing.assert_allclose(pred_copy["response_var"], pred["response_var"], rtol=1e-6)
     # The conditioning data of copies and loaded boosters can be replaced as well
     window = np.arange(50, 200)
-    bst.set_conditioning_data(data=x[window], label=label[window], gp_coords=coords[window])
+    bst.set_conditioning_data(data=x[window], label=label[window], gp_coords=coords[window], offset=offset[window])
     pred_window = bst.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
     for bst_copy in bst_copies:
-        bst_copy.set_conditioning_data(data=x[window], label=label[window], gp_coords=coords[window])
+        bst_copy.set_conditioning_data(data=x[window], label=label[window], gp_coords=coords[window],
+                                       offset=offset[window])
         pred_copy = bst_copy.predict(data=x_pred, gp_coords_pred=coords_pred, predict_var=True, pred_latent=False)
         np.testing.assert_allclose(pred_copy["response_mean"], pred_window["response_mean"], rtol=1e-6, atol=1e-8)
         np.testing.assert_allclose(pred_copy["response_var"], pred_window["response_var"], rtol=1e-6)

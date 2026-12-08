@@ -4981,6 +4981,9 @@ class Booster:
             if gp_coords is None:
                 raise ValueError("The argument 'gp_coords' is missing")
             data = self._add_fidelity_feature(data, gp_coords)
+        elif data.shape[1] != self.num_feature():
+            raise ValueError(f"The number of columns of 'data' ({data.shape[1]}) does not match the number of "
+                             f"features of the Booster ({self.num_feature()})")
         # The fixed effects of the tree ensemble at the new data are passed to the gp_model when making predictions
         self.gp_model._replace_conditioning_data(y=label, group_data=group_data,
                                                  group_rand_coef_data=group_rand_coef_data, gp_coords=gp_coords,

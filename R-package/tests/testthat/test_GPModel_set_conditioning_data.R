@@ -284,6 +284,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     f <- 2 * X_feat[,1] + sin(5 * X_feat[,2])
     y_gpb <- f + b + 0.3 * qnorm(sim_rand_unif(n=n, init_c=0.61))
     y_bin <- as.numeric(f - 1 + b > 0)
+    offset_cond <- 0.3 * sin(1:n / 7)
     for (likelihood in c("gaussian", "bernoulli_probit")) {
       if (likelihood == "gaussian") {
         label <- y_gpb
@@ -295,12 +296,15 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                      nrounds = 10, learning_rate = 0.1, max_depth = 3, min_data_in_leaf = 5, verbose = 0)
       cov_pars <- gp_model$get_cov_pars()
       expect_error(set_conditioning_data(gp_model, y = label, gp_coords = coords))# needs the booster
-      set_conditioning_data(bst, data = X_feat, label = label, gp_coords = coords)
+      # Wrong numbers of features
+      expect_error(set_conditioning_data(bst, data = X_feat[,1,drop=FALSE], label = label, gp_coords = coords))
+      expect_error(set_conditioning_data(bst, data = cbind(X_feat, 0), label = label, gp_coords = coords))
+      set_conditioning_data(bst, data = X_feat, label = label, gp_coords = coords, offset = offset_cond)
       expect_identical(gp_model$get_cov_pars(), cov_pars)
       pred <- predict(bst, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE, pred_latent = TRUE)
       pred_resp <- predict(bst, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE, pred_latent = FALSE)
       # Model created with the new data and the fixed effects of the tree ensemble
-      F_cond <- predict(bst, data = X_feat, pred_latent = TRUE, ignore_gp_model = TRUE)
+      F_cond <- predict(bst, data = X_feat, pred_latent = TRUE, ignore_gp_model = TRUE) + offset_cond
       F_pred <- predict(bst, data = X_feat_pred, pred_latent = TRUE, ignore_gp_model = TRUE)
       gp_model_new <- GPModel(gp_coords = coords, cov_function = "exponential", likelihood = likelihood)
       if (likelihood == "gaussian") {
@@ -341,12 +345,13 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       }
       # The conditioning data of loaded boosters can be replaced as well
       ind_window <- 51:n
-      set_conditioning_data(bst, data = X_feat[ind_window,], label = label[ind_window], gp_coords = coords[ind_window,])
+      set_conditioning_data(bst, data = X_feat[ind_window,], label = label[ind_window], gp_coords = coords[ind_window,],
+                            offset = offset_cond[ind_window])
       pred_window <- predict(bst, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE,
                              pred_latent = FALSE)
       for (bst_loaded_i in bst_loaded) {
         set_conditioning_data(bst_loaded_i, data = X_feat[ind_window,], label = label[ind_window],
-                              gp_coords = coords[ind_window,])
+                              gp_coords = coords[ind_window,], offset = offset_cond[ind_window])
         pred_loaded <- predict(bst_loaded_i, data = X_feat_pred, gp_coords_pred = coords_pred, predict_var = TRUE,
                                pred_latent = FALSE)
         expect_lt(max(abs(pred_loaded$response_mean - pred_window$response_mean)), TOLERANCE)
