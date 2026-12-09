@@ -231,7 +231,7 @@ Model specification parameters
 
          - Note that the first column in ``gp_coords`` must correspond to the time dimension
 
-         - This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100. You can disable the estimation of some of these parameter using the ``estimate_cov_par_index`` argument of the ``params`` argument in either the ``fit`` function of a ``gp_model`` object or the ``set_optim_params`` function prior to estimation
+         - This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100. Initial values of an estimated alpha, beta, or nu on a bound of its range (alpha = 1, beta = 0 or 1, nu >= 100) are moved into the interior with a warning. You can disable the estimation of some of these parameter using the ``estimate_cov_par_index`` argument of the ``params`` argument in either the ``fit`` function of a ``gp_model`` object or the ``set_optim_params`` function prior to estimation
 
       - ``matern_ard``: Anisotropic Matern covariance function with Automatic Relevance Determination (ARD), i.e., with a different range parameter for every coordinate of ``gp_coords``
 
