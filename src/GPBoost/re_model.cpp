@@ -472,7 +472,8 @@ namespace GPBoost {
 		OptimConfigArgs& args = optim_config_args_;
 		keep_double(args.lr, lr);
 		keep_double(args.acc_rate_cov, acc_rate_cov);
-		keep_int(args.max_iter, max_iter);
+		// for 'max_iter', -999 sets the default and is kept as well
+		args.max_iter = max_iter;
 		keep_double(args.delta_rel_conv, delta_rel_conv);
 		args.use_nesterov_acc = use_nesterov_acc;
 		keep_int(args.nesterov_schedule_version, nesterov_schedule_version);
