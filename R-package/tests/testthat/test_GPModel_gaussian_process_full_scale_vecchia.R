@@ -239,5 +239,21 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_lt(max(abs(pred_var$var - diag(pred$cov))), TOLERANCE_STRICT * max(diag(pred$cov)))
     }
   })
+
+  test_that("VIF with residual-correlation-based neighbors, a point of zero variance, and duplicate coordinates ", {
+    # The residual variance of the 'hurst' covariance is zero at the origin, and rounding errors can make the absolute
+    # residual correlations of duplicate coordinates larger than one
+    y <- eps + xi
+    coords_h <- coords
+    coords_h[60, ] <- 0
+    capture.output( gp_model <- GPModel(gp_coords = coords_h, cov_function = "hurst", gp_approx = "full_scale_vecchia_correlation_based",
+                                        num_ind_points = 10, num_neighbors = 5, vecchia_ordering = "none"), file='NUL')
+    expect_true(is.finite(gp_model$neg_log_likelihood(cov_pars = c(0.1, 1, 0.6), y = y)))
+    coords_dup <- coords
+    coords_dup[2:30, ] <- rep(coords[1, ], each = 29)
+    capture.output( gp_model <- GPModel(gp_coords = coords_dup, cov_function = "exponential", gp_approx = "full_scale_vecchia_correlation_based",
+                                        num_ind_points = 20, num_neighbors = 10, vecchia_ordering = "none"), file='NUL')
+    expect_true(is.finite(gp_model$neg_log_likelihood(cov_pars = c(0.2, 1, 0.3), y = y)))
+  })
   
 }
