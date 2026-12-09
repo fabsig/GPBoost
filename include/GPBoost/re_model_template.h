@@ -950,10 +950,15 @@ namespace GPBoost {
 			else if (!TwoNumbersAreEqual<double>(acc_rate_cov, -999.)) {
 				Log::REFatal("acc_rate_cov is not > 0, found = %g ", acc_rate_cov);
 			}
+			// Unlike for the other arguments, -999 sets the default and does not keep the current value, which can be
+			//	the 0 of the fit that loads a saved model
 			if (max_iter >= 0) {
 				max_iter_ = max_iter;
 			}
-			else if (max_iter != -999) {
+			else if (max_iter == -999) {
+				max_iter_ = MAX_ITER_DEFAULT_;
+			}
+			else {
 				Log::REFatal("max_iter is not >= 0, found = %d ", max_iter);
 			}
 			use_nesterov_acc_ = use_nesterov_acc;
@@ -1329,6 +1334,12 @@ namespace GPBoost {
 				}
 			}
 			// Initialization of variables
+			// With maxit = 0, the covariance parameters are not estimated, but the initial intercept and the step length of
+			//	the GPBoost algorithm are
+			int max_iter = max_iter_;
+			if (max_iter == 0 && (only_intercept_for_GPBoost_algo || find_learning_rate_for_GPBoost_algo)) {
+				max_iter = MAX_ITER_DEFAULT_;
+			}
 			bool use_nesterov_acc = use_nesterov_acc_;
 			bool use_nesterov_acc_coef = use_nesterov_acc_;
 			//Nesterov acceleration is only used for gradient descent and not for other methods
@@ -1344,7 +1355,7 @@ namespace GPBoost {
 			learning_rate_decreased_after_increase_ = false;
 			num_ll_evaluations_ = 0;
 			num_iter_ = 0;
-			num_it = max_iter_;
+			num_it = max_iter;
 			if (!gauss_likelihood_) {
 				for (const auto& cluster_i : unique_clusters_) {
 					likelihood_[cluster_i]->ResetCGStatistics();// for 'SlowIterativeMethodsWarning()'
@@ -1644,7 +1655,7 @@ namespace GPBoost {
 			Log::REDebug("GPModel: initial parameters: ");
 			PrintTraceParameters(cov_aux_pars.segment(0, num_cov_par_), beta_, cov_aux_pars.data() + num_cov_par_, true);
 
-			if (max_iter_ > 0) {
+			if (max_iter > 0) {
 				// Initialize optimizer:
 				// - factorize the covariance matrix (Gaussian data) or calculate the posterior mode of the random effects for use in the Laplace approximation (non-Gaussian likelihoods)
 				// - calculate initial value of objective function
@@ -1699,7 +1710,7 @@ namespace GPBoost {
 					//	(cold_restart_lbfgs_ = true, done here: the regression coefficients, the auxiliary parameters, and
 					//	the modes are reset to their initial values, only the covariance parameters are kept). Cold restarts
 					//	can escape a local optimum in which the optimizer is stuck, warm restarts cannot. Every cold restart
-					//	is a full optimization with up to 'max_iter_' iterations, and the number of iterations reported is
+					//	is a full optimization with up to 'max_iter' iterations, and the number of iterations reported is
 					//	the sum over all restarts. The parameters of the best restart are returned
 					bool do_cold_restarts = cold_restart_lbfgs_ && max_num_restarts_lbfgs_ > 0 &&
 						(optimizer_cov_pars_ == "lbfgs" || optimizer_cov_pars_ == "lbfgs_linesearch_nocedal_wright");
@@ -1747,7 +1758,7 @@ namespace GPBoost {
 							}
 						} vecchia_gradient_with_factor(calc_vecchia_gradient_with_factor_, learn_covariance_parameters &&
 							(optimizer_cov_pars_ == "lbfgs" || optimizer_cov_pars_ == "lbfgs_linesearch_nocedal_wright"));
-						OptimExternal<T_mat, T_chol>(this, cov_aux_pars, beta_, fixed_effects, max_iter_,
+						OptimExternal<T_mat, T_chol>(this, cov_aux_pars, beta_, fixed_effects, max_iter,
 							delta_rel_conv_, convergence_criterion_, num_it, learn_covariance_parameters,
 							optimizer_cov_pars_, profile_out_error_variance_, profile_out_coef,
 							neg_log_likelihood_, num_cov_par_, NumAuxPars(), GetAuxPars(), has_covariates_, lr_cov_init_,
@@ -1820,7 +1831,7 @@ namespace GPBoost {
 				else {
 					// Start optimization with internal optimizers such as "gradient_descent" or "fisher_scoring"
 					bool lr_cov_is_small = false, lr_aux_pars_is_small = false, lr_coef_is_small = false;
-					for (num_iter_ = 0; num_iter_ < max_iter_; ++num_iter_) {
+					for (num_iter_ = 0; num_iter_ < max_iter; ++num_iter_) {
 						if (reset_learning_rate_every_iteration_) {
 							InitializeOptimSettings(reuse_learning_rates_from_previous_call);//reset learning rates to their initial values
 						}
@@ -2053,7 +2064,7 @@ namespace GPBoost {
 							}
 							// Trace output for convergence monitoring
 							if ((num_iter_ < 10 || ((num_iter_ + 1) % 10 == 0 && (num_iter_ + 1) < 100) || ((num_iter_ + 1) % 100 == 0 && (num_iter_ + 1) < 1000) ||
-								((num_iter_ + 1) % 1000 == 0 && (num_iter_ + 1) < 10000) || ((num_iter_ + 1) % 10000 == 0)) && (num_iter_ != (max_iter_ - 1)) && !terminate_optim) {
+								((num_iter_ + 1) % 1000 == 0 && (num_iter_ + 1) < 10000) || ((num_iter_ + 1) % 10000 == 0)) && (num_iter_ != (max_iter - 1)) && !terminate_optim) {
 								Log::REDebug("GPModel: parameters after optimization iteration number %d: ", num_iter_ + 1);
 								PrintTraceParameters(cov_aux_pars.segment(0, num_cov_par_), beta_, cov_aux_pars.data() + num_cov_par_, learn_covariance_parameters);
 								if (gauss_likelihood_) {
@@ -2111,7 +2122,7 @@ namespace GPBoost {
 						}
 					}
 					delta_rel_conv_ = delta_rel_conv_init_;
-					OptimExternal<T_mat, T_chol>(this, cov_aux_pars, beta_, fixed_effects, max_iter_,
+					OptimExternal<T_mat, T_chol>(this, cov_aux_pars, beta_, fixed_effects, max_iter,
 						delta_rel_conv_, convergence_criterion_, num_it,
 						learn_covariance_parameters, "nelder_mead", profile_out_error_variance_, false,
 						neg_log_likelihood_, num_cov_par_, NumAuxPars(), GetAuxPars(), has_covariates_, lr_cov_init_, reuse_m_bfgs_from_previous_call,
@@ -2121,11 +2132,11 @@ namespace GPBoost {
 					convergence_status_ = 1;
 					if (called_in_GPBoost_algorithm || !report_warnings_) {
 						Log::REDebug("GPModel: no convergence after the maximal number of iterations "
-							"(%d, nb. likelihood evaluations = %d) ", max_iter_, num_ll_evaluations_);
+							"(%d, nb. likelihood evaluations = %d) ", max_iter, num_ll_evaluations_);
 					}
 					else {
 						Log::REWarning("GPModel: parameter estimation did not converge after the maximum number of iterations "
-							"(%d, nb. likelihood evaluations = %d). Consider increasing 'maxit' ", max_iter_, num_ll_evaluations_);
+							"(%d, nb. likelihood evaluations = %d). Consider increasing 'maxit' ", max_iter, num_ll_evaluations_);
 					}
 				}
 				else {
@@ -2217,7 +2228,7 @@ namespace GPBoost {
 				if (has_covariates_ && !only_intercept_for_GPBoost_algo) {
 					coef_have_been_estimated_once_ = true;
 				}
-			}//end max_iter_ > 0
+			}//end max_iter > 0
 			if (has_covariates_) {
 				if (called_in_GPBoost_algorithm) {
 					has_covariates_ = false;
@@ -2227,9 +2238,9 @@ namespace GPBoost {
 					//	but this function is called for initialization of the GPBoost algorithm.
 				}
 				if (scale_covariates_) {
-					// With max_iter_ = 0 (e.g., when a saved model is loaded), the coefficients are still on the scale of the scaled
+					// With max_iter = 0 (e.g., when a saved model is loaded), the coefficients are still on the scale of the scaled
 					//	covariates, and they have to be consistent with the covariates in later calculations (e.g., of standard deviations)
-					if (max_iter_ <= 0) {
+					if (max_iter <= 0) {
 						TransformBackCoef(beta_, beta_);
 					}
 					//transform covariates back
@@ -6803,8 +6814,10 @@ namespace GPBoost {
 		string_t convergence_criterion_ = "relative_change_in_log_likelihood";
 		/*! \brief List of supported convergence criteria used for terminating the optimization algorithm */
 		const std::set<string_t> SUPPORTED_CONV_CRIT_{ "relative_change_in_parameters", "relative_change_in_log_likelihood" };
+		/*! \brief Default of 'max_iter_' */
+		static constexpr int MAX_ITER_DEFAULT_ = 1000;
 		/*! \brief Maximal number of iterations for covariance parameter and linear regression parameter estimation */
-		int max_iter_ = 1000;
+		int max_iter_ = MAX_ITER_DEFAULT_;
 		/*!
 		\brief Convergence tolerance for covariance and linear regression coefficient estimation.
 			The algorithm stops if the relative change in either the (approximate) log-likelihood or the parameters is below this value.

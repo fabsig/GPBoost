@@ -300,6 +300,26 @@ def test_save_and_load_model_round_trip(tmp_path):
     np.testing.assert_allclose(pred_before["var"], pred_after["var"], rtol=1e-10)
 
 
+@pytest.mark.parametrize("maxit", [-999, 5])
+def test_new_fit_of_a_loaded_model_uses_the_saved_maxit(maxit, tmp_path):
+    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters
+    group, y = _sim_grouped()
+    gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")
+    gp_model.fit(y=y, params={"maxit": maxit})
+    fname = str(tmp_path / "gp_model.json")
+    gp_model.save_model(fname)
+    loaded = gpb.GPModel(model_file=fname)
+    assert loaded.params["maxit"] == maxit
+    # The loaded model starts from the saved estimates
+    gp_model.set_optim_params(params={"init_cov_pars": gp_model.get_cov_pars(format_pandas=False)})
+    gp_model.fit(y=3 * y)
+    loaded.fit(y=3 * y)
+    assert loaded._get_num_optim_iter() > 0
+    assert loaded._get_num_optim_iter() == gp_model._get_num_optim_iter()
+    np.testing.assert_allclose(loaded.get_cov_pars(format_pandas=False), gp_model.get_cov_pars(format_pandas=False),
+                               rtol=1e-10)
+
+
 def test_model_to_dict_round_trip():
     group, y = _sim_grouped()
     gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")

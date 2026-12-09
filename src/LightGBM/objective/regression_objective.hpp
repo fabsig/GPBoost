@@ -163,7 +163,8 @@ namespace LightGBM {
 						}
 						if (train_gp_model_cov_pars_) {//also train covariance parameters
 							re_model_->OptimCovPar(gradients, nullptr, true, reuse_learning_rates_gp_model_);
-							re_model_->CalcGradient(gradients, nullptr, false);//calc_cov_factor = false since this has already been done in OptimCovPar()
+							// OptimCovPar() factorizes the covariance matrix, except with maxit = 0
+							re_model_->CalcGradient(gradients, nullptr, re_model_->MaxIter() == 0);
 						}
 						else {//don't train covariance parameters
 							re_model_->CalcGradient(gradients, nullptr, calc_cov_factor_);
@@ -177,7 +178,8 @@ namespace LightGBM {
 						}
 						if (train_gp_model_cov_pars_) {//also train covariance parameters
 							re_model_->OptimCovPar(nullptr, score, true, reuse_learning_rates_gp_model_);
-							re_model_->CalcGradient(gradients, score, false);//calc_cov_factor = false since this has already been done in OptimCovPar()
+							// OptimCovPar() calculates the mode for the current score, except with maxit = 0
+							re_model_->CalcGradient(gradients, score, re_model_->MaxIter() == 0);
 						}
 						else {//don't train covariance parameters
 							re_model_->CalcGradient(gradients, score, true); // calc_cov_factor = true since the "factor" (mode) depends on the value of the score / F_t

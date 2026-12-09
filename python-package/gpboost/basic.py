@@ -6720,6 +6720,7 @@ class GPModel(object):
                     model_dict["params"][param_name] = sentinel
             # pseudo call to fit to save things in C++
             params = model_dict["params"]
+            maxit_saved = params['maxit']
             params['maxit'] = 0
             offset = None
             if self.has_offset:
@@ -6732,6 +6733,8 @@ class GPModel(object):
                 self.fit(y=self.y_loaded_from_file, X=X_loaded, params=params, offset=offset)
             else:
                 self.fit(y=self.y_loaded_from_file, params=params, offset=offset)
+            # Later fits use the saved maximal number of iterations and not the 0 of the call to 'fit' above
+            self.set_optim_params(params={"maxit": maxit_saved})
             # The parameters have not been estimated with the saved data if it has been replaced with
             #   'set_conditioning_data'. The call to 'fit' above has reset this
             if model_dict.get("conditioning_data_has_been_set"):

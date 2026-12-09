@@ -1406,6 +1406,8 @@ gpb.GPModel <- R6::R6Class(
         } else {
           self$fit(y = private$y_loaded_from_file, params = params, offset = model_list[["offset"]])
         }
+        # Later fits use the saved maximal number of iterations and not the 0 of the call to 'fit' above
+        self$set_optim_params(params = list(maxit = model_list[["params"]][["maxit"]]))
         # The parameters have not been estimated with the saved data if it has been replaced with
         #   'set_conditioning_data'. The call to 'fit' above has reset this
         if (isTRUE(model_list[["conditioning_data_has_been_set"]])) {

@@ -982,6 +982,47 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
       }
     })
 
+    test_that("The GPBoost algorithm with maxit = 0 is the same as without training the covariance parameters", {
+      # With maxit = 0, the estimation in a boosting iteration neither factorizes the covariance matrix nor calculates
+      #   the mode, and the training stopped with an error. Further, the initial intercept and the step length were
+      #   not estimated
+      n <- 300
+      m <- 30
+      group <- rep(1:m, each = n / m)
+      x <- matrix(sim_rand_unif(n = 2 * n, init_c = 0.3172), ncol = 2)
+      b <- 0.5 * qnorm(sim_rand_unif(n = m, init_c = 0.6481))
+      eta <- 2 * x[, 1] - 1 + b[group]
+      x_pred <- matrix(c(0.1, 0.5, 0.9, 0.4, 0.2, 0.7), ncol = 2)
+      for (likelihood in c("gaussian", "bernoulli_logit")) {
+        if (likelihood == "gaussian") {
+          y <- eta + 0.3 * qnorm(sim_rand_unif(n = n, init_c = 0.2753))
+          init_cov_pars <- c(0.1, 0.3)
+        } else {
+          y <- as.numeric(sim_rand_unif(n = n, init_c = 0.2753) < plogis(eta))
+          init_cov_pars <- 0.3
+        }
+        for (line_search_step_length in c(FALSE, TRUE)) {
+          pred <- list()
+          for (variant in c("maxit_0_trained", "maxit_0", "default_maxit")) {
+            gp_model <- GPModel(group_data = group, likelihood = likelihood)
+            params <- list(init_cov_pars = init_cov_pars)
+            if (variant != "default_maxit") {
+              params$maxit <- 0
+            }
+            gp_model$set_optim_params(params = params)
+            bst <- gpboost(data = x, label = y, gp_model = gp_model, nrounds = 10, learning_rate = 0.1, max_depth = 3,
+                           min_data_in_leaf = 10, line_search_step_length = line_search_step_length, verbose = 0,
+                           train_gp_model_cov_pars = (variant == "maxit_0_trained"))
+            pred[[variant]] <- predict(bst, data = x_pred, group_data_pred = c(1, 2, 3), pred_latent = TRUE)
+          }
+          for (variant in c("maxit_0_trained", "maxit_0")) {
+            expect_lt(sum(abs(pred[[variant]]$fixed_effect - pred$default_maxit$fixed_effect)), TOLERANCE_STRICT)
+            expect_lt(sum(abs(pred[[variant]]$random_effect_mean - pred$default_maxit$random_effect_mean)), TOLERANCE_STRICT)
+          }
+        }
+      }
+    })
+
   }
   
 }

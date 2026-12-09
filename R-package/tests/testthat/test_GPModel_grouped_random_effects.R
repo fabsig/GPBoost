@@ -1437,4 +1437,26 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                  "more nonzero entries than CHOLMOD can index")
   })
 
+  test_that("A new fit of a loaded model uses the saved maximal number of iterations", {
+    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters
+    y <- as.vector(Z1 %*% b1) + xi
+    y_new <- 3 * y
+    for (maxit in c(-999, 5)) {
+      params <- DEFAULT_OPTIM_PARAMS
+      params$maxit <- maxit
+      gp_model <- fitGPModel(group_data = group, y = y, params = params)
+      filename <- tempfile(fileext = ".json")
+      saveGPModel(gp_model, filename = filename)
+      gp_model_loaded <- loadGPModel(filename = filename)
+      expect_equal(gp_model_loaded$get_optim_params()$maxit, maxit)
+      # The loaded model starts from the saved estimates
+      gp_model$set_optim_params(params = list(init_cov_pars = gp_model$get_cov_pars()))
+      gp_model$fit(y = y_new)
+      gp_model_loaded$fit(y = y_new)
+      expect_gt(gp_model_loaded$get_num_optim_iter(), 0)
+      expect_equal(gp_model_loaded$get_num_optim_iter(), gp_model$get_num_optim_iter())
+      expect_lt(sum(abs(gp_model_loaded$get_cov_pars() - gp_model$get_cov_pars())), TOLERANCE_STRICT)
+    }
+  })
+
 }
