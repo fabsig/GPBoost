@@ -85,7 +85,7 @@ namespace GPBoost {
 	*		j < min(i, num_candidates): the nearest neighbors ('score_type' 0) or the neighbors with the largest correlations, or
 	*		residual correlations if 'chol_ip_cross_cov' has rows, of a Matern covariance function ('score_type' 1) or of the
 	*		'space_time_gneiting' covariance function ('score_type' 2). The scores and the order of ties are those of the searches
-	*		on the CPU, see 'FindCorrelationNeighborsBruteForce' and 'InsertNeighbor'
+	*		on the CPU, see 'FindCorrelationNeighborsBruteForce', 'CorrelationDistance', and 'InsertNeighbor'
 	* \param coords Coordinates, scaled for the anisotropic Matern covariance functions
 	* \param num_data Number of points
 	* \param first_i First point whose neighbors are searched

@@ -31,22 +31,6 @@ using LightGBM::Log;
 
 namespace GPBoost {
 
-	/*!
-	* \brief Correlation distance sqrt(1 - |cov| / sqrt(var_i * var_j)) of two points. A point with a variance that is not positive
-	*		(e.g., at the origin of a 'hurst' covariance, or a residual variance that is zero up to rounding errors) has the largest
-	*		distance, 1, to all points, and an absolute correlation that is larger than one due to rounding errors (e.g., for duplicate
-	*		coordinates) is set to one
-	*/
-	static double CorrelationDistance(double cov,
-		double var_i,
-		double var_j) {
-		if (var_i <= 0. || var_j <= 0.) {
-			return 1.;
-		}
-		const double abs_corr = std::min(1., std::abs(cov / std::sqrt(var_i * var_j)));
-		return std::sqrt(1. - abs_corr);
-	}
-
 	void distances_funct(const int& coord_ind_i,
 		const std::vector<int>& coords_ind_j,
 		const den_mat_t& coords,

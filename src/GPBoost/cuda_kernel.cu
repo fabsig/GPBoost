@@ -144,8 +144,7 @@ namespace GPBoost {
                 for (int k = 0; k < num_ip; ++k) {
                     inner_product += col_j[k] * col_i[k];
                 }
-                cov -= inner_product;
-                score = sqrt(1. - fabs(cov / sqrt(corr_diag[i] * corr_diag[j])));
+                score = CorrelationDistance(cov - inner_product, corr_diag[i], corr_diag[j]);
             }
             InsertNeighbor(score, j, num_neighbors, neighbors, scores);
         }

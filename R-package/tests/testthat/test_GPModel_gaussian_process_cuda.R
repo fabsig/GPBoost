@@ -141,8 +141,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     # With GPU_use = TRUE, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
     # the largest residual correlations of VIF (Matern and Gneiting) for the later points on the GPU, and the likelihood
     # and the predictions are then the same as without the GPU. The other cases are searched on the CPU in both models.
-    # The grid and the lattice have many equal distances, which all searches break by the index. In builds without CUDA,
-    # both models run on the CPU
+    # The grid and the lattice have many equal distances, which all searches break by the index, and the absolute residual
+    # correlations of the copies of a point can exceed one by rounding errors, which all searches set to one. In builds
+    # without CUDA, both models run on the CPU
     n_nb <- 1500
     n_all <- n_nb + 50
     grid <- as.matrix(expand.grid((0:39) / 40, (0:39) / 40))
@@ -150,12 +151,17 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     coords_lattice <- matrix(floor(4 * sim_rand_unif(n = 20 * n_all, init_c = 0.61)), ncol = 20)
     coords_unif <- matrix(sim_rand_unif(n = 2 * n_all, init_c = 0.29), ncol = 2)
     coords_space_time <- cbind(ceiling(20 * sim_rand_unif(n = n_all, init_c = 0.83)), coords_unif)
+    # fewer copies than neighbors among the points that the GPU searches
+    coords_copies <- coords_unif
+    coords_copies[1201:1205, ] <- rep(coords_unif[1200, ], each = 5)
     cases <- list(
       list(coords = coords_grid, cov_pars = c(0.1, 1, 0.2),
            args = list(gp_approx = "vecchia", cov_function = "matern", cov_fct_shape = 1.5)),
       list(coords = coords_lattice, cov_pars = c(0.1, 1, 2),
            args = list(gp_approx = "vecchia", cov_function = "exponential")),
       list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "matern", cov_fct_shape = 1.5)),
+      list(coords = coords_copies, cov_pars = c(0.1, 1, 0.2),
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "matern", cov_fct_shape = 1.5)),
       # error variance, sigma2, a, c, alpha, nu, beta, delta
       list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),

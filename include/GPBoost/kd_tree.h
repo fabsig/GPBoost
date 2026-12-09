@@ -9,6 +9,7 @@
 #ifndef GPB_KD_TREE_H_
 #define GPB_KD_TREE_H_
 
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -69,6 +70,26 @@ namespace GPBoost {
 		}
 		scores[t] = score;
 		neighbors[t] = index;
+	}
+
+	/*!
+	* \brief Correlation distance sqrt(1 - |cov| / sqrt(var_i * var_j)) of two points, which all correlation-based searches of the
+	*		Vecchia approximation, on the CPU and on the GPU, use. A point with a variance that is not positive (e.g., at the origin
+	*		of a 'hurst' covariance, or a residual variance that is zero up to rounding errors) has the largest distance, 1, to all
+	*		points, and an absolute correlation that is larger than one due to rounding errors (e.g., for duplicate coordinates) is
+	*		set to one
+	*/
+	GPB_HOST_DEVICE inline double CorrelationDistance(double cov,
+		double var_i,
+		double var_j) {
+		if (var_i <= 0. || var_j <= 0.) {
+			return 1.;
+		}
+		double abs_corr = fabs(cov / sqrt(var_i * var_j));
+		if (abs_corr > 1.) {
+			abs_corr = 1.;
+		}
+		return sqrt(1. - abs_corr);
 	}
 
 	/*!
