@@ -1606,4 +1606,26 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
   })
 
+  test_that("Predictions after a fit with maxit = 0 ", {
+    # A fit with maxit = 0 sets the parameters to their initial values without factorizing the covariance matrix, and the
+    #   predictions stopped with an error for the approximations that do not factorize it in the prediction
+    coords_j <- matrix(sim_rand_unif(n = 2 * 200, init_c = 0.38), ncol = 2)
+    X_j <- cbind(1, sim_rand_unif(n = 200, init_c = 0.71))
+    y_j <- sin(6 * coords_j[, 1]) + X_j[, 2] + 0.3 * qnorm(sim_rand_unif(n = 200, init_c = 0.19))
+    coords_pred_j <- matrix(c(0.2, 0.5, 0.8, 0.3, 0.6, 0.1), ncol = 2)
+    X_pred_j <- cbind(1, c(0.1, 0.5, 0.9))
+    cov_pars_j <- c(0.1, 1, 0.2)
+    for (gp_approx in c("none", "fitc", "full_scale_vecchia", "vecchia")) {
+      capture.output( gp_model <- fitGPModel(gp_coords = coords_j, cov_function = "exponential", gp_approx = gp_approx,
+                                             num_ind_points = 20, y = y_j, X = X_j,
+                                             params = list(maxit = 0, init_cov_pars = cov_pars_j, init_coef = c(0, 1))),
+                      file='NUL')
+      pred <- predict(gp_model, y = y_j, gp_coords_pred = coords_pred_j, X_pred = X_pred_j, predict_var = TRUE)
+      pred_cov_pars <- predict(gp_model, y = y_j, gp_coords_pred = coords_pred_j, X_pred = X_pred_j, predict_var = TRUE,
+                               cov_pars = cov_pars_j)
+      expect_equal(pred$mu, pred_cov_pars$mu, tolerance = 1e-12)
+      expect_equal(pred$var, pred_cov_pars$var, tolerance = 1e-12)
+    }
+  })
+
 }

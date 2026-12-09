@@ -593,6 +593,12 @@ namespace GPBoost {
 		int GetNumIt() const;
 
 		/*!
+		* \brief Maximal number of iterations of the estimation. With 0, the estimation sets the parameters to their initial
+		*		values without factorizing the covariance matrix or calculating the mode
+		*/
+		int MaxIter() const;
+
+		/*!
 		* \brief Convergence status of the last parameter estimation
 		* \return 0 = converged, 1 = the maximal number of iterations has been reached, 2 = no convergence since
 		*		the line search of an lbfgs optimizer has not been successful and it could not be verified that

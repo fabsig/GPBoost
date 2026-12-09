@@ -140,6 +140,24 @@ def test_gp_approximations(gp_approx, kwargs):
     assert np.all(pred["var"] > 0)
 
 
+@pytest.mark.parametrize("gp_approx", ["none", "fitc", "full_scale_vecchia", "vecchia"])
+def test_predict_after_a_fit_with_maxit_zero(gp_approx):
+    # A fit with maxit = 0 sets the parameters to their initial values without factorizing the covariance matrix, and the
+    # predictions stopped with an error for the approximations that do not factorize it in the prediction
+    coords, y = _sim_coords()
+    X = np.column_stack([np.ones(len(y)), np.random.default_rng(4).uniform(size=len(y))])
+    coords_pred = np.array([[0.2, 0.3], [0.5, 0.6], [0.8, 0.1]])
+    X_pred = np.column_stack([np.ones(3), [0.1, 0.5, 0.9]])
+    cov_pars = np.array([0.1, 1., 0.2])
+    gp_model = gpb.GPModel(gp_coords=coords, cov_function="exponential", likelihood="gaussian", gp_approx=gp_approx,
+                           num_ind_points=20)
+    gp_model.fit(y=y, X=X, params={"maxit": 0, "init_cov_pars": cov_pars, "init_coef": np.array([0., 1.])})
+    pred = gp_model.predict(y=y, gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True)
+    pred_cov_pars = gp_model.predict(y=y, gp_coords_pred=coords_pred, X_pred=X_pred, predict_var=True, cov_pars=cov_pars)
+    np.testing.assert_allclose(pred["mu"], pred_cov_pars["mu"], rtol=1e-12)
+    np.testing.assert_allclose(pred["var"], pred_cov_pars["var"], rtol=1e-12)
+
+
 
 
 @pytest.mark.parametrize("gp_approx,kwargs,deterministic", [
