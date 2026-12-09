@@ -404,7 +404,6 @@ namespace GPBoost {
 			else {
 				re_model_den_->TransformCovPars(init_cov_pars_orig, init_cov_pars_);
 			}
-			init_cov_pars_given_orig_ = init_cov_pars_orig;
 			cov_pars_ = init_cov_pars_;
 			cov_pars_initialized_ = true;
 			init_cov_pars_provided_ = true;
@@ -1170,8 +1169,16 @@ namespace GPBoost {
 			Log::REFatal("Covariance parameters have not been estimated or correctly set ");
 		}
 		//Transform covariance paramters back to original scale
-		vec_t cov_pars_orig;
-		TransformBackCovParsKeepGiven(cov_pars_, cov_pars_orig);
+		vec_t cov_pars_orig(num_cov_pars_);
+		if (matrix_format_ == "sp_mat_t") {
+			re_model_sp_->TransformBackCovPars(cov_pars_, cov_pars_orig);
+		}
+		else if (matrix_format_ == "sp_mat_rm_t") {
+			re_model_sp_rm_->TransformBackCovPars(cov_pars_, cov_pars_orig);
+		}
+		else {
+			re_model_den_->TransformBackCovPars(cov_pars_, cov_pars_orig);
+		}
 		for (int j = 0; j < num_cov_pars_; ++j) {
 			cov_par[j] = cov_pars_orig[j];
 		}
@@ -1205,9 +1212,17 @@ namespace GPBoost {
 	}
 
 	void REModel::GetInitCovPar(double* init_cov_par) const {
-		vec_t init_cov_pars_orig;
+		vec_t init_cov_pars_orig(num_cov_pars_);
 		if (init_cov_pars_provided_ || cov_pars_initialized_) {
-			TransformBackCovParsKeepGiven(init_cov_pars_, init_cov_pars_orig);
+			if (matrix_format_ == "sp_mat_t") {
+				re_model_sp_->TransformBackCovPars(init_cov_pars_, init_cov_pars_orig);
+			}
+			else if (matrix_format_ == "sp_mat_rm_t") {
+				re_model_sp_rm_->TransformBackCovPars(init_cov_pars_, init_cov_pars_orig);
+			}
+			else {
+				re_model_den_->TransformBackCovPars(init_cov_pars_, init_cov_pars_orig);
+			}
 			for (int j = 0; j < num_cov_pars_; ++j) {
 				init_cov_par[j] = init_cov_pars_orig[j];
 			}
@@ -1218,40 +1233,6 @@ namespace GPBoost {
 			}
 		}
 	}
-
-	void REModel::TransformBackCovParsKeepGiven(const vec_t& cov_pars_trans,
-		vec_t& cov_pars_orig) const {
-		if (matrix_format_ == "sp_mat_t") {
-			re_model_sp_->TransformBackCovPars(cov_pars_trans, cov_pars_orig);
-		}
-		else if (matrix_format_ == "sp_mat_rm_t") {
-			re_model_sp_rm_->TransformBackCovPars(cov_pars_trans, cov_pars_orig);
-		}
-		else {
-			re_model_den_->TransformBackCovPars(cov_pars_trans, cov_pars_orig);
-		}
-		if ((int)init_cov_pars_given_orig_.size() != num_cov_pars_ || (int)cov_pars_trans.size() != num_cov_pars_) {
-			return;
-		}
-		// The given values are transformed with the current first parameter, which is not transformed: the error variance of a Gaussian
-		//	likelihood, by which the variances are divided on the transformed scale, or a variance (see 'TransformCovPars' in re_model_template.h)
-		vec_t given = init_cov_pars_given_orig_, given_trans;
-		given[0] = cov_pars_orig[0];
-		if (matrix_format_ == "sp_mat_t") {
-			re_model_sp_->TransformCovPars(given, given_trans);
-		}
-		else if (matrix_format_ == "sp_mat_rm_t") {
-			re_model_sp_rm_->TransformCovPars(given, given_trans);
-		}
-		else {
-			re_model_den_->TransformCovPars(given, given_trans);
-		}
-		for (int j = 1; j < num_cov_pars_; ++j) {
-			if (given_trans[j] == cov_pars_trans[j]) {
-				cov_pars_orig[j] = given[j];
-			}
-		}
-	}//end TransformBackCovParsKeepGiven
 
 	void REModel::GetCoef(double* coef, bool calc_std_dev) {
 		ParallelThreadsScope threads_scope(NumParallelThreadsOfOperations());//see the comment in the definition of 'ParallelThreadsScope' in utils.h

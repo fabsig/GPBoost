@@ -402,7 +402,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_gneiting_fit_fixed_beta_delta <- function(gp_model, cov_pars, cov_pars_se, coef, nll_opt, nrounds, pred_mu, pred_var,
                                                      tol) {
       cov_pars_est <- gp_model$get_cov_pars(std_err = TRUE)
-      expect_identical(as.vector(cov_pars_est[1,7:8]), c(0.5, 0.5))
+      expect_equal(as.vector(cov_pars_est[1,7:8]), c(0.5, 0.5))
       expect_lt(sum(abs(as.vector(cov_pars_est[1,1:6])-cov_pars)),tol$cov_pars)
       expect_lt(sum(abs(as.vector(cov_pars_est[2,1:6])-cov_pars_se)),tol$cov_pars_se)
       expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = TRUE))-coef)),tol$coef)
@@ -427,10 +427,25 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     # Gradient with respect to the logarithms of the parameters a, c, alpha / (1 - alpha), nu / (1 - nu / 100), beta / (1 - beta)
     #   and delta, in which the covariance parameters are optimized: one gradient descent step with a small learning rate
     #   compared with a central finite difference of the negative log-likelihood. In the interior and close to the bounds of
-    #   alpha, nu and beta. Measured: 4.0e-8 (relative
-    #   to max(|finite difference|, 1))
-    to_optim_par_gneiting <- function(i, x) if (i %in% c(5,7)) x / (1 - x) else if (i == 6) x / (1 - x / 100) else x
-    from_optim_par_gneiting <- function(i, p) if (i %in% c(5,7)) p / (1 + p) else if (i == 6) p / (1 + p / 100) else p
+    #   alpha, nu and beta. Measured: 4.0e-8 (relative to max(|finite difference|, 1))
+    to_optim_par_gneiting <- function(i, x) {
+      if (i %in% c(5,7)) {# alpha, beta
+        x / (1 - x)
+      } else if (i == 6) {# nu
+        x / (1 - x / 100)
+      } else {
+        x
+      }
+    }
+    from_optim_par_gneiting <- function(i, p) {
+      if (i %in% c(5,7)) {
+        p / (1 + p)
+      } else if (i == 6) {
+        p / (1 + p / 100)
+      } else {
+        p
+      }
+    }
     lr <- 1e-6
     h <- 1e-5
     for (gp_approx in c("none", "vecchia_euclidean_based")) {
@@ -455,14 +470,14 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
         }
       }
     }
-    # Fit with the smoothness nu fixed: it is returned exactly (back-transformed from its log, nu = 0.5 became 0.49999999999999994)
+    # Fit with the smoothness nu fixed
     params_gneiting_fixed_nu <- OPTIM_PARAMS_BFGS
     params_gneiting_fixed_nu$init_cov_pars <- replace(cov_pars_nll_gneiting, 6, 0.5)
     params_gneiting_fixed_nu$estimate_cov_par_index <- c(1,1,1,1,1,0,1,1)
     capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting",
                                            y = y_gneiting, X = X, params = params_gneiting_fixed_nu), file='NUL')
     cov_pars_est <- as.vector(gp_model$get_cov_pars())
-    expect_identical(cov_pars_est[6], 0.5)
+    expect_equal(cov_pars_est[6], 0.5)
     expect_true(all(cov_pars_est[c(5,7)] <= 1))# alpha and beta
     expect_lt(abs(gp_model$get_current_neg_log_likelihood()-116.158596414), 0.05)# measured: 4.4e-3
     # Vecchia approximation with multiple clusters, for which the neighbors are selected based on correlations by
@@ -484,12 +499,16 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     init_cov_pars <- as.vector(gp_model$get_optim_params()$init_cov_pars)
     expect_equal(init_cov_pars[c(5,7,8)], c(0.5, 0.5, 0.5))
     expect_lt(abs(init_cov_pars[3] - min((2 - 1) / 1, (20 - 1) / (median(dist(time)) / 2))), TOLERANCE_STRICT)
-    # Fit with all parameters estimated. The maximum lies on the boundary of the parameter space (alpha close to 1 and beta close
-    #   to 0), where the likelihood is flat in a, c and nu, and fits with different numbers of threads stop at different points.
-    #   Only checks that hold on every platform: the negative log-likelihood is below a bound that a fit stopped at alpha = beta = 1
-    #   does not reach, and alpha and beta are within [0, 1]
+    # Fit with all parameters estimated. The maximum lies on the bounds alpha = 1 and beta = 0 of the parameter space, which the
+    #   estimates approach only slowly: with the default convergence criterion, the fits stop before the maximum, at points that
+    #   depend on the number of threads (negative log-likelihood 115.34 to 115.87). With delta_rel_conv = 1e-12, they reach it.
+    #   Expected values from MSVC with the default number of threads. Measured differences to them with MSVC and with gcc on Linux
+    #   (OpenBLAS and GPBOOST_BLAS = "builtin"), each with 1 to 8 threads, also with alpha = 1 and beta = 0 fixed: 7.1e-8
+    #   for the negative log-likelihood, 1.6e-5 for the coefficients, and 1.5e-5 for the predictive means
     params_gneiting <- OPTIM_PARAMS_BFGS
     params_gneiting$init_cov_pars <- cov_pars_nll_gneiting
+    params_gneiting_tight <- params_gneiting
+    params_gneiting_tight$delta_rel_conv <- 1e-12
     expect_gneiting_fit_all <- function(gp_model, nll_bound, nll_opt, tol_nll, coef, tol_coef, pred_mu, tol_pred_mu, pred_var) {
       nll_fit <- gp_model$get_current_neg_log_likelihood()
       cov_pars_est <- as.vector(gp_model$get_cov_pars())
@@ -503,19 +522,37 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_lt(sum(abs(pred$var-pred_var)), TOLERANCE_STRICT)
     }
     capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting",
-                                           y = y_gneiting, X = X, params = params_gneiting), file='NUL')
-    # A fit that stops at alpha = beta = 1 ends at 116.89. The fits stop at different points (measured: negative
-    #   log-likelihood 115.32 to 115.87, 37 to 89 iterations), so the negative log-likelihood is only
-    #   checked against this bound. Measured: 2.0e-2 for the coefficients and 1.7e-2 for the predictive means
-    expect_gneiting_fit_all(gp_model, nll_bound = 116.3, nll_opt = NULL, tol_nll = NULL,
-                            coef = c(2.14904620704, 2.23869527387), tol_coef = 0.5,
-                            pred_mu = c(2.14904620665, 2.20438416681, 2.4117930914), tol_pred_mu = 0.2,
+                                           y = y_gneiting, X = X, params = params_gneiting_tight), file='NUL')
+    expect_gneiting_fit_all(gp_model, nll_bound = NULL, nll_opt = 115.315252769, tol_nll = 1e-5,
+                            coef = c(2.14966789213, 2.23806402081), tol_coef = 2e-4,
+                            pred_mu = c(2.14966789171, 2.20452442503, 2.4119718121), tol_pred_mu = 2e-4,
+                            pred_var = c(1.1, 0.161092397441, 0.146007024533))
+    cov_pars_est <- as.vector(gp_model$get_cov_pars())
+    expect_gt(cov_pars_est[5], 0.999)# alpha
+    expect_lt(cov_pars_est[7], 0.001)# beta
+    # The same maximum with alpha = 1 and beta = 0 fixed on their bounds
+    params_gneiting_bounds <- params_gneiting_tight
+    params_gneiting_bounds$init_cov_pars <- replace(cov_pars_nll_gneiting, c(5,7), c(1, 0))
+    params_gneiting_bounds$estimate_cov_par_index <- c(1,1,1,1,0,1,0,1)
+    capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting",
+                                           y = y_gneiting, X = X, params = params_gneiting_bounds), file='NUL')
+    expect_equal(as.vector(gp_model$get_cov_pars())[c(5,7)], c(1, 0))
+    expect_gneiting_fit_all(gp_model, nll_bound = NULL, nll_opt = 115.315252769, tol_nll = 1e-5,
+                            coef = c(2.14966789213, 2.23806402081), tol_coef = 2e-4,
+                            pred_mu = c(2.14966789171, 2.20452442503, 2.4119718121), tol_pred_mu = 2e-4,
                             pred_var = c(1.1, 0.161092397441, 0.146007024533))
     pred <- predict(gp_model, gp_coords_pred = coord_test, X_pred = X_test, predict_cov_mat = TRUE, cov_pars = cov_pars_nll_gneiting)
     expected_cov <- c(1.100000e+00, -5.406416e-11, -2.934254e-11,
                       -5.406416e-11,  1.610924e-01,  5.727994e-05,
                       -2.934254e-11,  5.727994e-05, 1.460070e-01)
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov)),TOLERANCE_STRICT)
+    # The GPBoost algorithm estimates the covariance parameters in every boosting iteration, starting from the previous estimates.
+    #   These are close to the bounds alpha = 1 and beta = 0 and must not be moved like initial values on a bound
+    gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting")
+    dtrain <- gpb.Dataset(X[, 2, drop = FALSE], label = y_gneiting)
+    out <- capture.output( bst <- gpb.train(data = dtrain, gp_model = gp_model, nrounds = 5, learning_rate = 0.1, max_depth = 2,
+                                            min_data_in_leaf = 5, objective = "regression_l2", verbose = 0) )
+    expect_false(any(grepl("initial value", out)))
 
     ##############
     ## With Vecchia approximation
@@ -532,15 +569,15 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                            gp_approx = "vecchia_euclidean_based", num_neighbors = num_neighbors, vecchia_ordering = "none",
                                            y = y_gneiting, X = X, params = params_gneiting), file='NUL')
     # A fit that stops at alpha = beta = 1 ends at 117.01. Measured: 2.6e-5 for the negative log-likelihood, 2.3e-4 for the
-    #   coefficients, 1.3e-4 for the predictive means, and 43 to 43 iterations
+    #   coefficients, 1.3e-4 for the predictive means, and 43 iterations
     expect_gneiting_fit_all(gp_model, nll_bound = 116.9, nll_opt = 116.845812446, tol_nll = 0.001,
                             coef = c(2.1227369655, 2.24635000682), tol_coef = 0.005,
                             pred_mu = c(2.1227369612, 2.21223828958, 2.40084512594), tol_pred_mu = 0.002,
                             pred_var = c(1.1, 0.161121639046, 0.146033134061))
     # Fit with beta and delta fixed (see above), default convergence criterion: the maximum of the Vecchia likelihood is at
     #   alpha = 1. The exact negative log-likelihood at this estimate (with its coefficients) is clearly above the exact maximum:
-    #   the approximation moves the maximum, and the exact likelihood is not flat between the two. Measured: alpha 0.9990 to 0.9990, exact
-    #   negative log-likelihood 0.468 to 0.468 above the exact maximum
+    #   the approximation moves the maximum, and the exact likelihood is not flat between the two. Measured: alpha 0.9990, exact
+    #   negative log-likelihood 0.468 above the exact maximum
     params_gneiting_fixed_beta_delta_default <- params_gneiting_fixed_beta_delta
     params_gneiting_fixed_beta_delta_default$delta_rel_conv <- NULL
     capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting",
@@ -570,7 +607,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                            gp_approx = "vecchia_correlation_based", num_neighbors = num_neighbors, vecchia_ordering = "none",
                                            y = y_gneiting, X = X, params = params_gneiting), file='NUL')
     # A fit that stops at alpha = beta = 1 ends at 117.03. Measured: 4.6e-9 for the negative log-likelihood, 7.8e-8 for the
-    #   coefficients, 6.9e-8 for the predictive means, and 19 to 19 iterations
+    #   coefficients, 6.9e-8 for the predictive means, and 19 iterations
     expect_gneiting_fit_all(gp_model, nll_bound = 116.9, nll_opt = 116.796079987, tol_nll = 0.001,
                             coef = c(2.10736362379, 2.25029699101), tol_coef = 1e-5,
                             pred_mu = c(2.10736363207, 2.21179577971, 2.39973977161), tol_pred_mu = 1e-5,
