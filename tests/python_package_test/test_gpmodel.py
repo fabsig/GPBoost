@@ -140,13 +140,14 @@ def test_gp_approximations(gp_approx, kwargs):
     assert np.all(pred["var"] > 0)
 
 
-@pytest.mark.parametrize("case", ["grid", "lattice_20d", "vif_residual_correlation", "space_time_gneiting"])
+@pytest.mark.parametrize("case", ["grid", "lattice_20d", "vif_residual_correlation", "space_time_gneiting",
+                                  "vif_space_time_gneiting"])
 def test_gpu_neighbor_search_finds_the_same_neighbors(case):
     # With GPU_use = True, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
-    # the largest residual correlations of VIF for the later points on the GPU, and the likelihood and the predictions
-    # are then the same as without the GPU. The other cases are searched on the CPU in both models. The grid and the
-    # lattice have many equal distances, which all searches break by the index. In builds without CUDA, both models
-    # run on the CPU
+    # the largest residual correlations of VIF (Matern and Gneiting) for the later points on the GPU, and the likelihood
+    # and the predictions are then the same as without the GPU. The other cases are searched on the CPU in both models.
+    # The grid and the lattice have many equal distances, which all searches break by the index. In builds without CUDA,
+    # both models run on the CPU
     rng = np.random.default_rng(5)
     n, n_pred = 1500, 50
     model_args = {"gp_approx": "vecchia", "num_neighbors": 10, "vecchia_ordering": "none",
@@ -167,6 +168,8 @@ def test_gpu_neighbor_search_finds_the_same_neighbors(case):
         coords = np.column_stack([rng.integers(1, 21, size=n + n_pred), rng.uniform(size=(n + n_pred, 2))])
         model_args["cov_function"] = "space_time_gneiting"
         del model_args["cov_fct_shape"]
+        if case == "vif_space_time_gneiting":
+            model_args.update(gp_approx="vif_correlation_based", num_ind_points=30)
         # error variance, sigma2, a, c, alpha, nu, beta, delta
         cov_pars = np.array([0.1, 1., 1., 0.5, 0.5, 1.5, 0.5, 0.5])
     y = np.sin(4 * coords[:, -1]) + rng.normal(scale=0.3, size=n + n_pred)

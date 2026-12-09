@@ -139,10 +139,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   test_that("Neighbor searches on the GPU find the same neighbors as on the CPU", {
     # With GPU_use = TRUE, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
-    # the largest residual correlations of VIF for the later points on the GPU, and the likelihood and the predictions
-    # are then the same as without the GPU. The other cases are searched on the CPU in both models. The grid and the
-    # lattice have many equal distances, which all searches break by the index. In builds without CUDA, both models run
-    # on the CPU
+    # the largest residual correlations of VIF (Matern and Gneiting) for the later points on the GPU, and the likelihood
+    # and the predictions are then the same as without the GPU. The other cases are searched on the CPU in both models.
+    # The grid and the lattice have many equal distances, which all searches break by the index. In builds without CUDA,
+    # both models run on the CPU
     n_nb <- 1500
     n_all <- n_nb + 50
     grid <- as.matrix(expand.grid((0:39) / 40, (0:39) / 40))
@@ -159,7 +159,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "matern", cov_fct_shape = 1.5)),
       # error variance, sigma2, a, c, alpha, nu, beta, delta
       list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
-           args = list(gp_approx = "vecchia", cov_function = "space_time_gneiting"))
+           args = list(gp_approx = "vecchia", cov_function = "space_time_gneiting")),
+      list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "space_time_gneiting"))
     )
     for (case in cases) {
       y_nb <- sin(4 * case$coords[, ncol(case$coords)]) + 0.3 * qnorm(sim_rand_unif(n = n_all, init_c = 0.47))

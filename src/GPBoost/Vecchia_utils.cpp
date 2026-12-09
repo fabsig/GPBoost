@@ -731,9 +731,8 @@ namespace GPBoost {
 	/*!
 	* \brief Score type of the brute-force search on the GPU for the correlations of the covariance function of 're_comp', see
 	*		'find_nearest_neighbors_bruteforce_GPU', or 0 if the GPU does not implement this covariance function. It implements the
-	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5. The correlation-based neighbors of
-	*		the 'space_time_gneiting' and the 'ar1_mf_' covariance functions are searched on the CPU, whose k-d trees are much
-	*		faster than the comparison of all pairs of points on the GPU
+	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5 and the 'space_time_gneiting'
+	*		covariance function with nu = 0.5, 1.5, or 2.5
 	* \param coords Coordinates
 	* \param[out] cov_pars Covariance parameters for the GPU
 	* \param[out] half_integer_order Smoothness parameter minus 0.5
@@ -745,10 +744,20 @@ namespace GPBoost {
 		int& half_integer_order,
 		den_mat_t& coords_scaled) {
 		const string_t cov_fct = re_comp.CovFunctionName();
-		if (cov_fct != "matern" && cov_fct != "matern_ard" && cov_fct != "matern_space_time") {
+		const vec_t& pars = re_comp.CovPars();
+		int score_type;
+		double shape;
+		if (cov_fct == "matern" || cov_fct == "matern_ard" || cov_fct == "matern_space_time") {
+			score_type = 1;
+			shape = re_comp.CovFunctionShape();
+		}
+		else if (cov_fct == "space_time_gneiting") {
+			score_type = 2;
+			shape = pars[4];
+		}
+		else {
 			return 0;
 		}
-		const double shape = re_comp.CovFunctionShape();
 		if (TwoNumbersAreEqual<double>(shape, 0.5)) {
 			half_integer_order = 0;
 		}
@@ -761,8 +770,10 @@ namespace GPBoost {
 		else {
 			return 0;
 		}
-		const vec_t& pars = re_comp.CovPars();
-		if (re_comp.UseScaledCoordinates()) {
+		if (score_type == 2) {
+			cov_pars = pars;
+		}
+		else if (re_comp.UseScaledCoordinates()) {
 			// the covariances of the scaled coordinates have the range parameter 1, see 'CalculateCovMat'
 			re_comp.ScaleCoordinates(pars, coords, coords_scaled);
 			cov_pars = vec_t(2);
@@ -771,7 +782,7 @@ namespace GPBoost {
 		else {
 			cov_pars = pars.head(2);
 		}
-		return 1;
+		return score_type;
 	}//end CorrelationScoreTypeGPU
 #endif
 
@@ -883,9 +894,14 @@ namespace GPBoost {
 				num_candidates = num_data;
 			}
 			const bool residual_correlation = dist_function == "residual_correlation_FSA";
-			// The GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
+			// k-d trees are used for covariance functions for which the correlations of the points in a box can be bounded, the
+			//	other searches compare all pairs of points
+			const bool use_kd_tree = dist_function == "correlation_Vecchia" &&
+				(re_comp->CovFunctionName() == "space_time_gneiting" || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
+			// Where the CPU would compare all pairs of points, the GPU does so instead (the k-d trees are faster than the GPU). The
+			//	GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
 			int first_i_GPU = num_data;
-			if (GPU_use) {
+			if (GPU_use && !use_kd_tree) {
 #ifdef USE_CUDA_GP
 				vec_t cov_pars_GPU;
 				int half_integer_order = 0;
@@ -924,10 +940,7 @@ namespace GPBoost {
 				}
 #endif
 			}
-			// k-d trees are used for covariance functions for which the correlations of the points in a box can be bounded
-			const bool use_kd_tree = dist_function == "correlation_Vecchia" &&
-				(re_comp->CovFunctionName() == "space_time_gneiting" || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
-			if (use_kd_tree && first_i_GPU == num_data) {
+			if (use_kd_tree) {
 				FindCorrelationNeighborsKdTree(coords, num_data, num_neighbors, first_i, num_candidates, corr_diag, chol_ip_cross_cov,
 					re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
 			}

@@ -74,6 +74,28 @@ namespace GPBoost {
     }
 
     /*!
+    * \brief 'space_time_gneiting' covariance with nu = 0.5, 1.5, or 2.5 with the same operations as
+    *		'SpaceTimeGneitingCovariance_vec' in cov_fcts.h. Eigen sums the squares of the spatial differences in another order
+    *		for more than two spatial coordinates
+    * \param coords_candidate Time (first coordinate) and spatial coordinates of the candidate neighbor
+    * \param coords_query Time and spatial coordinates of the point whose neighbors are searched
+    */
+    __device__ double SpaceTimeGneitingCovarianceDevice(const double* coords_candidate,
+        const double* coords_query,
+        int dim,
+        const double* pars,
+        int half_integer_order) {
+        const int dim_space = dim - 1;
+        const double dist_time = fabs(coords_candidate[0] - coords_query[0]);
+        const double dist_space = sqrt(SquaredDistance(coords_candidate + 1, coords_query + 1, dim_space));
+        // no fused multiply-add, as on the CPU
+        const double d_aux_time = __dmul_rn(pars[1], pow(dist_time, 2 * pars[3])) + 1.;
+        const double d_aux = pars[2] * dist_space / pow(d_aux_time, pars[5] / 2.);
+        const double d_aux2 = pars[0] / pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.);
+        return MaternCovarianceDevice(d_aux, d_aux2, half_integer_order);
+    }
+
+    /*!
     * \brief Brute-force search with one block per point, see 'find_nearest_neighbors_bruteforce_GPU'. Every thread keeps a sorted
     *		list of the neighbors among its candidates in shared memory, and the first thread merges these lists
     */
@@ -109,8 +131,13 @@ namespace GPBoost {
                 score = SquaredDistance(coords_j, coords_i, dim);
             }
             else {
-                double cov = MaternCovarianceDevice(cov_pars[1] * sqrt(SquaredDistance(coords_j, coords_i, dim)), cov_pars[0],
-                    half_integer_order);
+                double cov;
+                if (score_type == 1) {
+                    cov = MaternCovarianceDevice(cov_pars[1] * sqrt(SquaredDistance(coords_j, coords_i, dim)), cov_pars[0], half_integer_order);
+                }
+                else {
+                    cov = SpaceTimeGneitingCovarianceDevice(coords_j, coords_i, dim, cov_pars, half_integer_order);
+                }
                 // the CPU calculates these inner products in a matrix product, which sums in another order
                 const double* col_j = &chol_ip_cross_cov[(size_t)j * num_ip];
                 double inner_product = 0.;
