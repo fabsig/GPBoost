@@ -30,6 +30,22 @@ using LightGBM::Log;
 
 namespace GPBoost {
 
+	/*!
+	* \brief Correlation distance sqrt(1 - |cov| / sqrt(var_i * var_j)) of two points. A point with a variance that is not positive
+	*		(e.g., at the origin of a 'hurst' covariance, or a residual variance that is zero up to rounding errors) has the largest
+	*		distance, 1, to all points, and an absolute correlation that is larger than one due to rounding errors (e.g., for duplicate
+	*		coordinates) is set to one
+	*/
+	static double CorrelationDistance(double cov,
+		double var_i,
+		double var_j) {
+		if (var_i <= 0. || var_j <= 0.) {
+			return 1.;
+		}
+		const double abs_corr = std::min(1., std::abs(cov / std::sqrt(var_i * var_j)));
+		return std::sqrt(1. - abs_corr);
+	}
+
 	void distances_funct(const int& coord_ind_i,
 		const std::vector<int>& coords_ind_j,
 		const den_mat_t& coords,
@@ -65,8 +81,7 @@ namespace GPBoost {
 			double corr_diag_sample = corr_diag(coord_ind_i);
 #pragma omp parallel for schedule(static)
 			for (int j = 0; j < (int)coords_ind_j.size(); j++) {
-				distances[j] = std::sqrt((1. - std::abs((corr_mat.data()[j] - pp_node[j]) /
-					std::sqrt(corr_diag_sample * corr_diag[coords_ind_j[j]]))));
+				distances[j] = CorrelationDistance(corr_mat.data()[j] - pp_node[j], corr_diag_sample, corr_diag[coords_ind_j[j]]);
 			}
 		}
 		else if (dist_function == "correlation_Vecchia") {
@@ -88,8 +103,7 @@ namespace GPBoost {
 			double corr_diag_sample = corr_diag(coord_ind_i);
 #pragma omp parallel for schedule(static)
 			for (int j = 0; j < (int)coords_ind_j.size(); j++) {
-				distances[j] = std::sqrt((1. - std::abs((corr_mat.data()[j]) /
-					std::sqrt(corr_diag_sample * corr_diag[coords_ind_j[j]]))));
+				distances[j] = CorrelationDistance(corr_mat.data()[j], corr_diag_sample, corr_diag[coords_ind_j[j]]);
 			}
 		}
 		else {
@@ -143,8 +157,8 @@ namespace GPBoost {
 	*		searched with k-d trees. For 'space_time_gneiting', one tree over the time and the spatial coordinates is searched with an
 	*		upper bound of the correlations of the points in a box. For an 'ar1_mf_' covariance function whose absolute correlation
 	*		decreases with the spatial distance for every pair of fidelity levels, the neighbors are among the 'num_neighbors' nearest
-	*		points in space of every fidelity level. The neighbors are sorted by increasing correlation distance (see 'distances_funct')
-	*		and, for equal distances, by increasing index
+	*		points in space of every fidelity level. The neighbors are sorted by increasing correlation distance (see
+	*		'CorrelationDistance') and, for equal distances, by increasing index
 	*/
 	static void FindCorrelationNeighborsKdTree(const den_mat_t& coords,
 		int num_data,
@@ -183,12 +197,11 @@ namespace GPBoost {
 #pragma omp for schedule(dynamic, chunk_size)
 				for (int i = first_i; i < num_data; ++i) {
 					coords_i = coords.row(i).transpose();
-					// the same correlation distance as in 'distances_funct'
 					auto point_score = [&](const double* point, int j) {
 						for (int k = 0; k < dim_coords; ++k) {
 							coords_j[k] = point[k];
 						}
-						return std::sqrt((1. - std::abs(re_comp->CalculateCovarianceOneEntry(coords_i, coords_j) / std::sqrt(corr_diag[i] * corr_diag[j]))));
+						return CorrelationDistance(re_comp->CalculateCovarianceOneEntry(coords_i, coords_j), corr_diag[i], corr_diag[j]);
 					};
 					// the variance is the same for all points
 					auto box_bound = [&](const double* lower, const double* upper) {
@@ -630,9 +643,9 @@ namespace GPBoost {
 	/*!
 	* \brief Neighbors with the largest correlations, or residual correlations if 'residual_correlation', of the points
 	*		i = first_i, ..., end_i - 1 among the points j < min(i, num_candidates), found by comparing every point with all its
-	*		candidates (see 'distances_funct' for the correlation distance). The covariances are calculated for blocks of points,
-	*		and the products of the columns of 'chol_ip_cross_cov' that are subtracted for the residual correlations as matrix
-	*		products. The neighbors are sorted by increasing correlation distance and, for equal distances, by increasing index
+	*		candidates (see 'CorrelationDistance'). The covariances are calculated for blocks of points, and the products of the
+	*		columns of 'chol_ip_cross_cov' that are subtracted for the residual correlations as matrix products. The neighbors are
+	*		sorted by increasing correlation distance and, for equal distances, by increasing index
 	*/
 	static void FindCorrelationNeighborsBruteForce(const den_mat_t& coords,
 		int first_i,
@@ -713,7 +726,7 @@ namespace GPBoost {
 						const int i = first_query + t;
 						const int end_j = std::min(first_candidate + num_block_candidates, std::min(i, num_candidates));
 						for (int j = first_candidate; j < end_j; ++j) {
-							const double distance = std::sqrt((1. - std::abs(cov(j - first_candidate, t) / std::sqrt(corr_diag[i] * corr_diag[j]))));
+							const double distance = CorrelationDistance(cov(j - first_candidate, t), corr_diag[i], corr_diag[j]);
 							InsertNeighbor(distance, j, num_neighbors, neighbors[i - start_at].data(), &scores[(size_t)t * num_neighbors]);
 						}
 					}

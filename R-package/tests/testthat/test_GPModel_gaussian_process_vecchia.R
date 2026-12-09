@@ -847,6 +847,41 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(abs(nll_correlation - nll_nearest), TOLERANCE_STRICT)
   })
 
+  test_that("Correlation-based neighbors with a point of zero variance ", {
+    # The 'hurst' covariance is zero at the origin, so the point at the origin is uncorrelated with all points. The
+    # likelihood is compared with one calculated with the neighbors with the largest absolute correlations, which are
+    # found by comparing all pairs of points (ties broken by the index)
+    y <- eps + xi
+    coords_h <- coords
+    coords_h[60, ] <- 0
+    num_neighbors <- 5
+    nugget <- 0.1
+    sigma2 <- 1
+    H <- 0.6
+    capture.output( gp_model <- GPModel(gp_coords = coords_h, cov_function = "hurst", gp_approx = "vecchia_correlation_based",
+                                        num_neighbors = num_neighbors, vecchia_ordering = "none"), file='NUL')
+    nll <- gp_model$neg_log_likelihood(cov_pars = c(nugget, sigma2, H), y = y)
+    sq_norms <- rowSums(coords_h^2)
+    Sigma_h <- sigma2 / 2 * (outer(sq_norms^H, sq_norms^H, "+") - (as.matrix(dist(coords_h))^2)^H)
+    var_h <- diag(Sigma_h)
+    abs_corr <- abs(Sigma_h) / sqrt(outer(var_h, var_h))
+    abs_corr[var_h == 0, ] <- 0
+    abs_corr[, var_h == 0] <- 0
+    Sigma_y <- Sigma_h + diag(nugget, n)
+    nll_exp <- 0.5 * (log(2 * pi * Sigma_y[1, 1]) + y[1]^2 / Sigma_y[1, 1])
+    for (i in 2:n) {
+      neighbors <- seq_len(min(i - 1, num_neighbors))
+      if (i > num_neighbors + 1) {
+        neighbors <- order(-abs_corr[i, 1:(i - 1)])[1:num_neighbors]
+      }
+      weights <- solve(Sigma_y[neighbors, neighbors], Sigma_y[neighbors, i])
+      mean_i <- sum(weights * y[neighbors])
+      var_i <- Sigma_y[i, i] - sum(weights * Sigma_y[neighbors, i])
+      nll_exp <- nll_exp + 0.5 * (log(2 * pi * var_i) + (y[i] - mean_i)^2 / var_i)
+    }
+    expect_lt(abs(nll - nll_exp), TOLERANCE_STRICT)
+  })
+
   test_that("Predictions with correlation-based neighbors for many prediction points ", {
     # The correlation-based neighbors of 'space_time_gneiting' are searched with a k-d tree and an upper bound of the
     # correlations of the points in a box. With beta = delta = 0 and nu = 0.5, the covariance is sigma2 * exp(-c * ||h||)
