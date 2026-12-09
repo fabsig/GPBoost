@@ -101,6 +101,36 @@ namespace GPBoost {
     }
 
     /*!
+    * \brief 'CovarianceDevice' in single precision, from the differences of the coordinates in double precision. Its absolute
+    *		error is a few units in the last place times the variance: the relative errors of the distances and of the factor
+    *		of the Gneiting function are multiplied by the derivatives of x -> x^-e and of the Matern function, which are bounded
+    * \param cov_pars The parameters of 'CovarianceDevice' in single precision
+    */
+    __device__ float CovarianceFloat(int score_type,
+        const double* coords_candidate,
+        const double* coords_query,
+        int dim,
+        const float* cov_pars,
+        int half_integer_order) {
+        int first_space = 1;
+        if (score_type == 1) {
+            first_space = 0;
+        }
+        float squared_dist_space = 0.f;
+        for (int k = first_space; k < dim; ++k) {
+            const float diff = (float)(coords_candidate[k] - coords_query[k]);
+            squared_dist_space += diff * diff;
+        }
+        if (score_type == 1) {
+            return MaternCovariance(cov_pars[1] * sqrtf(squared_dist_space), cov_pars[0], half_integer_order);
+        }
+        const float dist_time = fabsf((float)(coords_candidate[0] - coords_query[0]));
+        float psi, scaled_dist, scaled_var;
+        SpaceTimeGneitingTerms(dist_time, sqrtf(squared_dist_space), dim - 1, cov_pars, psi, scaled_dist, scaled_var);
+        return MaternCovariance(scaled_dist, scaled_var, half_integer_order);
+    }
+
+    /*!
     * \brief Brute-force search with one block per point, see 'find_nearest_neighbors_bruteforce_GPU'. Every thread keeps a sorted
     *		list of the neighbors among its candidates in shared memory, and the first thread merges these lists
     */
@@ -181,6 +211,8 @@ namespace GPBoost {
     *		every thread uses for 2 points and 4 candidates, and every thread of the first warp then inserts the candidates of
     *		one point into its list. The inner products are summed in the same order as in 'knn_bruteforce_kernel', so that
     *		both kernels find the same neighbors. The blocks with the most candidates start first
+    * \param points Increasing points whose neighbors are searched, 'kTilePoints' per block, and 'num_data' is their number; if null,
+    *		the points first_i, ..., num_data - 1
     */
     __global__ void correlation_neighbors_tiled_kernel(int first_i,
         int num_data,
@@ -194,18 +226,27 @@ namespace GPBoost {
         const double* corr_diag,
         const double* chol_ip_cross_cov,// num_ip x num_data, column-major
         int num_ip,
-        int* neighbors_out) {// (num_data - first_i) x num_neighbors, row-major
+        const int* points,
+        int* neighbors_out) {// one row of num_neighbors per point, in the order of the points
         extern __shared__ double shared_mem[];
         double* rows_points = shared_mem;// kTileRows x kTilePoints
         double* rows_candidates = &rows_points[kTileRows * kTilePoints];// kTileRows x kTileCandidates
         double* tile_scores = &rows_candidates[kTileRows * kTileCandidates];// kTilePoints x kTileCandidates
         double* list_scores = &tile_scores[kTilePoints * kTileCandidates];// kTilePoints x num_neighbors
         int* list_neighbors = (int*)&list_scores[(size_t)kTilePoints * num_neighbors];
-        const int first_point = first_i + (gridDim.x - 1 - blockIdx.x) * kTilePoints;
-        const int num_block_points = min(kTilePoints, num_data - first_point);
+        // position of the first point of the block among the points and number of points of the block
+        int first_position = (gridDim.x - 1 - blockIdx.x) * kTilePoints;
+        if (points == nullptr) {
+            first_position += first_i;
+        }
+        const int num_block_points = min(kTilePoints, num_data - first_position);
         // the point at a position of the block, and the last point for the positions after it
         auto point_at = [&](int position) {
-            return first_point + min(position, num_block_points - 1);
+            const int clamped = first_position + min(position, num_block_points - 1);
+            if (points == nullptr) {
+                return clamped;
+            }
+            return points[clamped];
         };
         // thread (tx, ty) calculates the points ty and ty + 16 and the candidates tx, tx + 16, tx + 32, and tx + 48 of a tile
         const int tx = threadIdx.x % 16;
@@ -276,10 +317,330 @@ namespace GPBoost {
         }
         // also needed if the block has no candidates, since other threads initialized the lists
         __syncthreads();
+        int first_row_out = first_position;
+        if (points == nullptr) {
+            first_row_out -= first_i;
+        }
         for (int e = threadIdx.x; e < kTilePoints * num_neighbors; e += blockDim.x) {
             if (e / num_neighbors < num_block_points) {
-                neighbors_out[(size_t)(first_point - first_i) * num_neighbors + e] = list_neighbors[e];
+                neighbors_out[(size_t)first_row_out * num_neighbors + e] = list_neighbors[e];
             }
+        }
+    }
+
+    // Rows of 'chol_ip_cross_cov' whose products 'correlation_neighbors_single_kernel' sums in single precision before it adds
+    //	the sum in double precision (a multiple of 'kTileRows')
+    constexpr int kSingleSumRows = 64;
+    // Bound of the absolute error of 'CovarianceFloat' relative to the variance: 512 units in the last place of single
+    //	precision, about ten times the largest error of the Matern and Gneiting covariance functions
+    constexpr double kCovarianceErrorFloat = 512. / 16777216.;
+
+    /*! \brief Shared memory of the tiles of 'correlation_neighbors_single_kernel', later used for the rescored scores */
+    constexpr size_t kSingleTileBytes = (size_t)(kTileRows * kTilePoints + kTileRows * kTileCandidates +
+        2 * kTilePoints * kTileCandidates) * sizeof(float);
+
+    /*! \brief Shared memory of a block of 'correlation_neighbors_single_kernel' that keeps 'capacity' candidates per point */
+    size_t SingleKernelSharedMemory(int num_neighbors,
+        int capacity) {
+        return kSingleTileBytes + (size_t)kTilePoints * num_neighbors * sizeof(float) +
+            (size_t)kTilePoints * capacity * (sizeof(int) + sizeof(float)) + (size_t)4 * kTilePoints * sizeof(int);
+    }
+
+    /*! \brief Largest number of candidates per point that 'correlation_neighbors_single_kernel' can keep */
+    int SingleKernelCapacity(int num_neighbors,
+        size_t shared_mem_per_block) {
+        const size_t fixed = SingleKernelSharedMemory(num_neighbors, 0);
+        if (fixed >= shared_mem_per_block) {
+            return 0;
+        }
+        const size_t capacity = std::min((shared_mem_per_block - fixed) / (kTilePoints * (sizeof(int) + sizeof(float))),
+            kSingleTileBytes / (kTilePoints * sizeof(double)));
+        return (int)capacity;
+    }
+
+    /*! \brief Inserts a value into the decreasingly sorted k largest values */
+    __device__ void InsertLargest(float value,
+        int k,
+        float* values) {
+        if (!(value > values[k - 1])) {
+            return;
+        }
+        int t = k - 1;
+        while (t > 0 && value > values[t - 1]) {
+            values[t] = values[t - 1];
+            --t;
+        }
+        values[t] = value;
+    }
+
+    /*!
+    * \brief A candidate whose upper bound of the absolute residual correlation is below this threshold has a larger correlation
+    *		distance in double precision than the 'num_neighbors' candidates whose lower bounds are at least 'kth_lower'. The
+    *		margin keeps the distances apart by much more than their rounding errors, also where absolute correlations above one
+    *		are set to one
+    */
+    __device__ float RescoringThreshold(float kth_lower) {
+        const float capped = fminf(kth_lower, 1.f);
+        if (!(capped > 1e-6f)) {
+            return -INFINITY;
+        }
+        return capped * (1.f - 2e-6f);
+    }
+
+    /*!
+    * \brief The search of 'correlation_neighbors_tiled_kernel' with the absolute residual correlations of the candidates in single
+    *		precision and bounds of their errors. The products of the columns of 'chol_ip_cross_cov' are summed in single
+    *		precision over 'kSingleSumRows' rows at a time and these sums in double precision. The error of an inner product is at
+    *		most 'inner_product_error' times the product of the norms of the columns, the error of the covariance at most
+    *		'covariance_error' (both include the rounding errors of the double-precision search). Every point keeps up to
+    *		'capacity' candidates with the largest upper bounds among those whose upper bound is not below the threshold of the
+    *		'num_neighbors' largest lower bounds so far ('RescoringThreshold'). The threshold increases during the search, so that
+    *		the candidates that are dropped for lack of space cannot be neighbors if their upper bounds are below the final
+    *		threshold; otherwise the point is marked in 'overflow_out' and has to be searched again in double precision. The kept
+    *		candidates above the final threshold are rescored with the operations of 'correlation_neighbors_tiled_kernel', so that
+    *		both kernels find the same neighbors
+    */
+    __global__ void correlation_neighbors_single_kernel(int first_i,
+        int num_data,
+        int num_candidates,
+        int dim,
+        int num_neighbors,
+        int score_type,
+        const double* coords,// num_data x dim, row-major
+        const double* cov_pars,
+        const float* cov_pars_float,
+        int half_integer_order,
+        const double* corr_diag,
+        const double* chol_ip_cross_cov,// num_ip x num_data, column-major
+        const float* chol_ip_cross_cov_float,
+        const float* norms,// norms of the columns of 'chol_ip_cross_cov', rounded up
+        const float* inv_sd,// 1 / sqrt(corr_diag), 0 where 'corr_diag' is not positive
+        int num_ip,
+        float inner_product_error,
+        float covariance_error,
+        int capacity,
+        int* neighbors_out,// (num_data - first_i) x num_neighbors, row-major
+        int* overflow_out) {// num_data - first_i
+        extern __shared__ double shared_mem[];
+        float* rows_points = (float*)shared_mem;// kTileRows x kTilePoints
+        float* rows_candidates = &rows_points[kTileRows * kTilePoints];// kTileRows x kTileCandidates
+        float* tile_lower = &rows_candidates[kTileRows * kTileCandidates];// kTilePoints x kTileCandidates
+        float* tile_upper = &tile_lower[kTilePoints * kTileCandidates];// kTilePoints x kTileCandidates
+        double* rescored = shared_mem;// kTilePoints x capacity, after the tiles
+        float* largest_lower = &tile_upper[kTilePoints * kTileCandidates];// kTilePoints x num_neighbors, decreasing
+        int* kept = (int*)&largest_lower[kTilePoints * num_neighbors];// kTilePoints x capacity
+        float* kept_upper = (float*)&kept[kTilePoints * capacity];// kTilePoints x capacity
+        int* num_kept = (int*)&kept_upper[kTilePoints * capacity];// kTilePoints
+        int* smallest_kept = &num_kept[kTilePoints];// kTilePoints, position of the smallest kept upper bound
+        float* largest_dropped = (float*)&smallest_kept[kTilePoints];// kTilePoints, largest upper bound of a dropped candidate
+        int* overflow = (int*)&largest_dropped[kTilePoints];// kTilePoints
+        const int first_point = first_i + (gridDim.x - 1 - blockIdx.x) * kTilePoints;
+        const int end_point = min(first_point + kTilePoints, num_data);
+        // thread (tx, ty) calculates the points ty and ty + 16 and the candidates tx, tx + 16, tx + 32, and tx + 48 of a tile
+        const int tx = threadIdx.x % 16;
+        const int ty = threadIdx.x / 16;
+        for (int e = threadIdx.x; e < kTilePoints * num_neighbors; e += blockDim.x) {
+            largest_lower[e] = -INFINITY;
+        }
+        if (threadIdx.x < kTilePoints) {
+            num_kept[threadIdx.x] = 0;
+            smallest_kept[threadIdx.x] = 0;
+            largest_dropped[threadIdx.x] = -INFINITY;
+        }
+        const int end_candidates = min(end_point - 1, num_candidates);
+        for (int first_candidate = 0; first_candidate < end_candidates; first_candidate += kTileCandidates) {
+            double inner_products[2][4] = {};
+            float partial_sums[2][4] = {};
+            for (int first_row = 0; first_row < num_ip; first_row += kTileRows) {
+                const int num_rows = min(kTileRows, num_ip - first_row);
+                __syncthreads();
+                for (int e = threadIdx.x; e < kTileRows * kTilePoints; e += blockDim.x) {
+                    const int row = e % kTileRows;
+                    const int i = min(first_point + e / kTileRows, num_data - 1);
+                    float value = 0.f;
+                    if (row < num_rows) {
+                        value = chol_ip_cross_cov_float[(size_t)i * num_ip + first_row + row];
+                    }
+                    rows_points[row * kTilePoints + e / kTileRows] = value;
+                }
+                for (int e = threadIdx.x; e < kTileRows * kTileCandidates; e += blockDim.x) {
+                    const int row = e % kTileRows;
+                    const int j = min(first_candidate + e / kTileRows, num_data - 1);
+                    float value = 0.f;
+                    if (row < num_rows) {
+                        value = chol_ip_cross_cov_float[(size_t)j * num_ip + first_row + row];
+                    }
+                    rows_candidates[row * kTileCandidates + e / kTileRows] = value;
+                }
+                __syncthreads();
+                for (int row = 0; row < num_rows; ++row) {
+                    for (int p = 0; p < 2; ++p) {
+                        const float value_point = rows_points[row * kTilePoints + ty + 16 * p];
+                        for (int c = 0; c < 4; ++c) {
+                            partial_sums[p][c] = fmaf(rows_candidates[row * kTileCandidates + tx + 16 * c], value_point,
+                                partial_sums[p][c]);
+                        }
+                    }
+                }
+                if ((first_row + kTileRows) % kSingleSumRows == 0 || first_row + kTileRows >= num_ip) {
+                    for (int p = 0; p < 2; ++p) {
+                        for (int c = 0; c < 4; ++c) {
+                            inner_products[p][c] += partial_sums[p][c];
+                            partial_sums[p][c] = 0.f;
+                        }
+                    }
+                }
+            }
+            for (int p = 0; p < 2; ++p) {
+                const int i = first_point + ty + 16 * p;
+                for (int c = 0; c < 4; ++c) {
+                    const int j = first_candidate + tx + 16 * c;
+                    float lower = -INFINITY;
+                    float upper = -INFINITY;
+                    if (i < end_point && j < min(i, num_candidates)) {
+                        const float cov = CovarianceFloat(score_type, &coords[(size_t)j * dim], &coords[(size_t)i * dim], dim,
+                            cov_pars_float, half_integer_order);
+                        const float resid_cov = cov - (float)inner_products[p][c];
+                        const float scale = inv_sd[i] * inv_sd[j];
+                        // the last term covers the rounding of the residual covariance and of the products with 'inv_sd'
+                        const float error = (covariance_error + inner_product_error * norms[i] * norms[j] + 1e-6f * fabsf(resid_cov)) *
+                            scale * 1.001f;
+                        lower = fabsf(resid_cov) * scale - error;
+                        upper = fabsf(resid_cov) * scale + error;
+                    }
+                    tile_lower[(ty + 16 * p) * kTileCandidates + tx + 16 * c] = lower;
+                    tile_upper[(ty + 16 * p) * kTileCandidates + tx + 16 * c] = upper;
+                }
+            }
+            __syncthreads();
+            if (threadIdx.x < kTilePoints && first_point + (int)threadIdx.x < end_point) {
+                const int point = threadIdx.x;
+                float* largest_point = &largest_lower[point * num_neighbors];
+                int* kept_point = &kept[point * capacity];
+                float* kept_upper_point = &kept_upper[point * capacity];
+                int count = num_kept[point];
+                int smallest = smallest_kept[point];
+                float dropped = largest_dropped[point];
+                const int end_c = min(kTileCandidates, min(first_point + point, num_candidates) - first_candidate);
+                for (int c = 0; c < end_c; ++c) {
+                    InsertLargest(tile_lower[point * kTileCandidates + c], num_neighbors, largest_point);
+                    const float upper = tile_upper[point * kTileCandidates + c];
+                    if (upper < RescoringThreshold(largest_point[num_neighbors - 1])) {
+                        continue;
+                    }
+                    if (count < capacity) {
+                        kept_point[count] = first_candidate + c;
+                        kept_upper_point[count] = upper;
+                        if (upper < kept_upper_point[smallest]) {
+                            smallest = count;
+                        }
+                        ++count;
+                    }
+                    else if (upper > kept_upper_point[smallest]) {
+                        // the candidate replaces the one with the smallest upper bound
+                        dropped = fmaxf(dropped, kept_upper_point[smallest]);
+                        kept_point[smallest] = first_candidate + c;
+                        kept_upper_point[smallest] = upper;
+                        for (int e = 0; e < count; ++e) {
+                            if (kept_upper_point[e] < kept_upper_point[smallest]) {
+                                smallest = e;
+                            }
+                        }
+                    }
+                    else {
+                        dropped = fmaxf(dropped, upper);
+                    }
+                }
+                num_kept[point] = count;
+                smallest_kept[point] = smallest;
+                largest_dropped[point] = dropped;
+            }
+            __syncthreads();
+        }
+        // also needed if the block has no candidates, since other threads initialized the lists
+        __syncthreads();
+        if (threadIdx.x < kTilePoints) {
+            overflow[threadIdx.x] = 0;
+            if (largest_dropped[threadIdx.x] >= RescoringThreshold(largest_lower[threadIdx.x * num_neighbors + num_neighbors - 1])) {
+                overflow[threadIdx.x] = 1;
+            }
+        }
+        __syncthreads();
+        for (int e = threadIdx.x; e < kTilePoints * capacity; e += blockDim.x) {
+            const int point = e / capacity;
+            const int i = first_point + point;
+            double score = INFINITY;
+            if (i < end_point && overflow[point] == 0 && e % capacity < num_kept[point] &&
+                kept_upper[e] >= RescoringThreshold(largest_lower[point * num_neighbors + num_neighbors - 1])) {
+                const int j = kept[e];
+                const double* col_i = &chol_ip_cross_cov[(size_t)i * num_ip];
+                const double* col_j = &chol_ip_cross_cov[(size_t)j * num_ip];
+                double inner_product = 0.;
+                for (int k = 0; k < num_ip; ++k) {
+                    inner_product = fma(col_j[k], col_i[k], inner_product);
+                }
+                const double cov = CovarianceDevice(score_type, &coords[(size_t)j * dim], &coords[(size_t)i * dim], dim, cov_pars,
+                    half_integer_order);
+                score = CorrelationDistance(cov - inner_product, corr_diag[i], corr_diag[j]);
+            }
+            rescored[e] = score;
+        }
+        __syncthreads();
+        if (threadIdx.x < kTilePoints && first_point + (int)threadIdx.x < end_point) {
+            const int point = threadIdx.x;
+            const int i = first_point + point;
+            overflow_out[i - first_i] = overflow[point];
+            if (overflow[point] == 0) {
+                // the 'num_neighbors' smallest scores, ties broken by the index as in 'InsertNeighbor'
+                double* scores_point = &rescored[point * capacity];
+                const int* kept_point = &kept[point * capacity];
+                for (int t = 0; t < num_neighbors; ++t) {
+                    int best = -1;
+                    for (int e = 0; e < num_kept[point]; ++e) {
+                        if (scores_point[e] == INFINITY) {
+                            continue;
+                        }
+                        if (best < 0 || scores_point[e] < scores_point[best] ||
+                            (scores_point[e] == scores_point[best] && kept_point[e] < kept_point[best])) {
+                            best = e;
+                        }
+                    }
+                    int neighbor = INT_MAX;
+                    if (best >= 0) {
+                        neighbor = kept_point[best];
+                        scores_point[best] = INFINITY;
+                    }
+                    neighbors_out[(size_t)(i - first_i) * num_neighbors + t] = neighbor;
+                }
+            }
+        }
+    }
+
+    /*!
+    * \brief Single-precision copy of 'chol_ip_cross_cov', the norms of its columns rounded up, and 1 / sqrt(corr_diag), which is
+    *		0 where 'corr_diag' is not positive
+    */
+    __global__ void prepare_single_search_kernel(int num_data,
+        int num_ip,
+        const double* chol_ip_cross_cov,
+        const double* corr_diag,
+        float* chol_ip_cross_cov_float,
+        float* norms,
+        float* inv_sd) {
+        const int j = blockIdx.x * blockDim.x + threadIdx.x;
+        if (j >= num_data) {
+            return;
+        }
+        double squared_norm = 0.;
+        for (int k = 0; k < num_ip; ++k) {
+            const double value = chol_ip_cross_cov[(size_t)j * num_ip + k];
+            chol_ip_cross_cov_float[(size_t)j * num_ip + k] = (float)value;
+            squared_norm += value * value;
+        }
+        norms[j] = (float)sqrt(squared_norm) * (1.f + 1e-6f);
+        inv_sd[j] = 0.f;
+        if (corr_diag[j] > 0.) {
+            inv_sd[j] = (float)(1. / sqrt(corr_diag[j]));
         }
     }
 
@@ -328,13 +689,77 @@ namespace GPBoost {
                 CUDA_CHECK(cudaMemcpyAsync(d_chol_ip_cross_cov.Get<double>(), chol_ip_cross_cov.data(), chol_ip_cross_cov.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
             }
         }
-        if (score_type != 0 && TiledKernelSharedMemory(num_neighbors) <= context.SharedMemPerBlock()) {
-            const int blocks = (num_queries + kTilePoints - 1) / kTilePoints;
+        // single precision with double-precision rescoring on devices with slow double precision, for the covariance functions of
+        //	'CovarianceFloat' and if a point can keep at least twice as many candidates as it has neighbors
+        const int capacity = SingleKernelCapacity(num_neighbors, context.SharedMemPerBlock());
+        std::vector<int> h_overflow;
+        // tiled search of the points first_point, ..., end_point - 1
+        auto search_tiled = [&](int first_point, int end_point) {
+            correlation_neighbors_tiled_kernel << <(end_point - first_point + kTilePoints - 1) / kTilePoints, kTileThreads,
+                TiledKernelSharedMemory(num_neighbors), stream >> > (first_point, end_point, num_candidates, (int)coords.cols(), num_neighbors,
+                score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(), half_integer_order, d_corr_diag.Get<double>(),
+                d_chol_ip_cross_cov.Get<double>(), num_ip, nullptr, d_neighbors.Get<int>() + (size_t)(first_point - first_i) * num_neighbors);
+            CUDA_CHECK(cudaGetLastError());
+        };
+        if ((score_type == 1 || score_type == 2) && context.SingleToDoublePrecisionPerfRatio() >= 8 && capacity >= 2 * num_neighbors) {
+            DeviceBuffer d_chol_ip_cross_cov_float(stream), d_norms(stream), d_inv_sd(stream), d_cov_pars_float(stream), d_overflow(stream);
+            if (!d_chol_ip_cross_cov_float.Allocate(chol_ip_cross_cov.size() * sizeof(float)) || !d_norms.Allocate(num_data * sizeof(float)) ||
+                !d_inv_sd.Allocate(num_data * sizeof(float)) || !d_cov_pars_float.Allocate(cov_pars.size() * sizeof(float)) ||
+                !d_overflow.Allocate(num_queries * sizeof(int))) {
+                return false;
+            }
+            std::vector<float> cov_pars_float(cov_pars.data(), cov_pars.data() + cov_pars.size());
+            CUDA_CHECK(cudaMemcpyAsync(d_cov_pars_float.Get<float>(), cov_pars_float.data(), cov_pars_float.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
+            prepare_single_search_kernel << <(num_data + 255) / 256, 256, 0, stream >> > (num_data, num_ip, d_chol_ip_cross_cov.Get<double>(),
+                d_corr_diag.Get<double>(), d_chol_ip_cross_cov_float.Get<float>(), d_norms.Get<float>(), d_inv_sd.Get<float>());
+            CUDA_CHECK(cudaGetLastError());
+            // Products of single-precision numbers (relative error u = 2^-24 each) summed over 'kSingleSumRows' rows in single
+            //	precision (relative error at most kSingleSumRows * u / (1 - kSingleSumRows * u)), these sums in double precision, and
+            //	the conversion of the result, and the rounding errors of the double-precision search
+            const double u = std::ldexp(1., -24);
+            const float inner_product_error = (float)(3. * u + kSingleSumRows * u / (1. - kSingleSumRows * u) + 1e-12);
+            // the variance is the first parameter of both covariance functions
+            const float covariance_error = (float)(kCovarianceErrorFloat * cov_pars[0]);
+            const size_t shared_mem_size = SingleKernelSharedMemory(num_neighbors, capacity);
+            auto search_single = [&](int first_point, int end_point) {
+                correlation_neighbors_single_kernel << <(end_point - first_point + kTilePoints - 1) / kTilePoints, kTileThreads,
+                    shared_mem_size, stream >> > (first_point, end_point, num_candidates, (int)coords.cols(), num_neighbors, score_type,
+                    d_coords.Get<double>(), d_cov_pars.Get<double>(), d_cov_pars_float.Get<float>(), half_integer_order,
+                    d_corr_diag.Get<double>(), d_chol_ip_cross_cov.Get<double>(), d_chol_ip_cross_cov_float.Get<float>(), d_norms.Get<float>(),
+                    d_inv_sd.Get<float>(), num_ip, inner_product_error, covariance_error, capacity,
+                    d_neighbors.Get<int>() + (size_t)(first_point - first_i) * num_neighbors, d_overflow.Get<int>() + (first_point - first_i));
+                CUDA_CHECK(cudaGetLastError());
+            };
+            // The last points, which have the most candidates, are searched first. If more than half of them have to be searched again
+            //	in double precision, the bounds are too wide for single precision to pay off, and the tiled kernel searches the others
+            const int first_sample = std::max(first_i, num_data - 64 * kTilePoints);
+            CUDA_CHECK(cudaMemsetAsync(d_overflow.Get<int>(), 0, num_queries * sizeof(int), stream));
+            search_single(first_sample, num_data);
+            h_overflow.resize(num_queries);
+            CUDA_CHECK(cudaMemcpyAsync(&h_overflow[first_sample - first_i], d_overflow.Get<int>() + (first_sample - first_i),
+                (num_data - first_sample) * sizeof(int), cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            const int num_sample_overflow = (int)std::count(h_overflow.begin() + (first_sample - first_i), h_overflow.end(), 1);
+            const bool single_for_others = 2 * num_sample_overflow <= num_data - first_sample;
+            Log::REDebug("Single-precision brute-force neighbor search on the GPU with double-precision rescoring (%d bytes of shared "
+                "memory per block, up to %d candidates per point): %d of the last %d points need double precision, the other points are "
+                "searched in %s precision", (int)shared_mem_size, capacity, num_sample_overflow, num_data - first_sample,
+                single_for_others ? "single" : "double");
+            if (first_sample > first_i) {
+                if (single_for_others) {
+                    search_single(first_i, first_sample);
+                    CUDA_CHECK(cudaMemcpyAsync(h_overflow.data(), d_overflow.Get<int>(), (first_sample - first_i) * sizeof(int),
+                        cudaMemcpyDeviceToHost, stream));
+                }
+                else {
+                    search_tiled(first_i, first_sample);
+                }
+            }
+        }
+        else if (score_type != 0 && TiledKernelSharedMemory(num_neighbors) <= context.SharedMemPerBlock()) {
             Log::REDebug("Tiled brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
-                blocks, kTileThreads, (int)TiledKernelSharedMemory(num_neighbors));
-            correlation_neighbors_tiled_kernel << <blocks, kTileThreads, TiledKernelSharedMemory(num_neighbors), stream >> > (first_i,
-                num_data, num_candidates, (int)coords.cols(), num_neighbors, score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(),
-                half_integer_order, d_corr_diag.Get<double>(), d_chol_ip_cross_cov.Get<double>(), num_ip, d_neighbors.Get<int>());
+                (num_queries + kTilePoints - 1) / kTilePoints, kTileThreads, (int)TiledKernelSharedMemory(num_neighbors));
+            search_tiled(first_i, num_data);
         }
         else {
             // largest multiple of the warp size for which the lists of the threads fit into shared memory
@@ -353,6 +778,35 @@ namespace GPBoost {
         std::vector<int> h_neighbors(num_neighbor_entries);
         CUDA_CHECK(cudaMemcpyAsync(h_neighbors.data(), d_neighbors.Get<int>(), num_neighbor_entries * sizeof(int), cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
+        // points with too many candidates within the error bounds of single precision are searched again in double precision
+        std::vector<int> overflow_points;
+        for (int q = 0; q < (int)h_overflow.size(); ++q) {
+            if (h_overflow[q] != 0) {
+                overflow_points.push_back(first_i + q);
+            }
+        }
+        if (!overflow_points.empty()) {
+            const int num_overflow = (int)overflow_points.size();
+            Log::REDebug("%d of %d points are searched again in double precision", num_overflow, num_queries);
+            DeviceBuffer d_points(stream), d_rows(stream);
+            if (!d_points.Allocate(num_overflow * sizeof(int)) || !d_rows.Allocate((size_t)num_overflow * num_neighbors * sizeof(int))) {
+                return false;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(d_points.Get<int>(), overflow_points.data(), num_overflow * sizeof(int), cudaMemcpyHostToDevice, stream));
+            // the tiled kernel fits into the shared memory whenever the single-precision kernel does (up to 41 neighbors)
+            correlation_neighbors_tiled_kernel << <(num_overflow + kTilePoints - 1) / kTilePoints, kTileThreads,
+                TiledKernelSharedMemory(num_neighbors), stream >> > (0, num_overflow, num_candidates, (int)coords.cols(), num_neighbors,
+                score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(), half_integer_order, d_corr_diag.Get<double>(),
+                d_chol_ip_cross_cov.Get<double>(), num_ip, d_points.Get<int>(), d_rows.Get<int>());
+            CUDA_CHECK(cudaGetLastError());
+            std::vector<int> h_rows((size_t)num_overflow * num_neighbors);
+            CUDA_CHECK(cudaMemcpyAsync(h_rows.data(), d_rows.Get<int>(), h_rows.size() * sizeof(int), cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            for (int r = 0; r < num_overflow; ++r) {
+                std::copy(&h_rows[(size_t)r * num_neighbors], &h_rows[(size_t)(r + 1) * num_neighbors],
+                    &h_neighbors[(size_t)(overflow_points[r] - first_i) * num_neighbors]);
+            }
+        }
 #pragma omp parallel for schedule(static)
         for (int i = first_i; i < num_data; ++i) {
             std::copy(&h_neighbors[(size_t)(i - first_i) * num_neighbors], &h_neighbors[(size_t)(i - first_i + 1) * num_neighbors],

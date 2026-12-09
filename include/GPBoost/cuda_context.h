@@ -87,6 +87,11 @@ namespace GPBoost {
             return shared_mem_per_block_;
         }
 
+        /*! \brief Ratio of the single-precision to the double-precision throughput of the device */
+        int SingleToDoublePrecisionPerfRatio() const {
+            return single_to_double_precision_perf_ratio_;
+        }
+
         std::mutex& Mutex() {
             return mutex_;
         }
@@ -107,6 +112,10 @@ namespace GPBoost {
             }
             max_threads_per_block_ = properties.maxThreadsPerBlock;
             shared_mem_per_block_ = properties.sharedMemPerBlock;
+            if (cudaDeviceGetAttribute(&single_to_double_precision_perf_ratio_, cudaDevAttrSingleToDoublePrecisionPerfRatio,
+                device) != cudaSuccess) {
+                return;
+            }
             if (cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) != cudaSuccess) {
                 return;
             }
@@ -133,6 +142,7 @@ namespace GPBoost {
         cusparseHandle_t cusparse_ = nullptr;
         int max_threads_per_block_ = 0;
         size_t shared_mem_per_block_ = 0;
+        int single_to_double_precision_perf_ratio_ = 1;
         std::mutex mutex_;
     };
 

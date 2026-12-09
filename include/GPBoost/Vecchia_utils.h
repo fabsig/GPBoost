@@ -86,7 +86,9 @@ namespace GPBoost {
 	*		residual correlations if 'chol_ip_cross_cov' has rows, of a Matern covariance function ('score_type' 1), of the
 	*		'space_time_gneiting' covariance function ('score_type' 2), of the Gaussian covariance function ('score_type' 3), or of
 	*		the powered exponential covariance function ('score_type' 4). The scores and the order of ties are those of the searches
-	*		on the CPU, see 'FindCorrelationNeighborsBruteForce', 'CorrelationDistance', and 'InsertNeighbor'
+	*		on the CPU, see 'FindCorrelationNeighborsBruteForce', 'CorrelationDistance', and 'InsertNeighbor'. On devices with
+	*		slow double precision, the correlations are first calculated in single precision with bounds of their errors, and only
+	*		the candidates that the bounds do not exclude are rescored in double precision
 	* \param coords Coordinates, scaled for the anisotropic Matern covariance functions
 	* \param num_data Number of points
 	* \param first_i First point whose neighbors are searched
