@@ -14,12 +14,7 @@
 #include <limits>
 #include <vector>
 
-// The functions that the searches on the GPU share with those on the CPU are compiled for both, see cuda_kernel.cu
-#ifdef __CUDACC__
-#define GPB_HOST_DEVICE __host__ __device__
-#else
-#define GPB_HOST_DEVICE
-#endif
+#include <GPBoost/host_device.h>
 
 namespace GPBoost {
 

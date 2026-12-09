@@ -17,6 +17,7 @@
 #include <mutex>
 #include <vector>
 #include <GPBoost/GP_utils.h>
+#include <GPBoost/cov_fcts_scalar.h>
 #include <GPBoost/kd_tree.h>
 #include <GPBoost/cuda_context.h>
 #include <cuda_runtime.h>
@@ -57,23 +58,6 @@ namespace GPBoost {
 
 
     /*!
-    * \brief Matern covariance with smoothness 0.5, 1.5, or 2.5 for a distance multiplied by the range parameter, with the same
-    *		operations as 'CovarianceMaternShape0_5', 'CovarianceMaternShape1_5', and 'CovarianceMaternShape2_5' in cov_fcts.h
-    * \param half_integer_order Smoothness parameter minus 0.5
-    */
-    __device__ double MaternCovarianceDevice(double range_dist,
-        double var,
-        int half_integer_order) {
-        if (half_integer_order == 0) {
-            return var * exp(-range_dist);
-        }
-        if (half_integer_order == 1) {
-            return var * (1. + range_dist) * exp(-range_dist);
-        }
-        return var * (1. + range_dist + range_dist * range_dist / 3.) * exp(-range_dist);
-    }
-
-    /*!
     * \brief 'space_time_gneiting' covariance with nu = 0.5, 1.5, or 2.5 with the same operations as
     *		'SpaceTimeGneitingCovariance_vec' in cov_fcts.h. Eigen sums the squares of the spatial differences in another order
     *		for more than two spatial coordinates
@@ -88,11 +72,9 @@ namespace GPBoost {
         const int dim_space = dim - 1;
         const double dist_time = fabs(coords_candidate[0] - coords_query[0]);
         const double dist_space = sqrt(SquaredDistance(coords_candidate + 1, coords_query + 1, dim_space));
-        // no fused multiply-add, as on the CPU
-        const double d_aux_time = __dmul_rn(pars[1], pow(dist_time, 2 * pars[3])) + 1.;
-        const double d_aux = pars[2] * dist_space / pow(d_aux_time, pars[5] / 2.);
-        const double d_aux2 = pars[0] / pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.);
-        return MaternCovarianceDevice(d_aux, d_aux2, half_integer_order);
+        double psi, scaled_dist, scaled_var;
+        SpaceTimeGneitingTerms(dist_time, dist_space, dim_space, pars, psi, scaled_dist, scaled_var);
+        return MaternCovariance(scaled_dist, scaled_var, half_integer_order);
     }
 
     /*!
@@ -133,7 +115,7 @@ namespace GPBoost {
             else {
                 double cov;
                 if (score_type == 1) {
-                    cov = MaternCovarianceDevice(cov_pars[1] * sqrt(SquaredDistance(coords_j, coords_i, dim)), cov_pars[0], half_integer_order);
+                    cov = MaternCovariance(cov_pars[1] * sqrt(SquaredDistance(coords_j, coords_i, dim)), cov_pars[0], half_integer_order);
                 }
                 else {
                     cov = SpaceTimeGneitingCovarianceDevice(coords_j, coords_i, dim, cov_pars, half_integer_order);

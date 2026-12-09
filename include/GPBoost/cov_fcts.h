@@ -14,6 +14,7 @@
 #include <GPBoost/sparse_matrix_utils.h>
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/bessel_k.h>
+#include <GPBoost/cov_fcts_scalar.h>
 
 #include <string>
 #include <set>
@@ -2191,18 +2192,18 @@ namespace GPBoost {
 		void InitializeCovFct() {
 			if (IsMaternWithFixedShape()) {
 				if (matern_half_integer_order_ == 0) {
-					CovFct_dist_ = [this](double dist_ij, double var, double range, double /* shape */) -> double {
-						return CovarianceMaternShape0_5(dist_ij, var, range);
+					CovFct_dist_ = [](double dist_ij, double var, double range, double /* shape */) -> double {
+						return MaternCovarianceShape0_5(range * dist_ij, var);
 						};
 				}
 				else if (matern_half_integer_order_ == 1) {
-					CovFct_dist_ = [this](double dist_ij, double var, double range, double /* shape */) -> double {
-						return CovarianceMaternShape1_5(dist_ij, var, range);
+					CovFct_dist_ = [](double dist_ij, double var, double range, double /* shape */) -> double {
+						return MaternCovarianceShape1_5(range * dist_ij, var);
 						};
 				}
 				else if (matern_half_integer_order_ == 2) {
-					CovFct_dist_ = [this](double dist_ij, double var, double range, double /* shape */) -> double {
-						return CovarianceMaternShape2_5(dist_ij, var, range);
+					CovFct_dist_ = [](double dist_ij, double var, double range, double /* shape */) -> double {
+						return MaternCovarianceShape2_5(range * dist_ij, var);
 						};
 				}
 				else if (matern_half_integer_order_ > 2) {
@@ -2222,13 +2223,13 @@ namespace GPBoost {
 					};
 			}
 			else if (cov_fct_type_ == "gaussian" || cov_fct_type_ == "gaussian_ard") {
-				CovFct_dist_ = [this](double dist_ij, double var, double range, double /* shape */) -> double {
-					return CovarianceGaussian(dist_ij, var, range);
+				CovFct_dist_ = [](double dist_ij, double var, double range, double /* shape */) -> double {
+					return GaussianCovariance(dist_ij, var, range);
 					};
 			}
 			else if (cov_fct_type_ == "powered_exponential") {
 				CovFct_dist_ = [this](double dist_ij, double var, double range, double /* shape */) -> double {
-					return CovariancePoweredExponential(dist_ij, var, range);
+					return PoweredExponentialCovariance(dist_ij, var, range, shape_);
 					};
 			}
 			else if (cov_fct_type_ == "space_time_gneiting") {
@@ -2251,26 +2252,6 @@ namespace GPBoost {
 				Log::REFatal("InitializeCovFct: covariance of type '%s' is not supported.", cov_fct_type_.c_str());
 			}
 		}//end InitializeCovFct
-
-		inline double CovarianceMaternShape0_5(double dist,
-			double var,
-			double range) const {
-			return(var * std::exp(-range * dist));
-		}
-
-		inline double CovarianceMaternShape1_5(double dist,
-			double var,
-			double range) const {
-			double range_dist = range * dist;
-			return(var * (1. + range_dist) * std::exp(-range_dist));
-		}
-
-		inline double CovarianceMaternShape2_5(double dist,
-			double var,
-			double range) const {
-			double range_dist = range * dist;
-			return(var * (1. + range_dist + range_dist * range_dist / 3.) * std::exp(-range_dist));
-		}
 
 		/*! \brief Matern covariance with a smoothness p + 1/2 for p >= 3 */
 		inline double CovarianceMaternHalfIntegerShape(double dist,
@@ -2354,18 +2335,6 @@ namespace GPBoost {
 			}
 			return(var * MaternCorrelationGeneralShape(range_dist, shape));
 		}//end CovarianceMaternEstimateShape
-
-		inline double CovarianceGaussian(double dist,
-			double var,
-			double range) const {
-			return(var * std::exp(-range * dist * dist));
-		}
-
-		inline double CovariancePoweredExponential(double dist,
-			double var,
-			double range) const {
-			return(var * std::exp(-range * std::pow(dist, shape_)));
-		}
 
 		/*!
 		* \brief Determine constants required for calculating gradients of covariances
@@ -2538,11 +2507,11 @@ namespace GPBoost {
 				grad_is_multiple_of_cov_ = (matern_half_integer_order_ == 0);
 			}
 			else if (cov_fct_type_ == "gaussian") {
-				GradientCovFct_ = [this](double cm, double /* par_aux */, double /* shape */,
+				GradientCovFct_ = [](double cm, double /* par_aux */, double /* shape */,
 					double /* par_aux_up */, double /* par_aux_down */, double /* pars_2_up */, double /* pars_2_down */,
 					const int /* ind_par */, const int i, const int j,
 					const double dist_ij, const T_mat& sigma, const den_mat_t* /* coords_ptr */, const den_mat_t* /* coords_pred_ptr */) -> double {
-						return GradientRangeGaussian(cm, dist_ij, sigma, i, j);
+						return GaussianGradientRange(cm, dist_ij, sigma.coeff(i, j));
 					};
 				grad_is_multiple_of_cov_ = true;
 			}
@@ -2551,7 +2520,7 @@ namespace GPBoost {
 					double /* par_aux_up */, double /* par_aux_down */, double /* pars_2_up */, double /* pars_2_down */,
 					const int /* ind_par */, const int i, const int j,
 					const double dist_ij, const T_mat& sigma, const den_mat_t* /* coords_ptr */, const den_mat_t* /* coords_pred_ptr */) -> double {
-						return GradientRangePoweredExponential(cm, dist_ij, sigma, i, j);
+						return PoweredExponentialGradientRange(cm, dist_ij, sigma.coeff(i, j), shape_);
 					};
 				grad_is_multiple_of_cov_ = true;
 			}
@@ -2626,36 +2595,19 @@ namespace GPBoost {
 			const int i,
 			const int j) const {
 			if (matern_half_integer_order_ == 0) {
-				return(cm * dist_ij * sigma.coeff(i, j));
+				return(MaternGradientRangeShape0_5(cm, dist_ij, sigma.coeff(i, j)));
 			}
 			else if (matern_half_integer_order_ == 1) {
-				return(cm * dist_ij * dist_ij * std::exp(-range * dist_ij));
+				return(MaternGradientRangeShape1_5(cm, dist_ij, range));
 			}
 			else if (matern_half_integer_order_ == 2) {
-				double range_dist = range * dist_ij;
-				return(cm / 3. * dist_ij * dist_ij * (1. + range_dist) * std::exp(-range_dist));
+				return(MaternGradientRangeShape2_5(cm, dist_ij, range));
 			}
 			else if (matern_half_integer_order_ > 2) {
 				return(cm * dist_ij * dist_ij * ExpNegTimesPolynomial(matern_poly_coef_deriv_, range * dist_ij));
 			}
 			return(GradientRangeMaternGeneralShape(cm, dist_ij, range, shape_));
 		}//end GradientRangeMatern
-
-		inline double GradientRangeGaussian(double cm,
-			const double dist_ij,
-			const T_mat& sigma,
-			const int i,
-			const int j) const {
-			return(cm * dist_ij * dist_ij * sigma.coeff(i, j));
-		}
-
-		inline double GradientRangePoweredExponential(double cm,
-			const double dist_ij,
-			const T_mat& sigma,
-			const int i,
-			const int j) const {
-			return(cm * std::pow(dist_ij, shape_) * sigma.coeff(i, j));
-		}
 
 		/*!
 		* \brief Gradient of the 'matern' covariance function with a general smoothness and of the 'matern_estimate_shape' covariance
@@ -2778,13 +2730,13 @@ namespace GPBoost {
 				if (dist_sq_coord < EPSILON_NUMBERS) {
 					return(0.);
 				}
-				return(cm * dist_sq_coord / dist_ij * sigma.coeff(i, j));
+				return(MaternGradientRangeScaledCoordsShape0_5(cm, dist_ij, dist_sq_coord, sigma.coeff(i, j)));
 			}
 			else if (matern_half_integer_order_ == 1) {
-				return(cm * dist_sq_coord * std::exp(-dist_ij));
+				return(MaternGradientRangeScaledCoordsShape1_5(cm, dist_ij, dist_sq_coord));
 			}
 			else if (matern_half_integer_order_ == 2) {
-				return(cm * dist_sq_coord * (1 + dist_ij) * std::exp(-dist_ij));
+				return(MaternGradientRangeScaledCoordsShape2_5(cm, dist_ij, dist_sq_coord));
 			}
 			else if (matern_half_integer_order_ > 2) {
 				return(cm * dist_sq_coord * ExpNegTimesPolynomial(matern_poly_coef_deriv_, dist_ij));
@@ -2823,7 +2775,7 @@ namespace GPBoost {
 				return(0.);
 			}
 			else {
-				return(cm * dist_sq_ij_coord * sigma.coeff(i, j));
+				return(GaussianGradientRangeARD(cm, dist_sq_ij_coord, sigma.coeff(i, j)));
 			}
 		}//end GradientRangeGaussianARD
 
@@ -2851,22 +2803,21 @@ namespace GPBoost {
 			int dim_space = (int)coords.size() - 1;
 			double dist_time = std::abs(coords_pred[0] - coords[0]);
 			double dist_space = (coords_pred.tail(dim_space) - coords.tail(dim_space)).norm();
-			double d_aux_time = pars[1] * std::pow(dist_time, 2 * pars[3]) + 1.;
-			double d_aux = pars[2] * dist_space / (std::pow(d_aux_time, pars[5] / 2.));
-			double d_aux2 = pars[0] / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.));
+			double psi, scaled_dist, scaled_var;
+			SpaceTimeGneitingTerms(dist_time, dist_space, dim_space, pars.data(), psi, scaled_dist, scaled_var);
 			if (TwoNumbersAreEqual<double>(pars[4], 0.5)) {
-				return(d_aux2 * std::exp(-d_aux));
+				return(MaternCovarianceShape0_5(scaled_dist, scaled_var));
 			}
 			else if (TwoNumbersAreEqual<double>(pars[4], 1.5)) {
-				return(d_aux2 * (1. + d_aux) * std::exp(-d_aux));
+				return(MaternCovarianceShape1_5(scaled_dist, scaled_var));
 			}
 			else if (TwoNumbersAreEqual<double>(pars[4], 2.5)) {
-				return(d_aux2 * (1. + d_aux + d_aux * d_aux / 3.) * std::exp(-d_aux));
+				return(MaternCovarianceShape2_5(scaled_dist, scaled_var));
 			}
-			else if (d_aux <= 0.) {
-				return(d_aux2);
+			else if (scaled_dist <= 0.) {
+				return(scaled_var);
 			}
-			return(d_aux2 * MaternCorrelationGeneralShape(d_aux, pars[4]));
+			return(scaled_var * MaternCorrelationGeneralShape(scaled_dist, pars[4]));
 		}// end SpaceTimeGneitingCovariance_vec
 
 		/*!
@@ -2886,13 +2837,13 @@ namespace GPBoost {
 			const double scaled_dist_min = pars[2] * dist_space_min / std::pow(psi_max, pars[5] / 2.);
 			double matern_correlation_max = 1.;
 			if (TwoNumbersAreEqual<double>(pars[4], 0.5)) {
-				matern_correlation_max = CovarianceMaternShape0_5(scaled_dist_min, 1., 1.);
+				matern_correlation_max = MaternCovarianceShape0_5(scaled_dist_min, 1.);
 			}
 			else if (TwoNumbersAreEqual<double>(pars[4], 1.5)) {
-				matern_correlation_max = CovarianceMaternShape1_5(scaled_dist_min, 1., 1.);
+				matern_correlation_max = MaternCovarianceShape1_5(scaled_dist_min, 1.);
 			}
 			else if (TwoNumbersAreEqual<double>(pars[4], 2.5)) {
-				matern_correlation_max = CovarianceMaternShape2_5(scaled_dist_min, 1., 1.);
+				matern_correlation_max = MaternCovarianceShape2_5(scaled_dist_min, 1.);
 			}
 			else if (scaled_dist_min > 0.) {
 				matern_correlation_max = MaternCorrelationGeneralShape(scaled_dist_min, pars[4]);
@@ -2930,64 +2881,38 @@ namespace GPBoost {
 			double dist_time = std::abs(coords_pred_vec[0] - coords_vec[0]);
 			double dist_space = (coords_pred_vec.tail(dim_space) - coords_vec.tail(dim_space)).norm();
 			double grad = transf_scale ? 1. : 0.;
-			double d_aux_time = pars[1] * std::pow(dist_time, 2 * pars[3]) + 1.;// = a*u^(2*alpha) + 1
-			double d_aux = pars[2] * dist_space / (std::pow(d_aux_time, pars[5] / 2.));// = c * |h| / ( (a*u^(2*alpha) + 1)^(beta/2) )
-			double d_aux2 = pars[0] / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.));// = sigma2 / ( (a*u^(2*alpha) + 1)^(delta + beta*d/2) )
+			double psi, scaled_dist, scaled_var;
+			SpaceTimeGneitingTerms(dist_time, dist_space, dim_space, pars.data(), psi, scaled_dist, scaled_var);
 			double cm = transf_scale ? pars[ind_par + 1] : nugget_var;// multiplicative constant to get gradient on log-scale or backtransform with nugget variance
 			if (ind_par == 0 || ind_par == 1 || ind_par == 2 || ind_par == 4 || ind_par == 5) {//a, c, alpha, beta, delta
-				double d_aux_grad = 0., d_aux2_grad = 0.;
-				if (ind_par == 0) {//a
-					double c_aux = std::pow(dist_time, 2 * pars[3]);
-					d_aux_grad = -pars[5] / 2. * pars[2] * dist_space / (std::pow(d_aux_time, pars[5] / 2. + 1.)) * c_aux;
-					d_aux2_grad = -(pars[6] + pars[5] * dim_space / 2.) * pars[0] / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2. + 1.)) * c_aux;
-				}
-				else if (ind_par == 1) {//c
-					d_aux_grad = dist_space / (std::pow(d_aux_time, pars[5] / 2.));
-					d_aux2_grad = 0.;
-				}
-				else if (ind_par == 2) {//alpha
-					// u^(2 alpha) log(u) tends to 0 for u -> 0, where log(u) is not defined
-					if (dist_time > 0.) {
-						double c_aux = 2 * pars[1] * std::log(dist_time) * std::pow(dist_time, 2 * pars[3]);// d/dalpha (a u^(2 alpha) + 1), u = dist_time
-						d_aux_grad = -pars[5] / 2. * pars[2] * dist_space / (std::pow(d_aux_time, pars[5] / 2. + 1.)) * c_aux;
-						d_aux2_grad = -(pars[6] + pars[5] * dim_space / 2.) * pars[0] / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2. + 1.)) * c_aux;
-					}
-				}
-				else if (ind_par == 4) {//beta
-					d_aux_grad = -pars[2] * dist_space / 2. * std::log(d_aux_time) / (std::pow(d_aux_time, pars[5] / 2.));
-					d_aux2_grad = -pars[0] * dim_space / 2. * std::log(d_aux_time) / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.));
-				}
-				else if (ind_par == 5) {//delta
-					d_aux_grad = 0.;
-					d_aux2_grad = -pars[0] * std::log(d_aux_time) / (std::pow(d_aux_time, pars[6] + pars[5] * dim_space / 2.));
-				}
+				double scaled_dist_deriv, scaled_var_deriv;
+				SpaceTimeGneitingTermsDerivatives(dist_time, dist_space, dim_space, pars.data(), psi, ind_par, scaled_dist_deriv, scaled_var_deriv);
 				if (TwoNumbersAreEqual<double>(pars[4], 0.5)) {
-					grad = (d_aux2_grad - d_aux2 * d_aux_grad) * std::exp(-d_aux);
+					grad = MaternCovarianceDerivativeShape0_5(scaled_dist, scaled_var, scaled_dist_deriv, scaled_var_deriv);
 				}
 				else if (TwoNumbersAreEqual<double>(pars[4], 1.5)) {
-					grad = (d_aux2_grad * (1. + d_aux) - d_aux2 * d_aux * d_aux_grad) * std::exp(-d_aux);
+					grad = MaternCovarianceDerivativeShape1_5(scaled_dist, scaled_var, scaled_dist_deriv, scaled_var_deriv);
 				}
 				else if (TwoNumbersAreEqual<double>(pars[4], 2.5)) {
-					grad = (d_aux2_grad * (1. + d_aux + d_aux * d_aux / 3.) -
-						d_aux2 * (d_aux + d_aux * d_aux) / 3. * d_aux_grad) * std::exp(-d_aux);
+					grad = MaternCovarianceDerivativeShape2_5(scaled_dist, scaled_var, scaled_dist_deriv, scaled_var_deriv);
 				}
-				else if (d_aux <= 0.) {
-					grad = d_aux2_grad;
+				else if (scaled_dist <= 0.) {
+					grad = scaled_var_deriv;
 				}
 				else {
-					grad = d_aux2_grad * MaternCorrelationGeneralShape(d_aux, pars[4]) +
-						d_aux2 * MaternCorrelationDerivativeGeneralShape(d_aux, pars[4]) * d_aux_grad;
+					grad = scaled_var_deriv * MaternCorrelationGeneralShape(scaled_dist, pars[4]) +
+						scaled_var * MaternCorrelationDerivativeGeneralShape(scaled_dist, pars[4]) * scaled_dist_deriv;
 				}
 			}//end a, c, alpha, beta, delta
 			else if (ind_par == 3) {//nu
-				if (d_aux <= 0.) {
+				if (scaled_dist <= 0.) {
 					grad = 0.;
 				}
 				else {
 					// central difference of the Matern correlation with respect to log(nu)
 					double nu_up, nu_down;
 					ShapesForFiniteDifference(pars[4], nu_up, nu_down);
-					grad = d_aux2 * (MaternCorrelationGeneralShape(d_aux, nu_up) - MaternCorrelationGeneralShape(d_aux, nu_down)) / (2. * delta_step_);
+					grad = scaled_var * (MaternCorrelationGeneralShape(scaled_dist, nu_up) - MaternCorrelationGeneralShape(scaled_dist, nu_down)) / (2. * delta_step_);
 					cm = transf_scale ? 1. : nugget_var / pars[4];
 				}
 			}
