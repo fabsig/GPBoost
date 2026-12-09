@@ -139,8 +139,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   test_that("Neighbor searches on the GPU find the same neighbors as on the CPU", {
     # With GPU_use = TRUE, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
-    # the largest residual correlations of VIF (Matern and Gneiting) for the later points on the GPU, and the likelihood
-    # and the predictions are then the same as without the GPU. The other cases are searched on the CPU in both models.
+    # the largest residual correlations of VIF (Matern, Gneiting, Gaussian, and powered exponential) for the later
+    # points on the GPU, and the likelihood and the predictions are then the same as without the GPU. The other cases
+    # are searched on the CPU in both models.
     # The grid and the lattice have many equal distances, which all searches break by the index, and the absolute residual
     # correlations of the copies of a point can exceed one by rounding errors, which all searches set to one. In builds
     # without CUDA, both models run on the CPU
@@ -167,7 +168,14 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
            args = list(gp_approx = "vecchia", cov_function = "space_time_gneiting")),
       list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
-           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "space_time_gneiting"))
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "space_time_gneiting")),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "gaussian")),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2, 0.3),
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "gaussian_ard")),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+           args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "powered_exponential",
+                       cov_fct_shape = 1.2))
     )
     for (case in cases) {
       y_nb <- sin(4 * case$coords[, ncol(case$coords)]) + 0.3 * qnorm(sim_rand_unif(n = n_all, init_c = 0.47))

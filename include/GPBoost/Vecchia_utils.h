@@ -83,16 +83,19 @@ namespace GPBoost {
 	/*!
 	* \brief Brute-force search on the GPU for the neighbors of the points i = first_i, ..., num_data - 1 among the points
 	*		j < min(i, num_candidates): the nearest neighbors ('score_type' 0) or the neighbors with the largest correlations, or
-	*		residual correlations if 'chol_ip_cross_cov' has rows, of a Matern covariance function ('score_type' 1) or of the
-	*		'space_time_gneiting' covariance function ('score_type' 2). The scores and the order of ties are those of the searches
+	*		residual correlations if 'chol_ip_cross_cov' has rows, of a Matern covariance function ('score_type' 1), of the
+	*		'space_time_gneiting' covariance function ('score_type' 2), of the Gaussian covariance function ('score_type' 3), or of
+	*		the powered exponential covariance function ('score_type' 4). The scores and the order of ties are those of the searches
 	*		on the CPU, see 'FindCorrelationNeighborsBruteForce', 'CorrelationDistance', and 'InsertNeighbor'
 	* \param coords Coordinates, scaled for the anisotropic Matern covariance functions
 	* \param num_data Number of points
 	* \param first_i First point whose neighbors are searched
 	* \param num_candidates The candidates of point i are the points j < min(i, num_candidates)
 	* \param num_neighbors Number of neighbors
-	* \param score_type 0: squared Euclidean distance, 1: Matern correlation, 2: 'space_time_gneiting' correlation
-	* \param cov_pars The variance and the range for 'score_type' 1, all covariance parameters for 'score_type' 2
+	* \param score_type 0: squared Euclidean distance, 1: Matern correlation, 2: 'space_time_gneiting' correlation, 3: Gaussian
+	*		correlation, 4: powered exponential correlation
+	* \param cov_pars The variance and the range for 'score_type' 1 and 3, all covariance parameters for 'score_type' 2, and the
+	*		variance, the range, and the exponent of the distance for 'score_type' 4
 	* \param half_integer_order Smoothness parameter minus 0.5 (0, 1, or 2) for 'score_type' 1 and 2
 	* \param corr_diag Variances, minus the squared norms of the columns of 'chol_ip_cross_cov' for residual correlations
 	* \param chol_ip_cross_cov Sigma_ip^-1/2 Sigma_cross_cov for residual correlations, otherwise a matrix without rows

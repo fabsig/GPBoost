@@ -78,6 +78,29 @@ namespace GPBoost {
     }
 
     /*!
+    * \brief Covariance of a candidate neighbor and a point for 'score_type' 1 (Matern), 2 ('space_time_gneiting'), 3 (Gaussian),
+    *		or 4 (powered exponential), see 'find_nearest_neighbors_bruteforce_GPU'
+    */
+    __device__ double CovarianceDevice(int score_type,
+        const double* coords_candidate,
+        const double* coords_query,
+        int dim,
+        const double* cov_pars,
+        int half_integer_order) {
+        if (score_type == 2) {
+            return SpaceTimeGneitingCovarianceDevice(coords_candidate, coords_query, dim, cov_pars, half_integer_order);
+        }
+        const double dist = sqrt(SquaredDistance(coords_candidate, coords_query, dim));
+        if (score_type == 1) {
+            return MaternCovariance(cov_pars[1] * dist, cov_pars[0], half_integer_order);
+        }
+        if (score_type == 3) {
+            return GaussianCovariance(dist, cov_pars[0], cov_pars[1]);
+        }
+        return PoweredExponentialCovariance(dist, cov_pars[0], cov_pars[1], cov_pars[2]);
+    }
+
+    /*!
     * \brief Brute-force search with one block per point, see 'find_nearest_neighbors_bruteforce_GPU'. Every thread keeps a sorted
     *		list of the neighbors among its candidates in shared memory, and the first thread merges these lists
     */
@@ -113,13 +136,7 @@ namespace GPBoost {
                 score = SquaredDistance(coords_j, coords_i, dim);
             }
             else {
-                double cov;
-                if (score_type == 1) {
-                    cov = MaternCovariance(cov_pars[1] * sqrt(SquaredDistance(coords_j, coords_i, dim)), cov_pars[0], half_integer_order);
-                }
-                else {
-                    cov = SpaceTimeGneitingCovarianceDevice(coords_j, coords_i, dim, cov_pars, half_integer_order);
-                }
+                const double cov = CovarianceDevice(score_type, coords_j, coords_i, dim, cov_pars, half_integer_order);
                 // the CPU calculates these inner products in a matrix product, which sums in another order
                 const double* col_j = &chol_ip_cross_cov[(size_t)j * num_ip];
                 double inner_product = 0.;
@@ -140,6 +157,128 @@ namespace GPBoost {
             }
             for (int k = 0; k < num_neighbors; ++k) {
                 neighbors_out[(size_t)blockIdx.x * num_neighbors + k] = neighbors[k];
+            }
+        }
+    }
+
+    // Tiles of 'correlation_neighbors_tiled_kernel': points per block, candidates per tile, rows of 'chol_ip_cross_cov' in
+    //	shared memory at a time, and threads per block (16 x 16 threads with 2 points and 4 candidates each)
+    constexpr int kTilePoints = 32;
+    constexpr int kTileCandidates = 64;
+    constexpr int kTileRows = 16;
+    constexpr int kTileThreads = 256;
+
+    /*! \brief Shared memory of a block of 'correlation_neighbors_tiled_kernel' */
+    size_t TiledKernelSharedMemory(int num_neighbors) {
+        return (size_t)(kTileRows * kTilePoints + kTileRows * kTileCandidates + kTilePoints * kTileCandidates) * sizeof(double) +
+            (size_t)kTilePoints * num_neighbors * (sizeof(double) + sizeof(int));
+    }
+
+    /*!
+    * \brief Brute-force search for the correlation-based neighbors ('score_type' 1 to 4) of 'kTilePoints' points per block,
+    *		see 'find_nearest_neighbors_bruteforce_GPU'. The candidates are processed in tiles of 'kTileCandidates' points. The
+    *		inner products of the columns of 'chol_ip_cross_cov' are calculated from blocks of rows in shared memory, which
+    *		every thread uses for 2 points and 4 candidates, and every thread of the first warp then inserts the candidates of
+    *		one point into its list. The inner products are summed in the same order as in 'knn_bruteforce_kernel', so that
+    *		both kernels find the same neighbors. The blocks with the most candidates start first
+    */
+    __global__ void correlation_neighbors_tiled_kernel(int first_i,
+        int num_data,
+        int num_candidates,
+        int dim,
+        int num_neighbors,
+        int score_type,
+        const double* coords,// num_data x dim, row-major
+        const double* cov_pars,
+        int half_integer_order,
+        const double* corr_diag,
+        const double* chol_ip_cross_cov,// num_ip x num_data, column-major
+        int num_ip,
+        int* neighbors_out) {// (num_data - first_i) x num_neighbors, row-major
+        extern __shared__ double shared_mem[];
+        double* rows_points = shared_mem;// kTileRows x kTilePoints
+        double* rows_candidates = &rows_points[kTileRows * kTilePoints];// kTileRows x kTileCandidates
+        double* tile_scores = &rows_candidates[kTileRows * kTileCandidates];// kTilePoints x kTileCandidates
+        double* list_scores = &tile_scores[kTilePoints * kTileCandidates];// kTilePoints x num_neighbors
+        int* list_neighbors = (int*)&list_scores[(size_t)kTilePoints * num_neighbors];
+        const int first_point = first_i + (gridDim.x - 1 - blockIdx.x) * kTilePoints;
+        const int num_block_points = min(kTilePoints, num_data - first_point);
+        // the point at a position of the block, and the last point for the positions after it
+        auto point_at = [&](int position) {
+            return first_point + min(position, num_block_points - 1);
+        };
+        // thread (tx, ty) calculates the points ty and ty + 16 and the candidates tx, tx + 16, tx + 32, and tx + 48 of a tile
+        const int tx = threadIdx.x % 16;
+        const int ty = threadIdx.x / 16;
+        for (int e = threadIdx.x; e < kTilePoints * num_neighbors; e += blockDim.x) {
+            list_scores[e] = INFINITY;
+            list_neighbors[e] = INT_MAX;
+        }
+        const int end_candidates = min(point_at(kTilePoints - 1), num_candidates);
+        for (int first_candidate = 0; first_candidate < end_candidates; first_candidate += kTileCandidates) {
+            double inner_products[2][4] = {};
+            for (int first_row = 0; first_row < num_ip; first_row += kTileRows) {
+                const int num_rows = min(kTileRows, num_ip - first_row);
+                __syncthreads();
+                for (int e = threadIdx.x; e < kTileRows * kTilePoints; e += blockDim.x) {
+                    const int row = e % kTileRows;
+                    const int i = point_at(e / kTileRows);
+                    double value = 0.;
+                    if (row < num_rows) {
+                        value = chol_ip_cross_cov[(size_t)i * num_ip + first_row + row];
+                    }
+                    rows_points[row * kTilePoints + e / kTileRows] = value;
+                }
+                for (int e = threadIdx.x; e < kTileRows * kTileCandidates; e += blockDim.x) {
+                    const int row = e % kTileRows;
+                    const int j = min(first_candidate + e / kTileRows, end_candidates - 1);
+                    double value = 0.;
+                    if (row < num_rows) {
+                        value = chol_ip_cross_cov[(size_t)j * num_ip + first_row + row];
+                    }
+                    rows_candidates[row * kTileCandidates + e / kTileRows] = value;
+                }
+                __syncthreads();
+                for (int row = 0; row < num_rows; ++row) {
+                    for (int p = 0; p < 2; ++p) {
+                        const double value_point = rows_points[row * kTilePoints + ty + 16 * p];
+                        for (int c = 0; c < 4; ++c) {
+                            inner_products[p][c] = fma(rows_candidates[row * kTileCandidates + tx + 16 * c], value_point,
+                                inner_products[p][c]);
+                        }
+                    }
+                }
+            }
+            for (int p = 0; p < 2; ++p) {
+                const int position = ty + 16 * p;
+                const int i = point_at(position);
+                for (int c = 0; c < 4; ++c) {
+                    const int j = first_candidate + tx + 16 * c;
+                    double score = INFINITY;
+                    if (position < num_block_points && j < min(i, num_candidates)) {
+                        const double cov = CovarianceDevice(score_type, &coords[(size_t)j * dim], &coords[(size_t)i * dim], dim,
+                            cov_pars, half_integer_order);
+                        score = CorrelationDistance(cov - inner_products[p][c], corr_diag[i], corr_diag[j]);
+                    }
+                    tile_scores[position * kTileCandidates + tx + 16 * c] = score;
+                }
+            }
+            __syncthreads();
+            if ((int)threadIdx.x < num_block_points) {
+                const int point = threadIdx.x;
+                const int end_c = min(kTileCandidates, min(point_at(point), num_candidates) - first_candidate);
+                for (int c = 0; c < end_c; ++c) {
+                    InsertNeighbor(tile_scores[point * kTileCandidates + c], first_candidate + c, num_neighbors,
+                        &list_neighbors[point * num_neighbors], &list_scores[point * num_neighbors]);
+                }
+            }
+            __syncthreads();
+        }
+        // also needed if the block has no candidates, since other threads initialized the lists
+        __syncthreads();
+        for (int e = threadIdx.x; e < kTilePoints * num_neighbors; e += blockDim.x) {
+            if (e / num_neighbors < num_block_points) {
+                neighbors_out[(size_t)(first_point - first_i) * num_neighbors + e] = list_neighbors[e];
             }
         }
     }
@@ -189,17 +328,27 @@ namespace GPBoost {
                 CUDA_CHECK(cudaMemcpyAsync(d_chol_ip_cross_cov.Get<double>(), chol_ip_cross_cov.data(), chol_ip_cross_cov.size() * sizeof(double), cudaMemcpyHostToDevice, stream));
             }
         }
-        // largest multiple of the warp size for which the lists of the threads fit into shared memory
-        int threads = (context.MaxThreadsPerBlock() / 32) * 32;
-        while (threads > 32 && threads * shared_mem_per_thread > context.SharedMemPerBlock()) {
-            threads /= 2;
+        if (score_type != 0 && TiledKernelSharedMemory(num_neighbors) <= context.SharedMemPerBlock()) {
+            const int blocks = (num_queries + kTilePoints - 1) / kTilePoints;
+            Log::REDebug("Tiled brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
+                blocks, kTileThreads, (int)TiledKernelSharedMemory(num_neighbors));
+            correlation_neighbors_tiled_kernel << <blocks, kTileThreads, TiledKernelSharedMemory(num_neighbors), stream >> > (first_i,
+                num_data, num_candidates, (int)coords.cols(), num_neighbors, score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(),
+                half_integer_order, d_corr_diag.Get<double>(), d_chol_ip_cross_cov.Get<double>(), num_ip, d_neighbors.Get<int>());
         }
-        const size_t shared_mem_size = threads * shared_mem_per_thread;
-        Log::REDebug("Brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
-            num_queries, threads, (int)shared_mem_size);
-        knn_bruteforce_kernel << <num_queries, threads, shared_mem_size, stream >> > (first_i, num_candidates, (int)coords.cols(),
-            num_neighbors, score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(), half_integer_order, d_corr_diag.Get<double>(),
-            d_chol_ip_cross_cov.Get<double>(), num_ip, d_neighbors.Get<int>());
+        else {
+            // largest multiple of the warp size for which the lists of the threads fit into shared memory
+            int threads = (context.MaxThreadsPerBlock() / 32) * 32;
+            while (threads > 32 && threads * shared_mem_per_thread > context.SharedMemPerBlock()) {
+                threads /= 2;
+            }
+            const size_t shared_mem_size = threads * shared_mem_per_thread;
+            Log::REDebug("Brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
+                num_queries, threads, (int)shared_mem_size);
+            knn_bruteforce_kernel << <num_queries, threads, shared_mem_size, stream >> > (first_i, num_candidates, (int)coords.cols(),
+                num_neighbors, score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(), half_integer_order, d_corr_diag.Get<double>(),
+                d_chol_ip_cross_cov.Get<double>(), num_ip, d_neighbors.Get<int>());
+        }
         CUDA_CHECK(cudaGetLastError());
         std::vector<int> h_neighbors(num_neighbor_entries);
         CUDA_CHECK(cudaMemcpyAsync(h_neighbors.data(), d_neighbors.Get<int>(), num_neighbor_entries * sizeof(int), cudaMemcpyDeviceToHost, stream));

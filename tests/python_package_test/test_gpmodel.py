@@ -141,11 +141,13 @@ def test_gp_approximations(gp_approx, kwargs):
 
 
 @pytest.mark.parametrize("case", ["grid", "lattice_20d", "vif_residual_correlation", "vif_copies", "space_time_gneiting",
-                                  "vif_space_time_gneiting"])
+                                  "vif_space_time_gneiting", "vif_gaussian", "vif_gaussian_ard",
+                                  "vif_powered_exponential"])
 def test_gpu_neighbor_search_finds_the_same_neighbors(case):
     # With GPU_use = True, a CUDA build searches the nearest neighbors for many coordinates (the lattice) and those with
-    # the largest residual correlations of VIF (Matern and Gneiting) for the later points on the GPU, and the likelihood
-    # and the predictions are then the same as without the GPU. The other cases are searched on the CPU in both models.
+    # the largest residual correlations of VIF (Matern, Gneiting, Gaussian, and powered exponential) for the later
+    # points on the GPU, and the likelihood and the predictions are then the same as without the GPU. The other cases
+    # are searched on the CPU in both models.
     # The grid and the lattice have many equal distances, which all searches break by the index, and the absolute residual
     # correlations of the copies of a point can exceed one by rounding errors, which all searches set to one. In builds
     # without CUDA, both models run on the CPU
@@ -162,6 +164,14 @@ def test_gpu_neighbor_search_finds_the_same_neighbors(case):
         model_args["cov_function"] = "exponential"
         del model_args["cov_fct_shape"]
         cov_pars = np.array([0.1, 1., 2.])
+    elif case in ("vif_gaussian", "vif_gaussian_ard", "vif_powered_exponential"):
+        coords = rng.uniform(size=(n + n_pred, 2))
+        model_args.update(gp_approx="vif_correlation_based", num_ind_points=30, cov_function=case[4:])
+        del model_args["cov_fct_shape"]
+        if case == "vif_gaussian_ard":
+            cov_pars = np.array([0.1, 1., 0.2, 0.3])
+        if case == "vif_powered_exponential":
+            model_args["cov_fct_shape"] = 1.2
     elif case in ("vif_residual_correlation", "vif_copies"):
         coords = rng.uniform(size=(n + n_pred, 2))
         if case == "vif_copies":

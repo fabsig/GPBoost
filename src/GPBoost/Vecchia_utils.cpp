@@ -728,8 +728,9 @@ namespace GPBoost {
 	/*!
 	* \brief Score type of the brute-force search on the GPU for the correlations of the covariance function of 're_comp', see
 	*		'find_nearest_neighbors_bruteforce_GPU', or 0 if the GPU does not implement this covariance function. It implements the
-	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5 and the 'space_time_gneiting'
-	*		covariance function with nu = 0.5, 1.5, or 2.5
+	*		Matern covariance functions with a fixed smoothness parameter of 0.5, 1.5, or 2.5, the 'space_time_gneiting'
+	*		covariance function with nu = 0.5, 1.5, or 2.5, and the 'gaussian', 'gaussian_ard', and 'powered_exponential'
+	*		covariance functions
 	* \param coords Coordinates
 	* \param[out] cov_pars Covariance parameters for the GPU
 	* \param[out] half_integer_order Smoothness parameter minus 0.5
@@ -743,7 +744,7 @@ namespace GPBoost {
 		const string_t cov_fct = re_comp.CovFunctionName();
 		const vec_t& pars = re_comp.CovPars();
 		int score_type;
-		double shape;
+		double shape = 0.;
 		if (cov_fct == "matern" || cov_fct == "matern_ard" || cov_fct == "matern_space_time") {
 			score_type = 1;
 			shape = re_comp.CovFunctionShape();
@@ -752,22 +753,35 @@ namespace GPBoost {
 			score_type = 2;
 			shape = pars[4];
 		}
-		else {
-			return 0;
+		else if (cov_fct == "gaussian" || cov_fct == "gaussian_ard") {
+			score_type = 3;
 		}
-		if (TwoNumbersAreEqual<double>(shape, 0.5)) {
-			half_integer_order = 0;
-		}
-		else if (TwoNumbersAreEqual<double>(shape, 1.5)) {
-			half_integer_order = 1;
-		}
-		else if (TwoNumbersAreEqual<double>(shape, 2.5)) {
-			half_integer_order = 2;
+		else if (cov_fct == "powered_exponential") {
+			score_type = 4;
 		}
 		else {
 			return 0;
 		}
-		if (score_type == 2) {
+		if (score_type <= 2) {
+			if (TwoNumbersAreEqual<double>(shape, 0.5)) {
+				half_integer_order = 0;
+			}
+			else if (TwoNumbersAreEqual<double>(shape, 1.5)) {
+				half_integer_order = 1;
+			}
+			else if (TwoNumbersAreEqual<double>(shape, 2.5)) {
+				half_integer_order = 2;
+			}
+			else {
+				return 0;
+			}
+		}
+		if (score_type == 4) {
+			// variance, range, and the exponent of the distance
+			cov_pars = vec_t(3);
+			cov_pars << pars[0], pars[1], re_comp.CovFunctionShape();
+		}
+		else if (score_type == 2) {
 			cov_pars = pars;
 		}
 		else if (re_comp.UseScaledCoordinates()) {
