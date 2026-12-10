@@ -693,13 +693,14 @@ namespace GPBoost {
         //	'CovarianceFloat' and if a point can keep at least twice as many candidates as it has neighbors
         const int capacity = SingleKernelCapacity(num_neighbors, context.SharedMemPerBlock());
         std::vector<int> h_overflow;
-        // tiled search of the points first_point, ..., end_point - 1
+        // tiled search of the points first_point, ..., end_point - 1, false if the kernel cannot be launched
         auto search_tiled = [&](int first_point, int end_point) {
             correlation_neighbors_tiled_kernel << <(end_point - first_point + kTilePoints - 1) / kTilePoints, kTileThreads,
                 TiledKernelSharedMemory(num_neighbors), stream >> > (first_point, end_point, num_candidates, (int)coords.cols(), num_neighbors,
                 score_type, d_coords.Get<double>(), d_cov_pars.Get<double>(), half_integer_order, d_corr_diag.Get<double>(),
                 d_chol_ip_cross_cov.Get<double>(), num_ip, nullptr, d_neighbors.Get<int>() + (size_t)(first_point - first_i) * num_neighbors);
             CUDA_CHECK(cudaGetLastError());
+            return true;
         };
         if ((score_type == 1 || score_type == 2) && context.SingleToDoublePrecisionPerfRatio() >= 8 && capacity >= 2 * num_neighbors) {
             DeviceBuffer d_chol_ip_cross_cov_float(stream), d_norms(stream), d_inv_sd(stream), d_cov_pars_float(stream), d_overflow(stream);
@@ -721,6 +722,7 @@ namespace GPBoost {
             // the variance is the first parameter of both covariance functions
             const float covariance_error = (float)(kCovarianceErrorFloat * cov_pars[0]);
             const size_t shared_mem_size = SingleKernelSharedMemory(num_neighbors, capacity);
+            // single-precision search of the points first_point, ..., end_point - 1, false if the kernel cannot be launched
             auto search_single = [&](int first_point, int end_point) {
                 correlation_neighbors_single_kernel << <(end_point - first_point + kTilePoints - 1) / kTilePoints, kTileThreads,
                     shared_mem_size, stream >> > (first_point, end_point, num_candidates, (int)coords.cols(), num_neighbors, score_type,
@@ -729,12 +731,15 @@ namespace GPBoost {
                     d_inv_sd.Get<float>(), num_ip, inner_product_error, covariance_error, capacity,
                     d_neighbors.Get<int>() + (size_t)(first_point - first_i) * num_neighbors, d_overflow.Get<int>() + (first_point - first_i));
                 CUDA_CHECK(cudaGetLastError());
+                return true;
             };
             // The last points, which have the most candidates, are searched first. If more than half of them have to be searched again
             //	in double precision, the bounds are too wide for single precision to pay off, and the tiled kernel searches the others
             const int first_sample = std::max(first_i, num_data - 64 * kTilePoints);
             CUDA_CHECK(cudaMemsetAsync(d_overflow.Get<int>(), 0, num_queries * sizeof(int), stream));
-            search_single(first_sample, num_data);
+            if (!search_single(first_sample, num_data)) {
+                return false;
+            }
             h_overflow.resize(num_queries);
             CUDA_CHECK(cudaMemcpyAsync(&h_overflow[first_sample - first_i], d_overflow.Get<int>() + (first_sample - first_i),
                 (num_data - first_sample) * sizeof(int), cudaMemcpyDeviceToHost, stream));
@@ -747,19 +752,23 @@ namespace GPBoost {
                 single_for_others ? "single" : "double");
             if (first_sample > first_i) {
                 if (single_for_others) {
-                    search_single(first_i, first_sample);
+                    if (!search_single(first_i, first_sample)) {
+                        return false;
+                    }
                     CUDA_CHECK(cudaMemcpyAsync(h_overflow.data(), d_overflow.Get<int>(), (first_sample - first_i) * sizeof(int),
                         cudaMemcpyDeviceToHost, stream));
                 }
-                else {
-                    search_tiled(first_i, first_sample);
+                else if (!search_tiled(first_i, first_sample)) {
+                    return false;
                 }
             }
         }
         else if (score_type != 0 && TiledKernelSharedMemory(num_neighbors) <= context.SharedMemPerBlock()) {
             Log::REDebug("Tiled brute-force neighbor search on the GPU: %d blocks of %d threads, %d bytes of shared memory per block",
                 (num_queries + kTilePoints - 1) / kTilePoints, kTileThreads, (int)TiledKernelSharedMemory(num_neighbors));
-            search_tiled(first_i, num_data);
+            if (!search_tiled(first_i, num_data)) {
+                return false;
+            }
         }
         else {
             // largest multiple of the warp size for which the lists of the threads fit into shared memory
