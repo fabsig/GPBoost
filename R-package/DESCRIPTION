@@ -59,7 +59,8 @@ Suggests:
     ranger,
     rgenoud,
     smoof,
-    testthat
+    testthat,
+    treeshap (>= 0.4.0)
 Depends: 
     R (>= 3.5),
     R6 (>= 2.4.0)
