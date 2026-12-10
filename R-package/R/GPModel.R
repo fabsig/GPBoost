@@ -227,7 +227,7 @@
 #' \item{ "matern_space_time_estimate_shape": same as "matern_space_time" but the smoothness parameter is also estimated }
 #' \item{ "space_time_gneiting": Spatio-temporal covariance function given in Eq. (16) of Gneiting (2002). 
 #' Note that the first column in \code{gp_coords} must correspond to the time dimension. 
-#' This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100. 
+#' This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. 
 #' You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the \code{params} argument in either 
 #' the \code{fit} function of a \code{gp_model} object or the \code{set_optim_params} function prior to estimation. }
 #' \item{ "matern_ard": anisotropic Matern covariance function with Automatic Relevance Determination (ARD), 
@@ -302,11 +302,10 @@
 #' \itemize{
 #' \item{"none": No approximation }
 #' \item{"vecchia": Vecchia approximation; see Sigrist (2022, JMLR) for more details.
-#' For "matern_space_time", "matern_space_time_estimate_shape", and the anisotropic ARD covariance functions ("matern_ard",
-#' "gaussian_ard", "matern_ard_estimate_shape"), neighbors are selected by absolute correlation, i.e., using distances in
-#' coordinates scaled by the range parameters, and they are redetermined during parameter estimation.
-#' For "space_time_gneiting" and "ar1_mf_<base>", neighbors are also selected by absolute correlation by default.
-#' Use gp_approx = "vecchia_euclidean" for Euclidean-distance selection. }
+#' For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard", "matern_ard_estimate_shape",
+#' "space_time_gneiting", and "ar1_mf_<base>", neighbors are the points with the largest absolute correlations and are
+#' redetermined during parameter estimation. For "space_time_gneiting" and "ar1_mf_<base>", gp_approx = "vecchia_euclidean"
+#' selects the nearest neighbors in Euclidean distance instead. }
 #' \item{"full_scale_vecchia": Vecchia-inducing points full-scale (VIF) approximation; 
 #' see Gyger, Furrer, and Sigrist (2026, JMLR) for more details }
 #' \item{"tapering": The covariance function is multiplied by 
@@ -451,13 +450,10 @@
 #' The elements of 'cluster_ids' can be integer, double, or character.
 #' @param weights A \code{vector} with sample weights. For a Gaussian likelihood, the error variance ("nugget") for
 #' observation \code{i} is divided by \code{weights[i]}. For non-Gaussian likelihoods, the conditional
-#' log-likelihood contribution of observation \code{i} is multiplied by \code{weights[i]}. Consequently,
-#' weights affect the estimation of both random and fixed effects. Note that a Gaussian likelihood is
-#' calculated via the Laplace approximation when \code{gp_approx = "vecchia_latent"}, when
+#' log-likelihood contribution of observation \code{i} is multiplied by \code{weights[i]}. Note that a Gaussian
+#' likelihood is calculated via the Laplace approximation when \code{gp_approx = "vecchia_latent"}, when
 #' \code{likelihood = "gaussian_latent"}, and when grouped random effects are combined with a
-#' Vecchia-approximated Gaussian process. In these cases, the weights act as for a non-Gaussian likelihood,
-#' i.e., the Gaussian log-likelihood contribution of observation \code{i} is multiplied by
-#' \code{weights[i]} instead of the error variance being divided by it.
+#' Vecchia-approximated Gaussian process. In these cases, the weights act as for a non-Gaussian likelihood.
 #' @param additional_likelihood_data A \code{vector} or \code{matrix} with observation-level data that some
 #' likelihoods require in addition to the response variable \code{y} (one row per data point). Currently, this is only
 #' used by the joint Tweedie likelihoods ("tweedie_joint" and its variants), for which its first column contains
@@ -1406,6 +1402,8 @@ gpb.GPModel <- R6::R6Class(
         } else {
           self$fit(y = private$y_loaded_from_file, params = params, offset = model_list[["offset"]])
         }
+        # The call to 'fit' above has reset this, see the end of 'fit'
+        private$model_has_been_loaded_from_saved_file <- TRUE
         # Later fits use the saved maximal number of iterations and not the 0 of the call to 'fit' above
         self$set_optim_params(params = list(maxit = model_list[["params"]][["maxit"]]))
         # The parameters have not been estimated with the saved data if it has been replaced with
@@ -1518,6 +1516,9 @@ gpb.GPModel <- R6::R6Class(
         private$model_fitted <- TRUE
       }
       private$conditioning_data_has_been_set <- FALSE
+      # The predictions and the log-likelihood of a model that has been loaded from a file are now those of this fit
+      #   and no longer those of the saved model
+      private$model_has_been_loaded_from_saved_file <- FALSE
       return(invisible(self))
     },
     
@@ -1529,8 +1530,8 @@ gpb.GPModel <- R6::R6Class(
       if (gpb.is.null.handle(private$handle)) {
         stop("GPModel: Gaussian process model has not been initialized")
       }
-      if ((private$num_cov_pars == 1L && self$get_likelihood_name() =="gaussian") ||
-          (private$num_cov_pars == 0L && self$get_likelihood_name() !="gaussian")) {
+      if ((private$num_cov_pars == 1L && (self$get_likelihood_name() == "gaussian" & private$gp_approx != "vecchia_latent")) ||
+          (private$num_cov_pars == 0L && (self$get_likelihood_name() != "gaussian" | private$gp_approx == "vecchia_latent"))) {
         stop("GPModel.neg_log_likelihood: No random effects (grouped, spatial, etc.) have been defined")
       }
       if (is.vector(cov_pars)) {

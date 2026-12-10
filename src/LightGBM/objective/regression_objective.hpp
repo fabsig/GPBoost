@@ -161,10 +161,10 @@ namespace LightGBM {
 							gradients[i] = static_cast<score_t>(score[i] - label_[i]);
 							hessians[i] = 1.0f;
 						}
-						if (train_gp_model_cov_pars_) {//also train covariance parameters
+						// With maxit = 0, the covariance parameters are not trained, and the covariance matrix is factorized only once
+						if (train_gp_model_cov_pars_ && re_model_->MaxIter() > 0) {//also train covariance parameters
 							re_model_->OptimCovPar(gradients, nullptr, true, reuse_learning_rates_gp_model_);
-							// OptimCovPar() factorizes the covariance matrix, except with maxit = 0
-							re_model_->CalcGradient(gradients, nullptr, re_model_->MaxIter() == 0);
+							re_model_->CalcGradient(gradients, nullptr, false);//calc_cov_factor = false since this has already been done in OptimCovPar()
 						}
 						else {//don't train covariance parameters
 							re_model_->CalcGradient(gradients, nullptr, calc_cov_factor_);

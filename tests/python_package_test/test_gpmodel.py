@@ -264,6 +264,37 @@ def test_predict_for_a_cluster_without_observed_data(gp_approx, kwargs, determin
     if deterministic:
         np.testing.assert_allclose(pred["var"][~is_new], pred_obs["var"], atol=1e-10)
 
+
+@pytest.mark.parametrize("cov_function,kwargs,cov_pars", [
+    ("space_time_gneiting", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 1.5, 0.9, 0.1]),
+    ("matern", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05]),
+    ("matern_ard", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05, 0.1, 0.15]),
+])
+def test_vif_residual_correlation_neighbors_of_many_and_few_prediction_points(cov_function, kwargs, cov_pars):
+    # The neighbors with the largest residual correlations are found with a k-d tree for these 500 prediction points and
+    # with brute force for fewer than 128 points. With neighbors among the observed points only, the predictions do not
+    # depend on the other prediction points
+    rng = np.random.default_rng(3)
+    if cov_function == "space_time_gneiting":
+        locations = rng.uniform(size=(150, 2))
+        coords = np.column_stack([np.repeat(np.arange(1., 21.), 150), np.tile(locations, (20, 1))])
+        coords_pred = np.column_stack([rng.integers(1, 22, size=500), rng.uniform(size=(500, 2))])
+    else:
+        dim = 3 if cov_function == "matern_ard" else 2
+        coords = rng.uniform(size=(3000, dim))
+        coords_pred = rng.uniform(size=(500, dim))
+    y = rng.normal(size=len(coords))
+    cov_pars = np.array(cov_pars)
+    gp_model = gpb.GPModel(gp_coords=coords, cov_function=cov_function,
+                           gp_approx="full_scale_vecchia_correlation_based", num_ind_points=20, num_neighbors=20,
+                           **kwargs)
+    pred = gp_model.predict(y=y, gp_coords_pred=coords_pred, cov_pars=cov_pars, predict_var=True)
+    for first in range(0, 500, 100):
+        pred_part = gp_model.predict(y=y, gp_coords_pred=coords_pred[first:first + 100], cov_pars=cov_pars,
+                                     predict_var=True)
+        np.testing.assert_allclose(pred["mu"][first:first + 100], pred_part["mu"], rtol=1e-10, atol=1e-12)
+        np.testing.assert_allclose(pred["var"][first:first + 100], pred_part["var"], rtol=1e-10)
+
 @pytest.mark.parametrize("likelihood", ["bernoulli_probit", "poisson", "gamma"])
 def test_non_gaussian_likelihoods(likelihood):
     # these run the Laplace approximation, i.e. the mode finding
@@ -358,7 +389,8 @@ def test_save_and_load_model_round_trip(tmp_path):
 
 @pytest.mark.parametrize("maxit", [-999, 5])
 def test_new_fit_of_a_loaded_model_uses_the_saved_maxit(maxit, tmp_path):
-    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters
+    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters.
+    #   Further, its predictions and its log-likelihood remained those of the saved model
     group, y = _sim_grouped()
     gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")
     gp_model.fit(y=y, params={"maxit": maxit})
@@ -374,12 +406,20 @@ def test_new_fit_of_a_loaded_model_uses_the_saved_maxit(maxit, tmp_path):
     assert loaded._get_num_optim_iter() == gp_model._get_num_optim_iter()
     np.testing.assert_allclose(loaded.get_cov_pars(format_pandas=False), gp_model.get_cov_pars(format_pandas=False),
                                rtol=1e-10)
+    np.testing.assert_allclose(loaded.get_current_neg_log_likelihood(), gp_model.get_current_neg_log_likelihood(),
+                               rtol=1e-10)
+    group_test = np.array([0, 1, 2, -1])
+    pred_loaded = loaded.predict(group_data_pred=group_test, predict_var=True)
+    pred = gp_model.predict(group_data_pred=group_test, predict_var=True)
+    np.testing.assert_allclose(pred_loaded["mu"], pred["mu"], rtol=1e-8)
+    np.testing.assert_allclose(pred_loaded["var"], pred["var"], rtol=1e-8)
 
 
 def test_model_to_dict_round_trip():
     group, y = _sim_grouped()
     gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")
     gp_model.fit(y=y)
+    maxit = gp_model.params["maxit"]
     d = gp_model.model_to_dict(include_response_data=True)
     assert isinstance(d, dict) and len(d) > 0
 
@@ -388,6 +428,11 @@ def test_model_to_dict_round_trip():
     np.testing.assert_allclose(
         gp_model.predict(group_data_pred=group_test)["mu"],
         loaded.predict(group_data_pred=group_test)["mu"], rtol=1e-10)
+    # Loading set the maximal number of iterations in the dictionary to 0, and this was also the dictionary of the
+    #   parameters of the original model
+    assert d["params"]["maxit"] == maxit
+    assert gp_model.params["maxit"] == maxit
+    assert gpb.GPModel(model_dict=d).params["maxit"] == maxit
 
 
 def _sim_several_fe_predictors(n=200, n_groups=20, seed=11):

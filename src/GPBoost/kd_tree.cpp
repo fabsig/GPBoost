@@ -19,13 +19,19 @@ namespace GPBoost {
 	KdTree::KdTree(const double* coords,
 		int num_points,
 		int dim,
-		const int* point_indices) : dim_(dim) {
+		const int* point_indices,
+		const double* split_scales,
+		int leaf_size) : dim_(dim) {
 		CHECK(num_points > 0);
+		std::vector<double> scales(dim_, 1.);
+		if (split_scales != nullptr) {
+			scales.assign(split_scales, split_scales + dim_);
+		}
 		index_.resize(num_points);
 		std::iota(index_.begin(), index_.end(), 0);
 		nodes_.push_back(Node{ 0, num_points, -1, -1, 0 });
 		// The nodes are created level by level, and the nodes of a level are split in parallel. Every node is split at the
-		//	median of the coordinate in which its bounding box is widest
+		//	median of the coordinate in which its bounding box is widest after multiplying the extents with 'scales'
 		int level_begin = 0;
 		while (level_begin < (int)nodes_.size()) {
 			const int level_end = (int)nodes_.size();
@@ -48,10 +54,10 @@ namespace GPBoost {
 						upper[k] = std::max(upper[k], point[k]);
 					}
 				}
-				if (end - begin > LEAF_SIZE_) {
+				if (end - begin > leaf_size) {
 					int split_dim = 0;
 					for (int k = 1; k < dim_; ++k) {
-						if (upper[k] - lower[k] > upper[split_dim] - lower[split_dim]) {
+						if ((upper[k] - lower[k]) * scales[k] > (upper[split_dim] - lower[split_dim]) * scales[split_dim]) {
 							split_dim = k;
 						}
 					}
@@ -64,7 +70,7 @@ namespace GPBoost {
 			for (int node = level_begin; node < level_end; ++node) {
 				const int begin = nodes_[node].begin;
 				const int end = nodes_[node].end;
-				if (end - begin > LEAF_SIZE_) {
+				if (end - begin > leaf_size) {
 					const int mid = begin + (end - begin) / 2;
 					nodes_[node].left = (int)nodes_.size();
 					nodes_.push_back(Node{ begin, mid, -1, -1, 0 });

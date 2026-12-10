@@ -96,8 +96,9 @@ namespace GPBoost {
 	* \param num_neighbors Number of neighbors
 	* \param score_type 0: squared Euclidean distance, 1: Matern correlation, 2: 'space_time_gneiting' correlation, 3: Gaussian
 	*		correlation, 4: powered exponential correlation
-	* \param cov_pars The variance and the range for 'score_type' 1 and 3, all covariance parameters for 'score_type' 2, and the
-	*		variance, the range, and the exponent of the distance for 'score_type' 4
+	* \param cov_pars The variance and the range for 'score_type' 1 and 3, all covariance parameters with alpha, nu, and beta for
+	*		'score_type' 2 (see 'GneitingParsWithAlphaNuBeta'), and the variance, the range, and the exponent of the distance for
+	*		'score_type' 4
 	* \param half_integer_order Smoothness parameter minus 0.5 (0, 1, or 2) for 'score_type' 1 and 2
 	* \param corr_diag Variances, minus the squared norms of the columns of 'chol_ip_cross_cov' for residual correlations
 	* \param chol_ip_cross_cov Sigma_ip^-1/2 Sigma_cross_cov for residual correlations, otherwise a matrix without rows
@@ -148,6 +149,8 @@ namespace GPBoost {
 	* \param num_data Number of observations
 	* \param num_neighbors Maximal number of neighbors
 	* \param chol_ip_cross_cov inverse of Cholesky factor of inducing point matrix times cross covariance: Sigma_ip^-1/2 Sigma_cross_cov
+	* \param chol_fact_sigma_ip Cholesky factor of the inducing point matrix with which 'chol_ip_cross_cov' is calculated, for the
+	*		k-d tree search of the neighbors with the largest residual correlations, or nullptr
 	* \param vecchia_neighbor_selection The way how neighbors are selected
 	* \param re_comps_vecchia_cluster_i Container that collects the individual component models
 	* \param[out] neighbors Vector with indices of neighbors for every observations (length = num_data - start_at)
@@ -165,6 +168,7 @@ namespace GPBoost {
 		int num_data,
 		int num_neighbors,
 		const ColumnBlocksView& chol_ip_cross_cov,
+		const chol_den_mat_t* chol_fact_sigma_ip,
 		const string_t& vecchia_neighbor_selection,
 		std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
 		std::vector<std::vector<int>>& neighbors,
@@ -333,6 +337,7 @@ namespace GPBoost {
 	* \param gauss_likelihood If true, the response variables have a Gaussian likelihood, otherwise not
 	* \param gp_approx Gaussian process approximation
 	* \param chol_ip_cross_cov inverse of Cholesky factor of inducing point matrix times cross covariance : Sigma_ip ^ -1 / 2 Sigma_cross_cov
+	* \param chol_fact_sigma_ip Cholesky factor of the inducing point matrix with which 'chol_ip_cross_cov' is calculated, or nullptr
 	* \param[out] dist_obs_neighbors Distances needed for the Vecchia approximation : distances between locations and their neighbors(length = num_data - start_at)
 	* \param[out] dist_between_neighbors Distances needed for the Vecchia approximation : distances between all neighbors(length = num_data - start_at)
 	* \param[out] z_outer_z_obs_neighbors_cluster_i Outer product of covariate vector at observations and neighbors with itself for random coefficients (only changed if there are random coefficient GPs)
@@ -350,6 +355,7 @@ namespace GPBoost {
 		bool gauss_likelihood,
 		string_t& gp_approx,
 		const den_mat_t& chol_ip_cross_cov,
+		const chol_den_mat_t* chol_fact_sigma_ip,
 		std::vector<den_mat_t>& dist_obs_neighbors_cluster_i,
 		std::vector<den_mat_t>& dist_between_neighbors_cluster_i,
 		std::vector<std::vector<den_mat_t>>& z_outer_z_obs_neighbors_cluster_i,

@@ -109,6 +109,7 @@ namespace GPBoost {
 			else {
 				cov_pars = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 			}
+			re_model_templ_->SetFixedCovPars(objfn_data->cov_pars_, objfn_data->profile_out_error_variance_ ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 			if (re_model_templ_->EstimateAuxPars()) {
 				aux_pars = pars.segment(num_cov_pars_optim + num_coef, num_aux_pars).array().exp().matrix();
 				aux_pars_ptr = aux_pars.data();
@@ -283,6 +284,7 @@ namespace GPBoost {
 				else {
 					cov_pars = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 				}
+				re_model_templ_->SetFixedCovPars(cov_pars_, profile_out_error_variance_ ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 				if (re_model_templ_->EstimateAuxPars()) {
 					aux_pars = pars.segment(num_cov_pars_optim + num_coef, num_aux_pars).array().exp().matrix();
 					re_model_templ_->SetAuxPars(aux_pars.data());
@@ -557,6 +559,7 @@ namespace GPBoost {
 				else {
 					cov_pars = pars.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 				}
+				re_model_templ_->SetFixedCovPars(cov_pars_, profile_out_error_variance_ ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 				if (re_model_templ_->EstimateAuxPars()) {
 					aux_pars = pars.segment(num_cov_pars_optim + num_coef, num_aux_pars).array().exp().matrix();
 					aux_pars_ptr = aux_pars.data();
@@ -717,6 +720,11 @@ namespace GPBoost {
 			}
 			else {
 				pars_init.segment(0, num_cov_pars_optim) = cov_pars.segment(0, num_cov_pars_optim).array().log().matrix();//transform to log-scale
+			}
+			for (int i = 0; i < num_cov_pars_optim; ++i) {//parameters that are not estimated are not log-transformed, see 'SetFixedCovPars' in re_model_template.h
+				if (!re_model_templ->CovParIsEstimated(i + (profile_out_error_variance ? 1 : 0))) {
+					pars_init[i] = 0.;//not used
+				}
 			}
 			if (re_model_templ->EstimateAuxPars()) {
 				for (int i = 0; i < num_aux_pars; ++i) {
@@ -884,6 +892,7 @@ namespace GPBoost {
 			else {
 				cov_pars.segment(0, num_cov_par) = pars_init.segment(0, num_cov_pars_optim).array().exp().matrix();//back-transform to original scale
 			}
+			re_model_templ->SetFixedCovPars(opt_data.cov_pars_, profile_out_error_variance ? 1 : 0, cov_pars);//parameters that are not estimated are not log-transformed
 			if (re_model_templ->EstimateAuxPars()) {
 				for (int i = 0; i < num_aux_pars; ++i) {
 					cov_pars[num_cov_par + i] = std::exp(pars_init[num_cov_pars_optim + num_coef + i]);//back-transform to original scale

@@ -225,9 +225,11 @@ namespace GPBoost {
 		*		smoothness parameter at its upper bound
 		* \param[out] pars Covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is
+		* \param initial_values If true, pars are the initial values of an estimation (see 'CovFunction::CapPars()')
 		*/
 		virtual void CapCovPars(vec_t& pars,
-			const int* estimate_par_index) const = 0;
+			const int* estimate_par_index,
+			bool initial_values) const = 0;
 
 	protected:
 		/*! \brief Number of data points */
@@ -768,7 +770,8 @@ namespace GPBoost {
 		}
 
 		void CapCovPars(vec_t& ,
-			const int* ) const override { }
+			const int* ,
+			bool ) const override { }
 
 	private:
 		/*! \brief Number of groups */
@@ -1545,11 +1548,38 @@ namespace GPBoost {
 			return cov_function_->CalculateCovarianceOneEntry(dist, coords, coords_pred, this->cov_pars_);
 		}
 
-		/*! \brief See 'CovFunction::SpaceTimeGneitingCovarianceUpperBound' */
-		double SpaceTimeGneitingCovarianceUpperBound(double dist_time_min,
-			double dist_time_max,
-			double dist_space_min) const {
-			return cov_function_->SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min, this->cov_pars_);
+		/*! \brief See 'CovFunction::HasCovarianceRangeBox' */
+		bool HasCovarianceRangeBox() const {
+			return cov_function_->HasCovarianceRangeBox();
+		}
+
+		/*! \brief See 'CovFunction::CovarianceRangeBox' */
+		void CovarianceRangeBox(const double* point,
+			const double* lower,
+			const double* upper,
+			int dim,
+			double& cov_min,
+			double& cov_max) const {
+			cov_function_->CovarianceRangeBox(point, lower, upper, dim, this->cov_pars_, cov_min, cov_max);
+		}
+
+		/*! \brief See 'CovFunction::AbsoluteCovarianceUpperBoundBox' */
+		double AbsoluteCovarianceUpperBoundBox(const double* point,
+			const double* lower,
+			const double* upper,
+			int dim) const {
+			return cov_function_->AbsoluteCovarianceUpperBoundBox(point, lower, upper, dim, this->cov_pars_);
+		}
+
+		/*! \brief See 'CovFunction::CovarianceOfCoordinates' */
+		double CovarianceOfCoordinates(const vec_t& coords1,
+			const vec_t& coords2) const {
+			return cov_function_->CovarianceOfCoordinates(coords1, coords2, this->cov_pars_);
+		}
+
+		/*! \brief See 'CovFunction::NeighborSearchCoordinateScales' */
+		std::vector<double> NeighborSearchCoordinateScales(int dim) const {
+			return cov_function_->NeighborSearchCoordinateScales(dim, this->cov_pars_);
 		}
 
 		/*! \brief See 'CovFunction::AR1CorrelationDecreasesWithSpatialDistance' */
@@ -1895,6 +1925,17 @@ namespace GPBoost {
 			return(coords_);
 		}
 
+		/*!
+		* \brief Replace the inducing points of a cross-covariance component. The data points and the map from the data to the
+		*		unique locations do not change
+		* \param coords_ind_point Coordinates of the new inducing points
+		*/
+		void SetCoordsIndPoints(const den_mat_t& coords_ind_point) {
+			CHECK(is_cross_covariance_IP_ && !apply_tapering_ && !apply_tapering_manually_);
+			coords_ind_point_ = coords_ind_point;
+			sigma_defined_ = false;
+		}
+
 		void GetCoordsForEuclideanNeighborSearch(den_mat_t& coords) const {
 			if (cov_function_->IsAR1Multifidelity()) {
 				coords = coords_.leftCols(coords_.cols() - 1);
@@ -1929,8 +1970,9 @@ namespace GPBoost {
 		}
 
 		void CapCovPars(vec_t& pars,
-			const int* estimate_par_index) const override {
-			cov_function_->CapPars(pars, estimate_par_index);
+			const int* estimate_par_index,
+			bool initial_values) const override {
+			cov_function_->CapPars(pars, estimate_par_index, initial_values);
 		}
 
 	private:

@@ -1023,6 +1023,23 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
       }
     })
 
+    test_that("The GPBoost algorithm does not change fixed parameters of space_time_gneiting on a bound", {
+      # Without training the covariance parameters, alpha = 1 and beta = 0 were moved into the interior of their
+      #   ranges as initial values of an estimation
+      n <- 120
+      coords <- cbind(floor(8 * sim_rand_unif(n = n, init_c = 0.4127)), 16 * sim_rand_unif(n = n, init_c = 0.7391))
+      x <- matrix(sim_rand_unif(n = 2 * n, init_c = 0.2368), ncol = 2)
+      y <- as.numeric(sim_rand_unif(n = n, init_c = 0.5914) < plogis(2 * x[, 1] - 1))
+      cov_pars <- c(1, 0.7, 2, 1, 1.5, 0, 0.5)
+      for (maxit in c(0, 20)) {
+        gp_model <- GPModel(gp_coords = coords, cov_function = "space_time_gneiting", likelihood = "bernoulli_logit")
+        gp_model$set_optim_params(params = list(maxit = maxit, init_cov_pars = cov_pars))
+        capture.output( bst <- gpboost(data = x, label = y, gp_model = gp_model, nrounds = 3, learning_rate = 0.15,
+                                       min_data_in_leaf = 8, verbose = 0, train_gp_model_cov_pars = FALSE), file = 'NUL')
+        expect_equal(as.vector(gp_model$get_cov_pars()), cov_pars)
+      }
+    })
+
   }
   
 }

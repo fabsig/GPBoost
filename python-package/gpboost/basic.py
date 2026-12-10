@@ -5781,7 +5781,7 @@ class GPModel(object):
 
                     Spatio-temporal covariance function given in Eq. (16) of Gneiting (2002). 
                     Note that the first column in 'gp_coords' must correspond to the time dimension.
-                    This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100.
+                    This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default.
                     You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the 'params' argument in either 
                     the 'fit' function of a 'gp_model' object or the 'set_optim_params' function prior to estimation.
 
@@ -5900,13 +5900,12 @@ class GPModel(object):
 
                     - "vecchia":
 
-                        Vecchia approximation; see Sigrist (2022, JMLR) for more details
-                        For "matern_space_time", "matern_space_time_estimate_shape", and the anisotropic ARD
-                        covariance functions ("matern_ard", "gaussian_ard", "matern_ard_estimate_shape"), neighbors
-                        are selected by absolute correlation, i.e., using distances in coordinates scaled by the
-                        range parameters, and they are redetermined during parameter estimation. For "space_time_gneiting" and
-                        "ar1_mf_<base>", neighbors are also selected by absolute correlation by default. Use
-                        gp_approx = "vecchia_euclidean" for Euclidean-distance selection.
+                        Vecchia approximation; see Sigrist (2022, JMLR) for more details.
+                        For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard",
+                        "matern_ard_estimate_shape", "space_time_gneiting", and "ar1_mf_<base>", neighbors are the points
+                        with the largest absolute correlations and are redetermined during parameter estimation. For
+                        "space_time_gneiting" and "ar1_mf_<base>", gp_approx = "vecchia_euclidean" selects the nearest
+                        neighbors in Euclidean distance instead.
 
                     - "full_scale_vecchia": 
                     
@@ -5983,13 +5982,11 @@ class GPModel(object):
             weights : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
                 Sample weights. For a Gaussian likelihood, the error variance ("nugget") for observation ``i`` is
                 divided by ``weights[i]``. For non-Gaussian likelihoods, the conditional log-likelihood
-                contribution of observation ``i`` is multiplied by ``weights[i]``. Consequently, weights
-                affect the estimation of both random and fixed effects. Note that a Gaussian likelihood is
-                calculated via the Laplace approximation when ``gp_approx = "vecchia_latent"``, when
+                contribution of observation ``i`` is multiplied by ``weights[i]``. Note that a Gaussian likelihood
+                is calculated via the Laplace approximation when ``gp_approx = "vecchia_latent"``, when
                 ``likelihood = "gaussian_latent"``, and when grouped random effects are combined with a
                 Vecchia-approximated Gaussian process. In these cases, the weights act as for a non-Gaussian
-                likelihood, i.e., the Gaussian log-likelihood contribution of observation ``i`` is multiplied
-                by ``weights[i]`` instead of the error variance being divided by it.
+                likelihood.
             additional_likelihood_data : numpy array, pandas DataFrame / Series, 1-D list or None, optional (default=None)
                 Observation-level data that some likelihoods require in addition to the response variable ``y``
                 (one row per data point). Currently, this is only used by the joint Tweedie likelihoods
@@ -6703,23 +6700,24 @@ class GPModel(object):
             self.additional_likelihood_data = None
 
         if self.model_has_been_loaded_from_saved_file:
-            if model_dict["params"]['init_cov_pars'] is not None:
-                model_dict["params"]['init_cov_pars'] = np.array(model_dict["params"]['init_cov_pars'])
-            if model_dict["params"]['init_aux_pars'] is not None:
-                model_dict["params"]['init_aux_pars'] = np.array(model_dict["params"]['init_aux_pars'])
-            if model_dict["params"]['init_coef'] is not None:
-                model_dict["params"]['init_coef'] = np.array(model_dict["params"]['init_coef'])
+            # a copy, so that the dictionary of the caller is not changed
+            params = dict(model_dict["params"])
+            if params['init_cov_pars'] is not None:
+                params['init_cov_pars'] = np.array(params['init_cov_pars'])
+            if params['init_aux_pars'] is not None:
+                params['init_aux_pars'] = np.array(params['init_aux_pars'])
+            if params['init_coef'] is not None:
+                params['init_coef'] = np.array(params['init_coef'])
             # Before the internal default-value sentinel was changed to -999, any non-positive value of
             #   these parameters was a request for the internal default (the former default was -1), so a
             #   saved model can contain -1, another negative number, or 0, all of which are rejected now
             for param_name, sentinel in (("delta_rel_conv", -999.), ("lr_cov", -999.),
                                          ("fitc_piv_chol_preconditioner_rank", -999), ("m_lbfgs", -999),
                                          ("delta_conv_mode_finding", -999.)):
-                param_value = model_dict["params"].get(param_name)
+                param_value = params.get(param_name)
                 if param_value is not None and param_value <= 0:
-                    model_dict["params"][param_name] = sentinel
+                    params[param_name] = sentinel
             # pseudo call to fit to save things in C++
-            params = model_dict["params"]
             maxit_saved = params['maxit']
             params['maxit'] = 0
             offset = None
@@ -6733,6 +6731,8 @@ class GPModel(object):
                 self.fit(y=self.y_loaded_from_file, X=X_loaded, params=params, offset=offset)
             else:
                 self.fit(y=self.y_loaded_from_file, params=params, offset=offset)
+            # The call to 'fit' above has reset this, see the end of 'fit'
+            self.model_has_been_loaded_from_saved_file = True
             # Later fits use the saved maximal number of iterations and not the 0 of the call to 'fit' above
             self.set_optim_params(params={"maxit": maxit_saved})
             # The parameters have not been estimated with the saved data if it has been replaced with
@@ -7183,6 +7183,9 @@ class GPModel(object):
         if self._get_num_optim_iter() > 0:
             self.model_fitted = True
         self.conditioning_data_has_been_set = False
+        # The predictions and the log-likelihood of a model that has been loaded from a file are now those of this fit
+        #   and no longer those of the saved model
+        self.model_has_been_loaded_from_saved_file = False
 
         return self
 
@@ -7573,7 +7576,8 @@ class GPModel(object):
         return self
 
     def _get_optim_params(self):
-        params = self.params
+        # a copy, so that changes of the returned dictionary do not change the parameters of the model
+        params = dict(self.params)
         buffer_len = 1 << 20
         string_buffer = ctypes.create_string_buffer(buffer_len)
         ptr_string_buffer = ctypes.c_char_p(*[ctypes.addressof(string_buffer)])
