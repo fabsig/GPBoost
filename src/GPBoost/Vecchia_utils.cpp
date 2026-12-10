@@ -1154,14 +1154,17 @@ namespace GPBoost {
 	*		'FindCorrelationNeighborsBruteForce'. How much the bounds prune depends strongly on the covariance parameters and
 	*		the inducing points. The tree is therefore first used for a sample of the points at the quantiles of the number of
 	*		candidates, and the numbers of evaluated candidates and bounds are compared with the number of candidates
-	* \return False if the neighbors have to be found with 'FindCorrelationNeighborsBruteForce', which then also replaces the
-	*		neighbors of the sample
+	* \param max_relative_cost Largest ratio of the numbers of evaluations of the tree and of brute force for which the tree is
+	*		used
+	* \return False if the neighbors have to be found with 'FindCorrelationNeighborsBruteForce' or on the GPU, which then also
+	*		replaces the neighbors of the sample
 	*/
 	static bool FindResidualCorrelationNeighborsKdTree(const den_mat_t& coords,
 		int first_i,
 		int end_i,
 		int num_neighbors,
 		int num_candidates,
+		double max_relative_cost,
 		const vec_t& corr_diag,
 		const ColumnBlocksView& chol_ip_cross_cov,
 		const chol_den_mat_t& chol_fact_sigma_ip,
@@ -1172,13 +1175,8 @@ namespace GPBoost {
 		std::vector<den_mat_t>& dist_obs_neighbors,
 		bool check_has_duplicates,
 		std::atomic<bool>& has_duplicates) {
-		// Calculation time of a bound relative to the one of a candidate in the tree, and the largest ratio of the numbers of
-		//	evaluations of the tree and of brute force for which the tree is used. The ratio of the calculation times was 1.1 to
-		//	2.1 times the ratio of the numbers of evaluations with 6 threads on a laptop and 1.9 to 4.3 times with 16 and 64
-		//	threads on servers, where the tree is limited by the memory bandwidth more than brute force. With 0.25, the tree was
-		//	not slower than brute force in any of these measurements
+		// Calculation time of a bound relative to the one of a candidate in the tree
 		const double bound_cost = 2.;
-		const double max_relative_cost = 0.25;
 		const int sample_size = 32;
 		const int num_queries = end_i - first_i;
 		const int num_ind_points = (int)chol_ip_cross_cov.rows();
@@ -1432,9 +1430,18 @@ namespace GPBoost {
 			//	be bounded
 			const bool use_kd_tree = dist_function == "correlation_Vecchia" &&
 				(re_comp->HasCovarianceRangeBox() || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
-			// The GPU compares all pairs of points for the other correlations and for the residual correlations, for which the CPU
-			//	uses a k-d tree or compares all pairs of points (the k-d trees of the correlations are faster than the GPU). The GPU
-			//	searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
+			// The residual correlations are searched with a k-d tree if it needs clearly fewer evaluations than brute force. On the
+			//	CPU, the ratio of the calculation times of the tree and of brute force was 1.1 to 2.1 times the ratio of the numbers
+			//	of evaluations with 6 threads on a laptop and 1.9 to 4.3 times with 16 and 64 threads on servers, where the tree is
+			//	limited by the memory bandwidth more than brute force. With 0.25, the tree was not slower than brute force in any of
+			//	these measurements
+			const bool residual_correlation_tree = residual_correlation && chol_fact_sigma_ip != nullptr &&
+				re_comp->HasCovarianceRangeBox();
+			const double max_relative_cost_tree_CPU = 0.25;
+			bool found_with_tree = false;
+			// The GPU compares all pairs of points for the other correlations and for the residual correlations if the tree is not
+			//	faster (the k-d trees of the correlations are faster than the GPU). The GPU searches the neighbors of the points from
+			//	'first_i_GPU' on, the CPU those of the points before
 			int first_i_GPU = num_data;
 			if (GPU_use && !use_kd_tree) {
 #ifdef USE_CUDA_GP
@@ -1442,7 +1449,17 @@ namespace GPBoost {
 				int half_integer_order = 0;
 				den_mat_t coords_scaled;
 				const int score_type = CorrelationScoreTypeGPU(*re_comp, coords, cov_pars_GPU, half_integer_order, coords_scaled);
-				if (score_type > 0) {
+				if (score_type > 0 && residual_correlation_tree) {
+					// With a GPU, the tree is used only if it needs at most 0.005 of the evaluations of brute force. With an RTX 4090
+					//	and 16 threads of an EPYC 7763, the tree was faster than the GPU below 0.006 to 0.011 at n = 10^6 and below 0.008
+					//	to 0.024 at n = 10^5 (space-time data with 520 inducing points, Matern with range 0.1), with an RTX 2080 Ti and
+					//	16 threads of a Xeon Gold 6252 below 0.022 to 0.036
+					const double max_relative_cost_tree_GPU = 0.005;
+					found_with_tree = FindResidualCorrelationNeighborsKdTree(coords, first_i, num_data, num_neighbors, num_candidates,
+						max_relative_cost_tree_GPU, corr_diag, chol_ip_cross_cov, *chol_fact_sigma_ip, *re_comp, start_at, save_distances,
+						neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
+				}
+				if (score_type > 0 && !found_with_tree) {
 					// the CPU searches the neighbors of the first points, which have few candidates
 					first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
 					const den_mat_t* coords_GPU = &coords;
@@ -1479,13 +1496,12 @@ namespace GPBoost {
 				FindCorrelationNeighborsKdTree(coords, num_data, num_neighbors, first_i, num_candidates, corr_diag, chol_ip_cross_cov,
 					re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
 			}
-			else {
+			else if (!found_with_tree) {
 				// the CPU searches the neighbors of the points before 'first_i_GPU'
-				bool found_with_tree = false;
-				if (residual_correlation && chol_fact_sigma_ip != nullptr && re_comp->HasCovarianceRangeBox()) {
+				if (residual_correlation_tree) {
 					found_with_tree = FindResidualCorrelationNeighborsKdTree(coords, first_i, first_i_GPU, num_neighbors, num_candidates,
-						corr_diag, chol_ip_cross_cov, *chol_fact_sigma_ip, *re_comp, start_at, save_distances, neighbors, dist_obs_neighbors,
-						check_has_duplicates, has_duplicates);
+						max_relative_cost_tree_CPU, corr_diag, chol_ip_cross_cov, *chol_fact_sigma_ip, *re_comp, start_at, save_distances,
+						neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
 				}
 				if (!found_with_tree) {
 					FindCorrelationNeighborsBruteForce(coords, first_i, first_i_GPU, num_neighbors, num_candidates, corr_diag, chol_ip_cross_cov,
