@@ -333,7 +333,8 @@ def test_save_and_load_model_round_trip(tmp_path):
 
 @pytest.mark.parametrize("maxit", [-999, 5])
 def test_new_fit_of_a_loaded_model_uses_the_saved_maxit(maxit, tmp_path):
-    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters
+    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters.
+    #   Further, its predictions and its log-likelihood remained those of the saved model
     group, y = _sim_grouped()
     gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")
     gp_model.fit(y=y, params={"maxit": maxit})
@@ -349,12 +350,20 @@ def test_new_fit_of_a_loaded_model_uses_the_saved_maxit(maxit, tmp_path):
     assert loaded._get_num_optim_iter() == gp_model._get_num_optim_iter()
     np.testing.assert_allclose(loaded.get_cov_pars(format_pandas=False), gp_model.get_cov_pars(format_pandas=False),
                                rtol=1e-10)
+    np.testing.assert_allclose(loaded.get_current_neg_log_likelihood(), gp_model.get_current_neg_log_likelihood(),
+                               rtol=1e-10)
+    group_test = np.array([0, 1, 2, -1])
+    pred_loaded = loaded.predict(group_data_pred=group_test, predict_var=True)
+    pred = gp_model.predict(group_data_pred=group_test, predict_var=True)
+    np.testing.assert_allclose(pred_loaded["mu"], pred["mu"], rtol=1e-8)
+    np.testing.assert_allclose(pred_loaded["var"], pred["var"], rtol=1e-8)
 
 
 def test_model_to_dict_round_trip():
     group, y = _sim_grouped()
     gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")
     gp_model.fit(y=y)
+    maxit = gp_model.params["maxit"]
     d = gp_model.model_to_dict(include_response_data=True)
     assert isinstance(d, dict) and len(d) > 0
 
@@ -363,6 +372,11 @@ def test_model_to_dict_round_trip():
     np.testing.assert_allclose(
         gp_model.predict(group_data_pred=group_test)["mu"],
         loaded.predict(group_data_pred=group_test)["mu"], rtol=1e-10)
+    # Loading set the maximal number of iterations in the dictionary to 0, and this was also the dictionary of the
+    #   parameters of the original model
+    assert d["params"]["maxit"] == maxit
+    assert gp_model.params["maxit"] == maxit
+    assert gpb.GPModel(model_dict=d).params["maxit"] == maxit
 
 
 def _sim_several_fe_predictors(n=200, n_groups=20, seed=11):

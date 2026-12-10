@@ -1438,7 +1438,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   })
 
   test_that("A new fit of a loaded model uses the saved maximal number of iterations", {
-    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters
+    # Loading a model fits it with maxit = 0, and a new fit of the loaded model did not estimate the parameters.
+    #   Further, its predictions and its log-likelihood remained those of the saved model
     y <- as.vector(Z1 %*% b1) + xi
     y_new <- 3 * y
     for (maxit in c(-999, 5)) {
@@ -1456,7 +1457,25 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_gt(gp_model_loaded$get_num_optim_iter(), 0)
       expect_equal(gp_model_loaded$get_num_optim_iter(), gp_model$get_num_optim_iter())
       expect_lt(sum(abs(gp_model_loaded$get_cov_pars() - gp_model$get_cov_pars())), TOLERANCE_STRICT)
+      expect_lt(abs(gp_model_loaded$get_current_neg_log_likelihood() - gp_model$get_current_neg_log_likelihood()),
+                TOLERANCE_STRICT)
+      pred_loaded <- predict(gp_model_loaded, group_data_pred = c(1, 2, 3, -1), predict_var = TRUE)
+      pred <- predict(gp_model, group_data_pred = c(1, 2, 3, -1), predict_var = TRUE)
+      expect_lt(sum(abs(pred_loaded$mu - pred$mu)), TOLERANCE_STRICT)
+      expect_lt(sum(abs(pred_loaded$var - pred$var)), TOLERANCE_STRICT)
     }
+  })
+
+  test_that("A fit with maxit = 0 returns the initial intercept", {
+    # The intercept that the fit calculates if no initial coefficients are given was not returned, and the coefficients
+    #   were uninitialized
+    y <- 5 + as.vector(Z1 %*% b1) + xi
+    capture.output( gp_model <- fitGPModel(group_data = group, y = y, X = X,
+                                           params = list(maxit = 0, init_cov_pars = c(0.5, 1),
+                                                         init_coef_aux_pars_from_iid_model = FALSE)), file = 'NUL')
+    expect_lt(sum(abs(as.vector(gp_model$get_coef()) - c(mean(y), 0))), TOLERANCE_STRICT)
+    pred <- predict(gp_model, group_data_pred = -1, X_pred = matrix(c(1, 0.5), nrow = 1))
+    expect_lt(abs(pred$mu - mean(y)), TOLERANCE_STRICT)
   })
 
 }

@@ -1459,9 +1459,10 @@ namespace GPBoost {
 			if (estimate_aux_pars_) {
 				num_cov_par_estimate += NumAuxPars();
 			}
-			// The optimization starts from the capped values: beyond a cap, the objective function does not change with a parameter
+			// The optimization starts from the capped values: beyond a cap, the objective function does not change with a parameter.
+			//	Initial values on a bound are only moved into the interior if the covariance parameters are estimated
 			vec_t init_cov_pars_capped = Eigen::Map<const vec_t>(init_cov_pars, num_cov_par_);
-			CapCovPars(init_cov_pars_capped, true);
+			CapCovPars(init_cov_pars_capped, learn_covariance_parameters && max_iter > 0);
 			vec_t cov_aux_pars = vec_t(num_cov_par_estimate);
 			cov_aux_pars.segment(0, num_cov_par_) = init_cov_pars_capped;
 			if (gauss_likelihood_) {
@@ -2251,6 +2252,12 @@ namespace GPBoost {
 						}
 					}
 				}//end scale_covariates_
+				// With max_iter = 0, the coefficients are their initial values, which have been calculated above if none are given
+				if (max_iter <= 0 && init_coef == nullptr) {
+					for (int i = 0; i < num_covariates_ * num_sets_fixed_effects_; ++i) {
+						optim_coef[i] = beta_[i];
+					}
+				}
 			}//end has_covariates_
 		}//end OptimLinRegrCoefCovPar
 

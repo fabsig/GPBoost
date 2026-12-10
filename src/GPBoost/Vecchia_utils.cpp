@@ -1404,13 +1404,14 @@ namespace GPBoost {
 					start_dim = 1;
 					dist_funct = 2;
 				}
-				else if (covfct.rfind("ar1_mf_", 0) == 0) {
-					cov_fct_shape = re_comp->CovFunctionShape();
-					dist_funct = 0;//the generic GPU kernel does not implement composite multifidelity covariances
-				}
-				else {
+				else if (covfct == "matern" || covfct == "matern_ard") {
 					cov_fct_shape = re_comp->CovFunctionShape();
 					dist_funct = 1;
+				}
+				else {
+					// the GPU kernel implements only the Matern and the 'space_time_gneiting' covariance functions
+					cov_fct_shape = re_comp->CovFunctionShape();
+					dist_funct = 0;
 				}
 				den_mat_t coords_unique_scaled;
 				if (covfct == "matern_ard") {
@@ -1423,7 +1424,9 @@ namespace GPBoost {
 				bool success = false;
 				if ((TwoNumbersAreEqual<double>(cov_fct_shape, 0.5) || TwoNumbersAreEqual<double>(cov_fct_shape, 1.5) || TwoNumbersAreEqual<double>(cov_fct_shape, 2.5)) && dist_funct != 0) {
 #ifdef USE_CUDA_GP
-					int cov_fct_shape_int = (int)(cov_fct_shape * 10);// faster to compare int than double on GPU
+					// faster to compare int than double on GPU. Rounded since nu of 'space_time_gneiting' is calculated from its
+					//	internal parameter and can be slightly smaller than 0.5 or 1.5
+					int cov_fct_shape_int = (int)std::lround(cov_fct_shape * 10);
 					double range_param = (covfct == "matern_ard") ? 1. : pars[1];
 					// the GPU needs the columns in one matrix, they are only copied if the view consists of two matrices
 					den_mat_t chol_ip_cross_cov_copy;

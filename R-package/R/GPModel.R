@@ -1406,6 +1406,8 @@ gpb.GPModel <- R6::R6Class(
         } else {
           self$fit(y = private$y_loaded_from_file, params = params, offset = model_list[["offset"]])
         }
+        # The call to 'fit' above has reset this, see the end of 'fit'
+        private$model_has_been_loaded_from_saved_file <- TRUE
         # Later fits use the saved maximal number of iterations and not the 0 of the call to 'fit' above
         self$set_optim_params(params = list(maxit = model_list[["params"]][["maxit"]]))
         # The parameters have not been estimated with the saved data if it has been replaced with
@@ -1518,6 +1520,9 @@ gpb.GPModel <- R6::R6Class(
         private$model_fitted <- TRUE
       }
       private$conditioning_data_has_been_set <- FALSE
+      # The predictions and the log-likelihood of a model that has been loaded from a file are now those of this fit
+      #   and no longer those of the saved model
+      private$model_has_been_loaded_from_saved_file <- FALSE
       return(invisible(self))
     },
     
