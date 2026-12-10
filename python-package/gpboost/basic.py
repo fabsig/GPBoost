@@ -5781,7 +5781,7 @@ class GPModel(object):
 
                     Spatio-temporal covariance function given in Eq. (16) of Gneiting (2002). 
                     Note that the first column in 'gp_coords' must correspond to the time dimension.
-                    This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100. Initial values of an estimated alpha, beta, or nu on a bound of its range (alpha = 1, beta = 0 or 1, nu >= 100) are moved into the interior with a warning.
+                    This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default.
                     You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the 'params' argument in either 
                     the 'fit' function of a 'gp_model' object or the 'set_optim_params' function prior to estimation.
 
@@ -5900,13 +5900,12 @@ class GPModel(object):
 
                     - "vecchia":
 
-                        Vecchia approximation; see Sigrist (2022, JMLR) for more details
-                        For "matern_space_time", "matern_space_time_estimate_shape", and the anisotropic ARD
-                        covariance functions ("matern_ard", "gaussian_ard", "matern_ard_estimate_shape"), neighbors
-                        are selected by absolute correlation, i.e., using distances in coordinates scaled by the
-                        range parameters, and they are redetermined during parameter estimation. For "space_time_gneiting" and
-                        "ar1_mf_<base>", neighbors are also selected by absolute correlation by default. Use
-                        gp_approx = "vecchia_euclidean" for Euclidean-distance selection.
+                        Vecchia approximation; see Sigrist (2022, JMLR) for more details.
+                        For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard",
+                        "matern_ard_estimate_shape", "space_time_gneiting", and "ar1_mf_<base>", neighbors are the points
+                        with the largest absolute correlations and are redetermined during parameter estimation. For
+                        "space_time_gneiting" and "ar1_mf_<base>", gp_approx = "vecchia_euclidean" selects the nearest
+                        neighbors in Euclidean distance instead.
 
                     - "full_scale_vecchia": 
                     
@@ -5983,13 +5982,11 @@ class GPModel(object):
             weights : list, numpy 1-D array, pandas Series / one-column DataFrame or None, optional (default=None)
                 Sample weights. For a Gaussian likelihood, the error variance ("nugget") for observation ``i`` is
                 divided by ``weights[i]``. For non-Gaussian likelihoods, the conditional log-likelihood
-                contribution of observation ``i`` is multiplied by ``weights[i]``. Consequently, weights
-                affect the estimation of both random and fixed effects. Note that a Gaussian likelihood is
-                calculated via the Laplace approximation when ``gp_approx = "vecchia_latent"``, when
+                contribution of observation ``i`` is multiplied by ``weights[i]``. Note that a Gaussian likelihood
+                is calculated via the Laplace approximation when ``gp_approx = "vecchia_latent"``, when
                 ``likelihood = "gaussian_latent"``, and when grouped random effects are combined with a
                 Vecchia-approximated Gaussian process. In these cases, the weights act as for a non-Gaussian
-                likelihood, i.e., the Gaussian log-likelihood contribution of observation ``i`` is multiplied
-                by ``weights[i]`` instead of the error variance being divided by it.
+                likelihood.
             additional_likelihood_data : numpy array, pandas DataFrame / Series, 1-D list or None, optional (default=None)
                 Observation-level data that some likelihoods require in addition to the response variable ``y``
                 (one row per data point). Currently, this is only used by the joint Tweedie likelihoods

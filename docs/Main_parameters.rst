@@ -231,7 +231,7 @@ Model specification parameters
 
          - Note that the first column in ``gp_coords`` must correspond to the time dimension
 
-         - This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. The estimated nu is at most 100. Initial values of an estimated alpha, beta, or nu on a bound of its range (alpha = 1, beta = 0 or 1, nu >= 100) are moved into the interior with a warning. You can disable the estimation of some of these parameter using the ``estimate_cov_par_index`` argument of the ``params`` argument in either the ``fit`` function of a ``gp_model`` object or the ``set_optim_params`` function prior to estimation
+         - This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. You can disable the estimation of some of these parameter using the ``estimate_cov_par_index`` argument of the ``params`` argument in either the ``fit`` function of a ``gp_model`` object or the ``set_optim_params`` function prior to estimation
 
       - ``matern_ard``: Anisotropic Matern covariance function with Automatic Relevance Determination (ARD), i.e., with a different range parameter for every coordinate of ``gp_coords``
 
@@ -326,9 +326,7 @@ Model specification parameters
 
       - ``vecchia`` : Vecchia approximation; see Sigrist (2022, JMLR) for more details
 
-         - For ``matern_space_time``, ``matern_space_time_estimate_shape``, and the anisotropic ARD covariance functions (``matern_ard``, ``gaussian_ard``, ``matern_ard_estimate_shape``), neighbors are selected according to the largest absolute correlations, i.e., using distances in coordinates scaled by the range parameters, and they are redetermined during parameter estimation.
-
-         - For ``space_time_gneiting`` and ``ar1_mf_<base>``, neighbors are also selected according to the largest absolute correlations by default. Use gp_approx = ``vecchia_euclidean`` for Euclidean-distance selection.
+         - For ``matern_space_time``, ``matern_space_time_estimate_shape``, ``matern_ard``, ``gaussian_ard``, ``matern_ard_estimate_shape``, ``space_time_gneiting``, and ``ar1_mf_<base>``, neighbors are the points with the largest absolute correlations and are redetermined during parameter estimation. For ``space_time_gneiting`` and ``ar1_mf_<base>``, ``gp_approx = "vecchia_euclidean"`` selects the nearest neighbors in Euclidean distance instead.
 
       - ``full_scale_vecchia`` : Vecchia-inducing points full-scale (VIF) approximation; see Gyger, Furrer, and Sigrist (2026, JMLR) for more details 
 
@@ -344,7 +342,7 @@ Model specification parameters
 
 -  ``weights`` : one dimensional array (vector) with numeric data or Null, (default = Null)
 
-   -  Sample weights. For a Gaussian likelihood, the error variance ("nugget") for observation ``i`` is divided by ``weights[i]``. For non-Gaussian likelihoods, the conditional log-likelihood contribution of observation ``i`` is multiplied by ``weights[i]``. Consequently, weights affect the estimation of both random and fixed effects. Note that a Gaussian likelihood is calculated via the Laplace approximation when ``gp_approx = "vecchia_latent"``, when ``likelihood = "gaussian_latent"``, and when grouped random effects are combined with a Vecchia-approximated Gaussian process. In these cases, the weights act as for a non-Gaussian likelihood, i.e., the Gaussian log-likelihood contribution of observation ``i`` is multiplied by ``weights[i]`` instead of the error variance being divided by it.
+   -  Sample weights. For a Gaussian likelihood, the error variance ("nugget") for observation ``i`` is divided by ``weights[i]``. For non-Gaussian likelihoods, the conditional log-likelihood contribution of observation ``i`` is multiplied by ``weights[i]``. Note that a Gaussian likelihood is calculated via the Laplace approximation when ``gp_approx = "vecchia_latent"``, when ``likelihood = "gaussian_latent"``, and when grouped random effects are combined with a Vecchia-approximated Gaussian process. In these cases, the weights act as for a non-Gaussian likelihood.
 
 -  ``additional_likelihood_data`` : one or two dimensional array (vector or matrix) with numeric data or Null, (default = Null)
 
