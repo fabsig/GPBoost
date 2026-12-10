@@ -14,6 +14,7 @@
 #include <GPBoost/sparse_matrix_utils.h>
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/bessel_k.h>
+#include <GPBoost/kd_tree.h>
 
 #include <string>
 #include <set>
@@ -1192,6 +1193,122 @@ namespace GPBoost {
 			}
 			return sigma;
 		}//end CalculateCovarianceOneEntry
+
+		/*!
+		* \brief Covariance of two points at a given distance for the covariance functions for which
+		*		'CorrelationDecreasesWithScaledDistance' holds, as in 'CalculateCovarianceOneEntry'. The distance is
+		*		calculated from the scaled coordinates if 'UseScaledCoordinates'
+		* \param dist Distance
+		* \param pars Vector with covariance parameters
+		*/
+		double CovarianceAtDistance(double dist,
+			const vec_t& pars) const {
+			const double shape = IsMaternWithEstimatedShape() ? pars[num_cov_par_ - 1] : 0.;
+			const double range = is_isotropic_ ? pars[1] : 1.;
+			return CovFct_dist_(dist, pars[0], range, shape);
+		}
+
+		/*!
+		* \brief Returns true if the smallest and the largest covariance of a point and the points of an axis-parallel box are
+		*		available. k-d trees then find the points with the largest correlations and residual correlations exactly (see
+		*		'Vecchia_utils.cpp'). A covariance function is added here together with its cases in 'CovarianceRangeBox',
+		*		'AbsoluteCovarianceUpperBoundBox', 'CovarianceOfCoordinates', and 'NeighborSearchCoordinateScales'
+		*/
+		bool HasCovarianceRangeBox() const {
+			return(cov_fct_type_ == "space_time_gneiting" || CorrelationDecreasesWithScaledDistance(cov_fct_type_));
+		}
+
+		/*!
+		* \brief Smallest and largest covariance of a point and the points of an axis-parallel box, for the covariance functions
+		*		of 'HasCovarianceRangeBox'. The coordinates are scaled if 'UseScaledCoordinates'. The searches allow for rounding
+		*		errors relative to the bounds (plain correlations) and to the largest variance (residual correlations). This
+		*		suffices for covariances that are calculated without cancellation. A covariance that is a difference of larger terms
+		*		(e.g., 'hurst') needs bounds that are widened by its own rounding errors
+		* \param point Coordinates of the point
+		* \param lower Smallest coordinates of the box
+		* \param upper Largest coordinates of the box
+		* \param dim Number of coordinates
+		* \param pars Vector with covariance parameters
+		* \param[out] cov_min Smallest covariance
+		* \param[out] cov_max Largest covariance
+		*/
+		void CovarianceRangeBox(const double* point,
+			const double* lower,
+			const double* upper,
+			int dim,
+			const vec_t& pars,
+			double& cov_min,
+			double& cov_max) const {
+			if (cov_fct_type_ == "space_time_gneiting") {
+				double dist_time_min;
+				double dist_time_max;
+				SpaceTimeGneitingTimeLagsBox(point, lower, upper, dist_time_min, dist_time_max);
+				const double dist_space_min = std::sqrt(KdTree::BoxSquaredDistance(lower + 1, upper + 1, point + 1, dim - 1));
+				const double dist_space_max = std::sqrt(KdTree::BoxFarthestSquaredDistance(lower + 1, upper + 1, point + 1, dim - 1));
+				cov_max = SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min, pars);
+				// the time lags in the two factors are exchanged compared to the upper bound
+				cov_min = SpaceTimeGneitingCovarianceSeparateTimeLags(dist_time_max, dist_time_min, dist_space_max, pars);
+			}
+			else {
+				cov_max = CovarianceAtDistance(std::sqrt(KdTree::BoxSquaredDistance(lower, upper, point, dim)), pars);
+				cov_min = CovarianceAtDistance(std::sqrt(KdTree::BoxFarthestSquaredDistance(lower, upper, point, dim)), pars);
+			}
+		}
+
+		/*!
+		* \brief Upper bound of the absolute covariance of a point and the points of an axis-parallel box, see 'CovarianceRangeBox'
+		*/
+		double AbsoluteCovarianceUpperBoundBox(const double* point,
+			const double* lower,
+			const double* upper,
+			int dim,
+			const vec_t& pars) const {
+			if (cov_fct_type_ == "space_time_gneiting") {
+				// the covariance is positive
+				double dist_time_min;
+				double dist_time_max;
+				SpaceTimeGneitingTimeLagsBox(point, lower, upper, dist_time_min, dist_time_max);
+				const double dist_space_min = std::sqrt(KdTree::BoxSquaredDistance(lower + 1, upper + 1, point + 1, dim - 1));
+				return SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min, pars);
+			}
+			double cov_min;
+			double cov_max;
+			CovarianceRangeBox(point, lower, upper, dim, pars, cov_min, cov_max);
+			return std::max(std::abs(cov_min), std::abs(cov_max));
+		}
+
+		/*!
+		* \brief Covariance of two points for the covariance functions of 'HasCovarianceRangeBox', with the operations of
+		*		'CalculateCovarianceOneEntry' but for coordinates that are already scaled if 'UseScaledCoordinates'
+		*/
+		double CovarianceOfCoordinates(const vec_t& coords1,
+			const vec_t& coords2,
+			const vec_t& pars) const {
+			if (cov_calculated_based_on_coords_) {
+				return CovFct_coords_vec_(coords1, coords2, pars);
+			}
+			return CovarianceAtDistance((coords2 - coords1).lpNorm<2>(), pars);
+		}
+
+		/*!
+		* \brief Factors that make the coordinates (scaled if 'UseScaledCoordinates') comparable for the choice of the split
+		*		coordinates of k-d trees, for the covariance functions of 'HasCovarianceRangeBox': one over the distance in a
+		*		coordinate at which the correlation falls to 0.5. Empty if the coordinates are comparable as they are. With
+		*		coordinates in their own units, the searches evaluated several times more points and bounds for 'space_time_gneiting'
+		* \param dim Number of coordinates
+		* \param pars Vector with covariance parameters
+		*/
+		std::vector<double> NeighborSearchCoordinateScales(int dim,
+			const vec_t& pars) const {
+			std::vector<double> scales;
+			if (cov_fct_type_ == "space_time_gneiting") {
+				const double time_half = HalfValueDistance([&](double u) { return SpaceTimeGneitingCovarianceUpperBound(u, 0., 0., pars); });
+				const double space_half = HalfValueDistance([&](double h) { return SpaceTimeGneitingCovarianceUpperBound(0., 0., h, pars); });
+				scales.assign(dim, 1. / space_half);
+				scales[0] = 1. / time_half;
+			}
+			return scales;
+		}
 
 		/*!
 		* \brief Multiply covariance matrix element-wise with Wendland correlation tapering function
@@ -3015,26 +3132,82 @@ namespace GPBoost {
 			double dist_time_max,
 			double dist_space_min,
 			const vec_t& pars) const {
+			return SpaceTimeGneitingCovarianceSeparateTimeLags(dist_time_min, dist_time_max, dist_space_min, pars);
+		}
+
+		/*!
+		* \brief Smallest and largest time lag of a point and the points of an axis-parallel box, with the time as first coordinate
+		*/
+		static void SpaceTimeGneitingTimeLagsBox(const double* point,
+			const double* lower,
+			const double* upper,
+			double& dist_time_min,
+			double& dist_time_max) {
+			dist_time_min = 0.;
+			if (point[0] < lower[0]) {
+				dist_time_min = lower[0] - point[0];
+			}
+			else if (point[0] > upper[0]) {
+				dist_time_min = point[0] - upper[0];
+			}
+			dist_time_max = std::max(std::abs(point[0] - lower[0]), std::abs(point[0] - upper[0]));
+		}
+
+		/*!
+		* \brief Distance at which a function of the distance that decreases from its value at zero falls to half of this value, found
+		*		by bisection. It is 2^60 if the function does not fall below half of its value at zero up to this distance
+		*/
+		template <class Function>
+		static double HalfValueDistance(const Function& function) {
+			const double half = function(0.) / 2.;
+			double lower = 0.;
+			double upper = 1.;
+			for (int it = 0; it < 60 && function(upper) > half; ++it) {
+				lower = upper;
+				upper *= 2.;
+			}
+			for (int it = 0; it < 60; ++it) {
+				const double middle = (lower + upper) / 2.;
+				if (function(middle) > half) {
+					lower = middle;
+				}
+				else {
+					upper = middle;
+				}
+			}
+			return upper;
+		}
+
+		/*!
+		* \brief 'space_time_gneiting' covariance sigma2 / psi(u)^(delta + beta d / 2) * M(c h / psi(v)^(beta / 2)) with the time lag
+		*		u in the factor and v in the argument of the Matern correlation M. For two points, u and v both equal their time lag
+		* \param pars Parameters in the following order: sigma2, a, c, alpha, nu, beta, delta, with the internal parameters of alpha, nu, and
+		*		beta (see 'GneitingUnitParFromInternal' and 'GneitingNuFromInternal')
+		*/
+		double SpaceTimeGneitingCovarianceSeparateTimeLags(double dist_time_factor,
+			double dist_time_argument,
+			double dist_space,
+			const vec_t& pars) const {
 			const double alpha = GneitingUnitParFromInternal(pars[3]), nu = GneitingNuFromInternal(pars[4]), beta = GneitingUnitParFromInternal(pars[5]);
-			const double psi_min = pars[1] * std::pow(dist_time_min, 2 * alpha) + 1.;
-			const double psi_max = pars[1] * std::pow(dist_time_max, 2 * alpha) + 1.;
-			const double scaled_dist_min = pars[2] * dist_space_min / std::pow(psi_max, beta / 2.);
-			double matern_correlation_max = 1.;
+			const double psi_factor = pars[1] * std::pow(dist_time_factor, 2 * alpha) + 1.;
+			const double psi_argument = pars[1] * std::pow(dist_time_argument, 2 * alpha) + 1.;
+			const double scaled_dist = pars[2] * dist_space / std::pow(psi_argument, beta / 2.);
+			double matern_correlation = 1.;
 			if (TwoNumbersAreEqual<double>(nu, 0.5)) {
-				matern_correlation_max = CovarianceMaternShape0_5(scaled_dist_min, 1., 1.);
+				matern_correlation = CovarianceMaternShape0_5(scaled_dist, 1., 1.);
 			}
 			else if (TwoNumbersAreEqual<double>(nu, 1.5)) {
-				matern_correlation_max = CovarianceMaternShape1_5(scaled_dist_min, 1., 1.);
+				matern_correlation = CovarianceMaternShape1_5(scaled_dist, 1., 1.);
 			}
 			else if (TwoNumbersAreEqual<double>(nu, 2.5)) {
-				matern_correlation_max = CovarianceMaternShape2_5(scaled_dist_min, 1., 1.);
+				matern_correlation = CovarianceMaternShape2_5(scaled_dist, 1., 1.);
 			}
-			else if (scaled_dist_min > 0.) {
-				matern_correlation_max = MaternCorrelationGeneralShape(scaled_dist_min, nu);
+			else if (scaled_dist > 0.) {
+				matern_correlation = MaternCorrelationGeneralShape(scaled_dist, nu);
 			}
 			const int dim_space = dim_coordinates_ - 1;
-			return(pars[0] / std::pow(psi_min, pars[6] + beta * dim_space / 2.) * matern_correlation_max);
-		}// end SpaceTimeGneitingCovarianceUpperBound
+			return(pars[0] / std::pow(psi_factor, pars[6] + beta * dim_space / 2.) * matern_correlation);
+		}// end SpaceTimeGneitingCovarianceSeparateTimeLags
 
 		/*!
 		* \brief Calculate gradient of space-time covariance function in Eq. (16) of Gneiting (2002)

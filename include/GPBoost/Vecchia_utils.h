@@ -183,6 +183,8 @@ namespace GPBoost {
 	* \param num_data Number of observations
 	* \param num_neighbors Maximal number of neighbors
 	* \param chol_ip_cross_cov inverse of Cholesky factor of inducing point matrix times cross covariance: Sigma_ip^-1/2 Sigma_cross_cov
+	* \param chol_fact_sigma_ip Cholesky factor of the inducing point matrix with which 'chol_ip_cross_cov' is calculated, for the
+	*		k-d tree search of the neighbors with the largest residual correlations, or nullptr
 	* \param vecchia_neighbor_selection The way how neighbors are selected
 	* \param re_comps_vecchia_cluster_i Container that collects the individual component models
 	* \param[out] neighbors Vector with indices of neighbors for every observations (length = num_data - start_at)
@@ -201,6 +203,7 @@ namespace GPBoost {
 		int num_data,
 		int num_neighbors,
 		const ColumnBlocksView& chol_ip_cross_cov,
+		const chol_den_mat_t* chol_fact_sigma_ip,
 		const string_t& vecchia_neighbor_selection,
 		std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
 		std::vector<std::vector<int>>& neighbors,
@@ -366,6 +369,7 @@ namespace GPBoost {
 	* \param gauss_likelihood If true, the response variables have a Gaussian likelihood, otherwise not
 	* \param gp_approx Gaussian process approximation
 	* \param chol_ip_cross_cov inverse of Cholesky factor of inducing point matrix times cross covariance : Sigma_ip ^ -1 / 2 Sigma_cross_cov
+	* \param chol_fact_sigma_ip Cholesky factor of the inducing point matrix with which 'chol_ip_cross_cov' is calculated, or nullptr
 	* \param[out] dist_obs_neighbors Distances needed for the Vecchia approximation : distances between locations and their neighbors(length = num_data - start_at)
 	* \param[out] dist_between_neighbors Distances needed for the Vecchia approximation : distances between all neighbors(length = num_data - start_at)
 	* \param[out] z_outer_z_obs_neighbors_cluster_i Outer product of covariate vector at observations and neighbors with itself for random coefficients (only changed if there are random coefficient GPs)
@@ -383,6 +387,7 @@ namespace GPBoost {
 		bool gauss_likelihood,
 		string_t& gp_approx,
 		const den_mat_t& chol_ip_cross_cov,
+		const chol_den_mat_t* chol_fact_sigma_ip,
 		std::vector<den_mat_t>& dist_obs_neighbors_cluster_i,
 		std::vector<den_mat_t>& dist_between_neighbors_cluster_i,
 		std::vector<std::vector<den_mat_t>>& z_outer_z_obs_neighbors_cluster_i,

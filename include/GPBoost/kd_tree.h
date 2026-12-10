@@ -74,11 +74,16 @@ namespace GPBoost {
 		* \param dim Number of coordinates of a point
 		* \param point_indices Indices of the points, which are compared with the bound and returned as neighbors (length
 		*		'num_points'). If nullptr, the indices are 0, ..., num_points - 1
+		* \param split_scales Factors of the coordinates (length 'dim'): a node is split at the median of the coordinate
+		*		whose extent times its factor is largest. If nullptr, all factors are one
+		* \param leaf_size Number of points up to which a node is not split
 		*/
 		KdTree(const double* coords,
 			int num_points,
 			int dim,
-			const int* point_indices = nullptr);
+			const int* point_indices = nullptr,
+			const double* split_scales = nullptr,
+			int leaf_size = 16);
 
 		/*!
 		* \brief Finds the k nearest neighbors of a point, i.e., the points with the smallest squared distances, see 'FindSmallestScores'
@@ -122,6 +127,53 @@ namespace GPBoost {
 			}
 		}
 
+		int NumNodes() const {
+			return (int)nodes_.size();
+		}
+
+		/*! \brief True if a node has no children. The children of a node have larger numbers than the node */
+		bool IsLeaf(int node) const {
+			return nodes_[node].left < 0;
+		}
+
+		int LeftChild(int node) const {
+			return nodes_[node].left;
+		}
+
+		int RightChild(int node) const {
+			return nodes_[node].right;
+		}
+
+		/*! \brief Number of points of a node */
+		int NodeSize(int node) const {
+			return nodes_[node].end - nodes_[node].begin;
+		}
+
+		/*! \brief Indices of the points of a node (length 'NodeSize(node)') */
+		const int* NodePoints(int node) const {
+			return &index_[nodes_[node].begin];
+		}
+
+		/*! \brief Coordinates of the points of a node, one point after another ('NodeSize(node)' x dim, row-major) */
+		const double* NodeCoords(int node) const {
+			return &coords_[(std::size_t)nodes_[node].begin * dim_];
+		}
+
+		/*! \brief Smallest index of the points of a node */
+		int NodeSmallestIndex(int node) const {
+			return nodes_[node].min_index;
+		}
+
+		/*! \brief Smallest coordinates of the points of a node */
+		const double* BoxLower(int node) const {
+			return &box_lower_[(std::size_t)node * dim_];
+		}
+
+		/*! \brief Largest coordinates of the points of a node */
+		const double* BoxUpper(int node) const {
+			return &box_upper_[(std::size_t)node * dim_];
+		}
+
 		/*!
 		* \brief Lower bound of the squared distances of a query point to the points in a box. It is calculated with the same
 		*		operations as 'SquaredDistance' for the point of the box that is nearest to the query point and is thus not
@@ -146,6 +198,26 @@ namespace GPBoost {
 			return squared_distance;
 		}
 
+		/*!
+		* \brief Upper bound of the squared distances of a query point to the points in a box, calculated with the same
+		*		operations as 'SquaredDistance' for the corner of the box that is farthest from the query point
+		*/
+		static double BoxFarthestSquaredDistance(const double* lower,
+			const double* upper,
+			const double* query,
+			int dim) {
+			double squared_distance = 0.;
+			for (int k = 0; k < dim; ++k) {
+				double farthest = lower[k];
+				if (upper[k] - query[k] > query[k] - lower[k]) {
+					farthest = upper[k];
+				}
+				const double diff = farthest - query[k];
+				squared_distance += diff * diff;
+			}
+			return squared_distance;
+		}
+
 	private:
 		struct Node {
 			/*! \brief Range of the points of the node in 'index_' and 'coords_' */
@@ -157,8 +229,6 @@ namespace GPBoost {
 			/*! \brief Smallest index of the points of the node */
 			int min_index;
 		};
-		/*! \brief Number of points up to which a node is not split */
-		static constexpr int LEAF_SIZE_ = 16;
 		int dim_;
 		std::vector<Node> nodes_;
 		/*! \brief Bounding boxes of the nodes: smallest and largest coordinates (num_nodes x dim, row-major) */

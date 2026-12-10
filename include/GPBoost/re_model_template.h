@@ -4316,7 +4316,7 @@ namespace GPBoost {
 						if (re_comp_gp_clus0->RedetermineVecchiaNeighborsInTransformedSpace() || vecchia_neighbor_selection_ == "correlation") {//determine nearest neighbors when using correlation-based approach
 							UpdateNearestNeighbors(re_comps_vecchia_cluster_i, nearest_neighbors_cluster_i,
 								entries_init_B_cluster_i, num_neighbors_pred_, vecchia_neighbor_selection_, rng_,
-								has_duplicates_coords_, false, gauss_likelihood_, gp_approx_, chol_ip_cross_cov_unused,
+								has_duplicates_coords_, false, gauss_likelihood_, gp_approx_, chol_ip_cross_cov_unused, nullptr,
 								dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, z_outer_z_obs_neighbors_cluster_i,
 								save_distances_isotropic_cov_fct_Vecchia_, GPU_use_);
 							nearest_neighbors_determined = true;
@@ -4534,7 +4534,7 @@ namespace GPBoost {
 						if (re_comp_gp_clus0->RedetermineVecchiaNeighborsInTransformedSpace() || vecchia_neighbor_selection_ == "residual_correlation") {//determine nearest neighbors when using correlation-based approach
 							UpdateNearestNeighbors(re_comps_vecchia_cluster_i, nearest_neighbors_cluster_i,
 								entries_init_B_cluster_i, num_neighbors_pred_, vecchia_neighbor_selection_, rng_,
-								has_duplicates_coords_, false, gauss_likelihood_, gp_approx_, chol_ip_cross_cov_pred,
+								has_duplicates_coords_, false, gauss_likelihood_, gp_approx_, chol_ip_cross_cov_pred, &chol_fact_sigma_ip_pred,
 								dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, z_outer_z_obs_neighbors_cluster_i,
 								save_distances_isotropic_cov_fct_Vecchia_, GPU_use_);
 							nearest_neighbors_determined = true;
@@ -6499,6 +6499,7 @@ namespace GPBoost {
 							UpdateNearestNeighbors(re_comps_vecchia_[cluster_i][igp], nearest_neighbors_[cluster_i][igp],
 								entries_init_B_[cluster_i][igp], num_neighbors_, vecchia_neighbor_selection_, rng_,
 								has_duplicates_coords_, true, gauss_likelihood_, gp_approx_, GetForCluster(chol_ip_cross_cov_, cluster_i, 0),
+								&GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
 								dist_obs_neighbors_[cluster_i][0], dist_between_neighbors_[cluster_i][0], z_outer_z_obs_neighbors_[cluster_i][igp],
 								save_distances_isotropic_cov_fct_Vecchia_, GPU_use_);
 							nearest_neighbors_determined_ = true;

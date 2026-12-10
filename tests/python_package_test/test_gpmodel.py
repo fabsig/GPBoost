@@ -208,6 +208,37 @@ def test_predict_for_a_cluster_without_observed_data(gp_approx, kwargs, determin
     if deterministic:
         np.testing.assert_allclose(pred["var"][~is_new], pred_obs["var"], atol=1e-10)
 
+
+@pytest.mark.parametrize("cov_function,kwargs,cov_pars", [
+    ("space_time_gneiting", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 1.5, 0.9, 0.1]),
+    ("matern", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05]),
+    ("matern_ard", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05, 0.1, 0.15]),
+])
+def test_vif_residual_correlation_neighbors_of_many_and_few_prediction_points(cov_function, kwargs, cov_pars):
+    # The neighbors with the largest residual correlations are found with a k-d tree for these 500 prediction points and
+    # with brute force for fewer than 128 points. With neighbors among the observed points only, the predictions do not
+    # depend on the other prediction points
+    rng = np.random.default_rng(3)
+    if cov_function == "space_time_gneiting":
+        locations = rng.uniform(size=(150, 2))
+        coords = np.column_stack([np.repeat(np.arange(1., 21.), 150), np.tile(locations, (20, 1))])
+        coords_pred = np.column_stack([rng.integers(1, 22, size=500), rng.uniform(size=(500, 2))])
+    else:
+        dim = 3 if cov_function == "matern_ard" else 2
+        coords = rng.uniform(size=(3000, dim))
+        coords_pred = rng.uniform(size=(500, dim))
+    y = rng.normal(size=len(coords))
+    cov_pars = np.array(cov_pars)
+    gp_model = gpb.GPModel(gp_coords=coords, cov_function=cov_function,
+                           gp_approx="full_scale_vecchia_correlation_based", num_ind_points=20, num_neighbors=20,
+                           **kwargs)
+    pred = gp_model.predict(y=y, gp_coords_pred=coords_pred, cov_pars=cov_pars, predict_var=True)
+    for first in range(0, 500, 100):
+        pred_part = gp_model.predict(y=y, gp_coords_pred=coords_pred[first:first + 100], cov_pars=cov_pars,
+                                     predict_var=True)
+        np.testing.assert_allclose(pred["mu"][first:first + 100], pred_part["mu"], rtol=1e-10, atol=1e-12)
+        np.testing.assert_allclose(pred["var"][first:first + 100], pred_part["var"], rtol=1e-10)
+
 @pytest.mark.parametrize("likelihood", ["bernoulli_probit", "poisson", "gamma"])
 def test_non_gaussian_likelihoods(likelihood):
     # these run the Laplace approximation, i.e. the mode finding

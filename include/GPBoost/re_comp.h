@@ -1535,11 +1535,38 @@ namespace GPBoost {
 			return cov_function_->CalculateCovarianceOneEntry(dist, coords, coords_pred, this->cov_pars_);
 		}
 
-		/*! \brief See 'CovFunction::SpaceTimeGneitingCovarianceUpperBound' */
-		double SpaceTimeGneitingCovarianceUpperBound(double dist_time_min,
-			double dist_time_max,
-			double dist_space_min) const {
-			return cov_function_->SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min, this->cov_pars_);
+		/*! \brief See 'CovFunction::HasCovarianceRangeBox' */
+		bool HasCovarianceRangeBox() const {
+			return cov_function_->HasCovarianceRangeBox();
+		}
+
+		/*! \brief See 'CovFunction::CovarianceRangeBox' */
+		void CovarianceRangeBox(const double* point,
+			const double* lower,
+			const double* upper,
+			int dim,
+			double& cov_min,
+			double& cov_max) const {
+			cov_function_->CovarianceRangeBox(point, lower, upper, dim, this->cov_pars_, cov_min, cov_max);
+		}
+
+		/*! \brief See 'CovFunction::AbsoluteCovarianceUpperBoundBox' */
+		double AbsoluteCovarianceUpperBoundBox(const double* point,
+			const double* lower,
+			const double* upper,
+			int dim) const {
+			return cov_function_->AbsoluteCovarianceUpperBoundBox(point, lower, upper, dim, this->cov_pars_);
+		}
+
+		/*! \brief See 'CovFunction::CovarianceOfCoordinates' */
+		double CovarianceOfCoordinates(const vec_t& coords1,
+			const vec_t& coords2) const {
+			return cov_function_->CovarianceOfCoordinates(coords1, coords2, this->cov_pars_);
+		}
+
+		/*! \brief See 'CovFunction::NeighborSearchCoordinateScales' */
+		std::vector<double> NeighborSearchCoordinateScales(int dim) const {
+			return cov_function_->NeighborSearchCoordinateScales(dim, this->cov_pars_);
 		}
 
 		/*! \brief See 'CovFunction::AR1CorrelationDecreasesWithSpatialDistance' */

@@ -255,5 +255,45 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                         num_ind_points = 20, num_neighbors = 10, vecchia_ordering = "none"), file='NUL')
     expect_true(is.finite(gp_model$neg_log_likelihood(cov_pars = c(0.2, 1, 0.3), y = y)))
   })
-  
+
+  test_that("VIF with residual-correlation-based neighbors found with a k-d tree ", {
+    # For these data, the neighbors with the largest residual correlations of the observed points and of the 500
+    # prediction points are found with a k-d tree, and the ones of fewer than 128 prediction points with brute force.
+    # The expected likelihoods are calculated with brute force. With neighbors among the observed points only, the
+    # predictions do not depend on the other prediction points
+    n_loc <- 150
+    n_times <- 20
+    locations <- matrix(sim_rand_unif(n = 2 * n_loc, init_c = 0.43), ncol = 2)
+    coords_space_time <- cbind(rep(1:n_times, each = n_loc), locations[rep(1:n_loc, n_times), ])
+    coords_pred_space_time <- cbind(1 + floor((n_times + 1) * sim_rand_unif(n = 500, init_c = 0.62)),
+                                    matrix(sim_rand_unif(n = 1000, init_c = 0.71), ncol = 2))
+    coords_2d <- matrix(sim_rand_unif(n = 6000, init_c = 0.38), ncol = 2)
+    coords_2d[2:30, ] <- rep(coords_2d[1, ], each = 29)
+    coords_3d <- matrix(sim_rand_unif(n = 9000, init_c = 0.52), ncol = 3)
+    settings <- list(
+      list(coords = coords_space_time, coords_pred = coords_pred_space_time, cov_function = "space_time_gneiting",
+           ind_points_selection = "space_time_kmeans++", cov_pars = c(0.1, 1, 0.5, 80, 0.5, 1.5, 0.9, 0.1), nll = 5085.8791109143),
+      list(coords = coords_2d, coords_pred = matrix(sim_rand_unif(n = 1000, init_c = 0.11), ncol = 2), cov_function = "matern",
+           ind_points_selection = "kmeans++", cov_pars = c(0.1, 1, 0.05), nll = 10461.8314535977),
+      list(coords = coords_3d, coords_pred = matrix(sim_rand_unif(n = 1500, init_c = 0.19), ncol = 3), cov_function = "matern_ard",
+           ind_points_selection = "kmeans++", cov_pars = c(0.1, 1, 0.05, 0.1, 0.15), nll = 6951.8523185598)
+    )
+    for (setting in settings) {
+      y <- qnorm(sim_rand_unif(n = nrow(setting$coords), init_c = 0.27))
+      capture.output( gp_model <- GPModel(gp_coords = setting$coords, cov_function = setting$cov_function, cov_fct_shape = 1.5,
+                                          gp_approx = "full_scale_vecchia_correlation_based", num_ind_points = 20, num_neighbors = 20,
+                                          ind_points_selection = setting$ind_points_selection), file='NUL')
+      nll <- gp_model$neg_log_likelihood(cov_pars = setting$cov_pars, y = y)
+      expect_lt(abs(nll - setting$nll), relax_tolerance_nll(TOLERANCE_STRICT))
+      pred <- predict(gp_model, y = y, gp_coords_pred = setting$coords_pred, cov_pars = setting$cov_pars, predict_var = TRUE)
+      for (first in seq(1, 500, by = 100)) {
+        ind <- first:(first + 99)
+        pred_part <- predict(gp_model, y = y, gp_coords_pred = setting$coords_pred[ind, ], cov_pars = setting$cov_pars,
+                             predict_var = TRUE)
+        expect_lt(max(abs(pred$mu[ind] - pred_part$mu)), 1e-10)
+        expect_lt(max(abs(pred$var[ind] - pred_part$var)), 1e-10)
+      }
+    }
+  })
+
 }

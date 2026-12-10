@@ -154,11 +154,12 @@ namespace GPBoost {
 
 	/*!
 	* \brief Neighbors with the largest correlations of the points first_i, ..., num_data - 1 among the points j < min(i, num_candidates),
-	*		searched with k-d trees. For 'space_time_gneiting', one tree over the time and the spatial coordinates is searched with an
-	*		upper bound of the correlations of the points in a box. For an 'ar1_mf_' covariance function whose absolute correlation
-	*		decreases with the spatial distance for every pair of fidelity levels, the neighbors are among the 'num_neighbors' nearest
-	*		points in space of every fidelity level. The neighbors are sorted by increasing correlation distance (see
-	*		'CorrelationDistance') and, for equal distances, by increasing index
+	*		searched with k-d trees. For a covariance function with 'HasCovarianceRangeBox', one tree over the coordinates (with the
+	*		split coordinates of 'NeighborSearchCoordinateScales') is searched with an upper bound of the correlations of the points
+	*		in a box. For an 'ar1_mf_' covariance function whose absolute correlation decreases with the spatial distance for every
+	*		pair of fidelity levels, the neighbors are among the 'num_neighbors' nearest points in space of every fidelity level.
+	*		The neighbors are sorted by increasing correlation distance (see 'CorrelationDistance') and, for equal distances, by
+	*		increasing index
 	*/
 	static void FindCorrelationNeighborsKdTree(const den_mat_t& coords,
 		int num_data,
@@ -177,45 +178,51 @@ namespace GPBoost {
 		const std::shared_ptr<RECompGP<den_mat_t>>& re_comp = re_comps_vecchia_cluster_i[0];
 		const int dim_coords = (int)coords.cols();
 		const int chunk_size = NeighborSearchChunkSize(num_data - first_i, 64);
-		if (re_comp->CovFunctionName() == "space_time_gneiting") {
-			std::vector<double> coords_row_major((size_t)num_candidates * dim_coords);
+		if (re_comp->HasCovarianceRangeBox()) {
+			// the coordinates in which the covariance function calculates distances
+			const den_mat_t* coords_cov = &coords;
+			den_mat_t coords_scaled;
+			if (re_comp->UseScaledCoordinates()) {
+				re_comp->ScaleCoordinates(re_comp->CovPars(), coords, coords_scaled);
+				coords_cov = &coords_scaled;
+			}
+			const int dim_cov = (int)coords_cov->cols();
+			std::vector<double> coords_row_major((size_t)num_candidates * dim_cov);
 #pragma omp parallel for schedule(static)
 			for (int j = 0; j < num_candidates; ++j) {
-				for (int k = 0; k < dim_coords; ++k) {
-					coords_row_major[(size_t)j * dim_coords + k] = coords.coeff(j, k);
+				for (int k = 0; k < dim_cov; ++k) {
+					coords_row_major[(size_t)j * dim_cov + k] = coords_cov->coeff(j, k);
 				}
 			}
-			const KdTree tree(coords_row_major.data(), num_candidates, dim_coords);
+			const std::vector<double> split_scales = re_comp->NeighborSearchCoordinateScales(dim_cov);
+			const KdTree tree(coords_row_major.data(), num_candidates, dim_cov, nullptr, split_scales.empty() ? nullptr : split_scales.data());
+			// smallest positive variance of a candidate, for the upper bounds of the correlations
+			double var_min = std::numeric_limits<double>::infinity();
+			for (int j = 0; j < num_candidates; ++j) {
+				if (corr_diag[j] > 0.) {
+					var_min = std::min(var_min, corr_diag[j]);
+				}
+			}
 			// The upper bound of the covariance and the covariance of a point are calculated with different operations of pow and exp,
 			//	whose results can differ in the last digits
 			const double relative_slack = 1e-10;
 #pragma omp parallel
 			{
-				vec_t coords_i(dim_coords);
-				vec_t coords_j(dim_coords);
+				vec_t coords_i(dim_cov);
+				vec_t coords_j(dim_cov);
 				std::vector<double> scores(num_neighbors);
 #pragma omp for schedule(dynamic, chunk_size)
 				for (int i = first_i; i < num_data; ++i) {
-					coords_i = coords.row(i).transpose();
+					coords_i = coords_cov->row(i).transpose();
 					auto point_score = [&](const double* point, int j) {
-						for (int k = 0; k < dim_coords; ++k) {
+						for (int k = 0; k < dim_cov; ++k) {
 							coords_j[k] = point[k];
 						}
-						return CorrelationDistance(re_comp->CalculateCovarianceOneEntry(coords_i, coords_j), corr_diag[i], corr_diag[j]);
+						return CorrelationDistance(re_comp->CovarianceOfCoordinates(coords_i, coords_j), corr_diag[i], corr_diag[j]);
 					};
-					// the variance is the same for all points
 					auto box_bound = [&](const double* lower, const double* upper) {
-						double dist_time_min = 0.;
-						if (coords_i[0] < lower[0]) {
-							dist_time_min = lower[0] - coords_i[0];
-						}
-						else if (coords_i[0] > upper[0]) {
-							dist_time_min = coords_i[0] - upper[0];
-						}
-						const double dist_time_max = std::max(std::abs(coords_i[0] - lower[0]), std::abs(coords_i[0] - upper[0]));
-						const double dist_space_min = std::sqrt(KdTree::BoxSquaredDistance(lower + 1, upper + 1, coords_i.data() + 1, dim_coords - 1));
-						const double corr_upper = re_comp->SpaceTimeGneitingCovarianceUpperBound(dist_time_min, dist_time_max, dist_space_min) /
-							corr_diag[i] * (1. + relative_slack);
+						const double corr_upper = re_comp->AbsoluteCovarianceUpperBoundBox(coords_i.data(), lower, upper, dim_cov) /
+							std::sqrt(corr_diag[i] * var_min) * (1. + relative_slack);
 						return std::sqrt(std::max(0., 1. - corr_upper));
 					};
 					tree.FindSmallestScores(std::min(i, num_candidates), num_neighbors, point_score, box_bound,
@@ -739,10 +746,524 @@ namespace GPBoost {
 		}
 	}//end FindCorrelationNeighborsBruteForce
 
+	/*!
+	* \brief k-d tree over the coordinates of the candidate neighbors for the search of the neighbors with the largest residual
+	*		correlations of a VIF approximation. The residual covariance of two points x and y is r(x, y) = c(x, y) - a(x)^T a(y)
+	*		with the columns a(x) = L^-1 k(Z, x) of 'chol_ip_cross_cov', where L L^T is the covariance matrix of the inducing
+	*		points Z (with its jitter). With the kriging weights w(x) = L^-T a(x), a(x)^T a(y) = w(x)^T k(Z, y), and every
+	*		k_l(y) = c(z_l, y) lies between its smallest and largest value over the points y of a node. Together with the range
+	*		of c(x, y) over the bounding box of the node, this gives an interval for the residual covariances of x and the points
+	*		of the node and a lower bound of their correlation distances (see 'CorrelationDistance'). The covariance function
+	*		provides the range of c(x, y) over a box, see 'CovFunction::HasCovarianceRangeBox'.
+	*		The neighbors of a block of nearby points are searched together: the data of a node and of its points are loaded
+	*		from memory once for all points of the block for which the node is searched. Before the search, the correlation
+	*		distances of the nearest candidates in the coordinates give every point an upper bound of the distance of its last
+	*		neighbor, see 'InitialThreshold'
+	*/
+	class ResidualCorrelationKdTree {
+	public:
+		/*! \brief Buffers of a thread for 'FindNeighbors' */
+		struct Workspace {
+			/*! \brief Kriging weights of the points of a block (columns) and their positive and negative parts */
+			den_mat_t weights;
+			den_mat_t weights_positive;
+			den_mat_t weights_negative;
+			/*! \brief Columns of 'chol_ip_cross_cov' and coordinates of the points of a block */
+			den_mat_t ip_cross_cov;
+			std::vector<vec_t> coords;
+			vec_t coords_j;
+			/*! \brief Per point of a block: residual variance, slack of the bounds, number of candidates, neighbors, scores, and
+			*		initial upper bound of the score of the last neighbor */
+			std::vector<double> var;
+			std::vector<double> slack;
+			std::vector<int> num_candidates;
+			std::vector<int*> neighbors;
+			std::vector<double> scores;
+			std::vector<double> threshold;
+			/*! \brief Nearest candidates of a point in the coordinates, their squared distances and then their scores, and the
+			*		coordinates of one of them */
+			std::vector<int> nearest;
+			std::vector<double> nearest_scores;
+			vec_t coords_nearest;
+			/*! \brief Points of a block for which the root is searched and their bounds of the root */
+			std::vector<int> root_points;
+			std::vector<double> root_bounds;
+			/*! \brief Per depth of a node: points of a block for which the node is searched and their bounds of its children */
+			std::vector<std::vector<int>> active;
+			std::vector<std::vector<double>> child_bounds;
+			/*! \brief Numbers of evaluated candidates and of evaluated bounds of nodes, summed over the points */
+			long long num_points_evaluated;
+			long long num_bounds_evaluated;
+		};
+
+		/*!
+		* \param coords Coordinates of all points
+		* \param num_candidates The points 0, ..., num_candidates - 1 are the candidate neighbors
+		* \param corr_diag Residual variances of all points
+		* \param chol_ip_cross_cov L^-1 k(Z, x) for all points x
+		* \param chol_fact_sigma_ip Cholesky factor L of the covariance matrix of the inducing points
+		* \param re_comp Covariance function, for which 'HasCovarianceRangeBox' holds
+		*/
+		ResidualCorrelationKdTree(const den_mat_t& coords,
+			int num_candidates,
+			const vec_t& corr_diag,
+			const ColumnBlocksView& chol_ip_cross_cov,
+			const chol_den_mat_t& chol_fact_sigma_ip,
+			const RECompGP<den_mat_t>& re_comp) : corr_diag_(corr_diag), chol_ip_cross_cov_(chol_ip_cross_cov),
+			chol_ip_(chol_fact_sigma_ip.matrixLLT()), re_comp_(re_comp), num_ind_points_((int)chol_ip_cross_cov.rows()) {
+			coords_ = &coords;
+			if (re_comp.UseScaledCoordinates()) {
+				re_comp.ScaleCoordinates(re_comp.CovPars(), coords, coords_scaled_);
+				coords_ = &coords_scaled_;
+			}
+			dim_ = (int)coords_->cols();
+			split_scales_ = re_comp.NeighborSearchCoordinateScales(dim_);
+			tree_ = BuildTree(0, num_candidates);
+			// Smallest positive residual variance, largest variance c(y, y) = v(y) + |a(y)|^2, and range of k(Z, y) = L a(y) over the
+			//	points y of every node, for the leaves and then for the parents, which come before their children
+			const int num_nodes = tree_->NumNodes();
+			var_min_.resize(num_nodes);
+			std::vector<double> var_max_node(num_nodes, 0.);
+			cov_ip_lower_.resize(num_ind_points_, num_nodes);
+			cov_ip_upper_.resize(num_ind_points_, num_nodes);
+#pragma omp parallel
+			{
+				den_mat_t ip_cross_cov_leaf;
+				den_mat_t cov_ip_leaf;
+#pragma omp for schedule(dynamic)
+				for (int node = 0; node < num_nodes; ++node) {
+					if (!tree_->IsLeaf(node)) {
+						continue;
+					}
+					const int* points = tree_->NodePoints(node);
+					const int size = tree_->NodeSize(node);
+					ip_cross_cov_leaf.resize(num_ind_points_, size);
+					var_min_[node] = std::numeric_limits<double>::infinity();
+					for (int t = 0; t < size; ++t) {
+						ip_cross_cov_leaf.col(t) = chol_ip_cross_cov_.col(points[t]);
+						if (corr_diag_[points[t]] > 0.) {
+							var_min_[node] = std::min(var_min_[node], corr_diag_[points[t]]);
+						}
+						var_max_node[node] = std::max(var_max_node[node], corr_diag_[points[t]] + ip_cross_cov_leaf.col(t).squaredNorm());
+					}
+					cov_ip_leaf.noalias() = chol_ip_.triangularView<Eigen::Lower>() * ip_cross_cov_leaf;
+					cov_ip_lower_.col(node) = cov_ip_leaf.rowwise().minCoeff();
+					cov_ip_upper_.col(node) = cov_ip_leaf.rowwise().maxCoeff();
+				}
+			}
+			for (int node = num_nodes - 1; node >= 0; --node) {
+				if (!tree_->IsLeaf(node)) {
+					const int left = tree_->LeftChild(node);
+					const int right = tree_->RightChild(node);
+					var_min_[node] = std::min(var_min_[left], var_min_[right]);
+					var_max_node[node] = std::max(var_max_node[left], var_max_node[right]);
+					cov_ip_lower_.col(node) = cov_ip_lower_.col(left).cwiseMin(cov_ip_lower_.col(right));
+					cov_ip_upper_.col(node) = cov_ip_upper_.col(left).cwiseMax(cov_ip_upper_.col(right));
+				}
+			}
+			// Largest variance of a candidate and of an inducing point (with its jitter)
+			var_max_ = var_max_node[0];
+			for (int l = 0; l < num_ind_points_; ++l) {
+				var_max_ = std::max(var_max_, chol_ip_.row(l).head(l + 1).squaredNorm());
+			}
+		}//end ResidualCorrelationKdTree
+
+		void InitWorkspace(int num_neighbors,
+			int max_block_size,
+			Workspace& workspace) const {
+			workspace.coords.assign(max_block_size, vec_t(dim_));
+			workspace.coords_j.resize(dim_);
+			workspace.var.resize(max_block_size);
+			workspace.slack.resize(max_block_size);
+			workspace.num_candidates.resize(max_block_size);
+			workspace.neighbors.resize(max_block_size);
+			workspace.scores.resize((size_t)max_block_size * num_neighbors);
+			workspace.threshold.resize(max_block_size);
+			workspace.nearest.resize(NUM_NEAREST_PER_NEIGHBOR_ * num_neighbors);
+			workspace.nearest_scores.resize(NUM_NEAREST_PER_NEIGHBOR_ * num_neighbors);
+			workspace.coords_nearest.resize(dim_);
+			// more levels than any tree with at most 2^31 points has
+			workspace.active.resize(64);
+			workspace.child_bounds.resize(64);
+			workspace.num_points_evaluated = 0;
+			workspace.num_bounds_evaluated = 0;
+		}
+
+		/*!
+		* \brief The points first, ..., end - 1 in the order of the leaves of a k-d tree, in which consecutive points are close
+		*		to each other
+		*/
+		std::vector<int> SpatialOrder(int first,
+			int end) const {
+			const std::unique_ptr<KdTree> tree = BuildTree(first, end);
+			return std::vector<int>(tree->NodePoints(0), tree->NodePoints(0) + tree->NodeSize(0));
+		}
+
+		/*!
+		* \brief Finds the neighbors of the points i = 'points[0]', ..., 'points[num_points - 1]' among the points
+		*		j < min(i, num_candidates), sorted by increasing correlation distance and, for equal distances, by increasing index.
+		*		The points are a block of nearby points (see 'SpatialOrder') or a single point. The numbers of evaluations are added
+		*		to the counters of 'workspace'
+		*/
+		void FindNeighbors(const int* points,
+			int num_points,
+			int num_candidates,
+			int num_neighbors,
+			int start_at,
+			std::vector<std::vector<int>>& neighbors,
+			Workspace& workspace) const {
+			workspace.ip_cross_cov.resize(num_ind_points_, num_points);
+			for (int q = 0; q < num_points; ++q) {
+				workspace.ip_cross_cov.col(q) = chol_ip_cross_cov_.col(points[q]);
+			}
+			workspace.weights = workspace.ip_cross_cov;
+			chol_ip_.triangularView<Eigen::Lower>().transpose().solveInPlace(workspace.weights);
+			workspace.weights_positive = workspace.weights.cwiseMax(0.);
+			workspace.weights_negative = workspace.weights.cwiseMin(0.);
+			workspace.root_points.clear();
+			workspace.root_bounds.clear();
+			for (int q = 0; q < num_points; ++q) {
+				const int i = points[q];
+				workspace.coords[q] = coords_->row(i).transpose();
+				workspace.var[q] = corr_diag_[i];
+				workspace.num_candidates[q] = std::min(i, num_candidates);
+				// The covariances of the bounds are calculated with other operations than the ones of the points, and the low-rank
+				//	part with w(x) and L a(y) instead of a(x) and a(y). The differences are of the order of the machine epsilon
+				//	times (|w(x)|_1 + 1) times the largest variance of x, the candidates, and the inducing points times the number of
+				//	inducing points
+				const double var_max = std::max(var_max_, workspace.var[q] + workspace.ip_cross_cov.col(q).squaredNorm());
+				workspace.slack[q] = 1e-9 * (workspace.weights.col(q).lpNorm<1>() + 1.) * var_max;
+				workspace.neighbors[q] = neighbors[i - start_at].data();
+				for (int t = 0; t < num_neighbors; ++t) {
+					workspace.neighbors[q][t] = std::numeric_limits<int>::max();
+					workspace.scores[(size_t)q * num_neighbors + t] = std::numeric_limits<double>::infinity();
+				}
+				if (workspace.var[q] <= 0.) {
+					// all correlation distances are one
+					for (int t = 0; t < num_neighbors; ++t) {
+						workspace.neighbors[q][t] = t;
+					}
+				}
+				else {
+					workspace.threshold[q] = InitialThreshold(q, num_neighbors, workspace);
+					workspace.root_points.push_back(q);
+					workspace.root_bounds.push_back(NodeBound(q, 0, workspace));
+				}
+			}
+			SearchNode(0, 0, workspace.root_points.data(), workspace.root_bounds.data(), (int)workspace.root_points.size(),
+				num_neighbors, workspace);
+		}//end FindNeighbors
+
+	private:
+		/*! \brief Leaf size of the trees. Larger leaves need less memory for 'cov_ip_lower_' and 'cov_ip_upper_' but more evaluations of candidates */
+		static constexpr int LEAF_SIZE_ = 32;
+		/*! \brief Number of nearest candidates per neighbor for 'InitialThreshold' */
+		static constexpr int NUM_NEAREST_PER_NEIGHBOR_ = 2;
+
+		/*! \brief Correlation distance of the point q of a block and the candidate j with the coordinates 'coords_j' */
+		double Score(int q,
+			int j,
+			const double* coords_j,
+			Workspace& workspace) const {
+			for (int k = 0; k < dim_; ++k) {
+				workspace.coords_j[k] = coords_j[k];
+			}
+			const double cov = re_comp_.CovarianceOfCoordinates(workspace.coords[q], workspace.coords_j);
+			const double resid_cov = cov - chol_ip_cross_cov_.col(j).dot(workspace.ip_cross_cov.col(q));
+			return CorrelationDistance(resid_cov, workspace.var[q], corr_diag_[j]);
+		}
+
+		/*!
+		* \brief Upper bound of the score of the last neighbor of the point q of a block: the num_neighbors-th smallest score of
+		*		its nearest candidates in the coordinates (divided by 'split_scales_'). With it, the search skips nodes also before
+		*		it has found good candidates itself, which reduces the number of evaluations several times in some settings
+		*/
+		double InitialThreshold(int q,
+			int num_neighbors,
+			Workspace& workspace) const {
+			const int num_nearest = (int)workspace.nearest.size();
+			if (workspace.num_candidates[q] <= num_nearest) {
+				// the search evaluates all candidates anyway
+				return std::numeric_limits<double>::infinity();
+			}
+			const double* query = workspace.coords[q].data();
+			if (split_scales_.empty()) {
+				tree_->FindNearestNeighbors(query, workspace.num_candidates[q], num_nearest, workspace.nearest.data(),
+					workspace.nearest_scores.data());
+			}
+			else {
+				const std::vector<double>& scales = split_scales_;
+				const int dim = dim_;
+				tree_->FindSmallestScores(workspace.num_candidates[q], num_nearest,
+					[query, &scales, dim](const double* point, int) {
+						double squared_distance = 0.;
+						for (int k = 0; k < dim; ++k) {
+							const double diff = (point[k] - query[k]) * scales[k];
+							squared_distance += diff * diff;
+						}
+						return squared_distance;
+					},
+					[query, &scales, dim](const double* lower, const double* upper) {
+						double squared_distance = 0.;
+						for (int k = 0; k < dim; ++k) {
+							double gap = 0.;
+							if (query[k] < lower[k]) {
+								gap = (lower[k] - query[k]) * scales[k];
+							}
+							else if (query[k] > upper[k]) {
+								gap = (query[k] - upper[k]) * scales[k];
+							}
+							squared_distance += gap * gap;
+						}
+						return squared_distance;
+					},
+					workspace.nearest.data(), workspace.nearest_scores.data());
+			}
+			for (int t = 0; t < num_nearest; ++t) {
+				const int j = workspace.nearest[t];
+				for (int k = 0; k < dim_; ++k) {
+					workspace.coords_nearest[k] = (*coords_)(j, k);
+				}
+				workspace.nearest_scores[t] = Score(q, j, workspace.coords_nearest.data(), workspace);
+			}
+			workspace.num_points_evaluated += num_nearest;
+			std::nth_element(workspace.nearest_scores.begin(), workspace.nearest_scores.begin() + num_neighbors - 1,
+				workspace.nearest_scores.end());
+			return workspace.nearest_scores[num_neighbors - 1];
+		}//end InitialThreshold
+
+		/*! \brief k-d tree over the points first, ..., end - 1 */
+		std::unique_ptr<KdTree> BuildTree(int first,
+			int end) const {
+			const int num_points = end - first;
+			std::vector<double> coords_row_major((size_t)num_points * dim_);
+			std::vector<int> points(num_points);
+#pragma omp parallel for schedule(static)
+			for (int j = 0; j < num_points; ++j) {
+				points[j] = first + j;
+				for (int k = 0; k < dim_; ++k) {
+					coords_row_major[(size_t)j * dim_ + k] = (*coords_)(first + j, k);
+				}
+			}
+			return std::unique_ptr<KdTree>(new KdTree(coords_row_major.data(), num_points, dim_, points.data(),
+				split_scales_.empty() ? nullptr : split_scales_.data(), LEAF_SIZE_));
+		}
+
+		/*! \brief Lower bound of the correlation distances of the point q of a block to the points of a node */
+		double NodeBound(int q,
+			int node,
+			Workspace& workspace) const {
+			++workspace.num_bounds_evaluated;
+			if (var_min_[node] == std::numeric_limits<double>::infinity()) {
+				// no point with a positive residual variance
+				return 1.;
+			}
+			double cov_min;
+			double cov_max;
+			re_comp_.CovarianceRangeBox(workspace.coords[q].data(), tree_->BoxLower(node), tree_->BoxUpper(node), dim_, cov_min, cov_max);
+			// range of w(x)^T k(Z, y) over the points y of the node
+			const double low_rank_min = workspace.weights_positive.col(q).dot(cov_ip_lower_.col(node)) +
+				workspace.weights_negative.col(q).dot(cov_ip_upper_.col(node));
+			const double low_rank_max = workspace.weights_positive.col(q).dot(cov_ip_upper_.col(node)) +
+				workspace.weights_negative.col(q).dot(cov_ip_lower_.col(node));
+			const double resid_cov_abs_max = std::max(std::abs(cov_max - low_rank_min), std::abs(cov_min - low_rank_max)) +
+				workspace.slack[q];
+			// the same operations as in 'CorrelationDistance', which are monotone also in floating point arithmetic
+			const double corr_max = resid_cov_abs_max / std::sqrt(workspace.var[q] * var_min_[node]);
+			return std::sqrt(1. - std::min(1., corr_max));
+		}//end NodeBound
+
+		/*!
+		* \brief Searches a node for the points 'points[0]', ..., 'points[num_points - 1]' of a block, whose bounds of the node
+		*		are 'bounds[0]', ..., 'bounds[num_points - 1]'
+		*/
+		void SearchNode(int node,
+			int depth,
+			const int* points,
+			const double* bounds,
+			int num_points,
+			int num_neighbors,
+			Workspace& workspace) const {
+			std::vector<int>& active = workspace.active[depth];
+			active.clear();
+			for (int t = 0; t < num_points; ++t) {
+				const int q = points[t];
+				const double threshold = std::min(workspace.threshold[q], workspace.scores[(size_t)q * num_neighbors + num_neighbors - 1]);
+				// a node with the same bound as the last neighbor can contain a point with the same score and a smaller index
+				if (tree_->NodeSmallestIndex(node) < workspace.num_candidates[q] && bounds[t] <= threshold) {
+					active.push_back(q);
+				}
+			}
+			const int num_active = (int)active.size();
+			if (num_active == 0) {
+				return;
+			}
+			if (tree_->IsLeaf(node)) {
+				const int* node_points = tree_->NodePoints(node);
+				const double* node_coords = tree_->NodeCoords(node);
+				for (int p = 0; p < tree_->NodeSize(node); ++p) {
+					const int j = node_points[p];
+					const double* coords_j = &node_coords[(size_t)p * dim_];
+					for (const int q : active) {
+						if (j >= workspace.num_candidates[q]) {
+							continue;
+						}
+						++workspace.num_points_evaluated;
+						InsertNeighbor(Score(q, j, coords_j, workspace), j, num_neighbors, workspace.neighbors[q],
+							&workspace.scores[(size_t)q * num_neighbors]);
+					}
+				}
+				return;
+			}
+			// The child with the smaller sum of the bounds (each at most one) is searched first
+			const int children[2] = { tree_->LeftChild(node), tree_->RightChild(node) };
+			std::vector<double>& child_bounds = workspace.child_bounds[depth];
+			child_bounds.resize(2 * (size_t)num_active);
+			double sum_bounds[2] = { 0., 0. };
+			for (int c = 0; c < 2; ++c) {
+				for (int t = 0; t < num_active; ++t) {
+					double bound = 1.;
+					if (tree_->NodeSmallestIndex(children[c]) < workspace.num_candidates[active[t]]) {
+						bound = NodeBound(active[t], children[c], workspace);
+					}
+					child_bounds[(size_t)c * num_active + t] = bound;
+					sum_bounds[c] += std::min(1., bound);
+				}
+			}
+			int first = 0;
+			if (sum_bounds[1] < sum_bounds[0]) {
+				first = 1;
+			}
+			SearchNode(children[first], depth + 1, active.data(), &child_bounds[(size_t)first * num_active], num_active,
+				num_neighbors, workspace);
+			SearchNode(children[1 - first], depth + 1, active.data(), &child_bounds[(size_t)(1 - first) * num_active], num_active,
+				num_neighbors, workspace);
+		}//end SearchNode
+
+		const vec_t& corr_diag_;
+		const ColumnBlocksView& chol_ip_cross_cov_;
+		/*! \brief Matrix whose lower triangle is the Cholesky factor L of the covariance matrix of the inducing points */
+		const den_mat_t& chol_ip_;
+		const RECompGP<den_mat_t>& re_comp_;
+		int num_ind_points_;
+		/*! \brief Coordinates of the points, scaled if the covariance function scales them, and their number */
+		const den_mat_t* coords_;
+		den_mat_t coords_scaled_;
+		int dim_;
+		/*! \brief Factors of the coordinates for the choice of the split coordinates of the trees (see
+		*		'NeighborSearchCoordinateScales'), empty for factors of one */
+		std::vector<double> split_scales_;
+		std::unique_ptr<KdTree> tree_;
+		/*! \brief Smallest positive residual variance of the points of every node, infinity if there is none */
+		std::vector<double> var_min_;
+		/*! \brief Smallest and largest covariances k_l(y) of every inducing point l (rows) and the points y of every node (columns) */
+		den_mat_t cov_ip_lower_;
+		den_mat_t cov_ip_upper_;
+		/*! \brief Largest variance of a point or an inducing point */
+		double var_max_;
+	};//end ResidualCorrelationKdTree
+
+	/*!
+	* \brief Neighbors with the largest residual correlations of the points i = first_i, ..., end_i - 1 among the points
+	*		j < min(i, num_candidates), searched with a 'ResidualCorrelationKdTree' if this is clearly faster than
+	*		'FindCorrelationNeighborsBruteForce'. How much the bounds prune depends strongly on the covariance parameters and
+	*		the inducing points. The tree is therefore first used for a sample of the points at the quantiles of the number of
+	*		candidates, and the numbers of evaluated candidates and bounds are compared with the number of candidates
+	* \return False if the neighbors have to be found with 'FindCorrelationNeighborsBruteForce', which then also replaces the
+	*		neighbors of the sample
+	*/
+	static bool FindResidualCorrelationNeighborsKdTree(const den_mat_t& coords,
+		int first_i,
+		int end_i,
+		int num_neighbors,
+		int num_candidates,
+		const vec_t& corr_diag,
+		const ColumnBlocksView& chol_ip_cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_ip,
+		const RECompGP<den_mat_t>& re_comp,
+		int start_at,
+		bool save_distances,
+		std::vector<std::vector<int>>& neighbors,
+		std::vector<den_mat_t>& dist_obs_neighbors,
+		bool check_has_duplicates,
+		std::atomic<bool>& has_duplicates) {
+		// Calculation time of a bound relative to the one of a candidate in the tree, and the largest ratio of the numbers of
+		//	evaluations of the tree and of brute force for which the tree is used. The ratio of the calculation times was 1.1 to
+		//	2.1 times the ratio of the numbers of evaluations with 6 threads on a laptop and 1.9 to 4.3 times with 16 and 64
+		//	threads on servers, where the tree is limited by the memory bandwidth more than brute force. With 0.25, the tree was
+		//	not slower than brute force in any of these measurements
+		const double bound_cost = 2.;
+		const double max_relative_cost = 0.25;
+		const int sample_size = 32;
+		const int num_queries = end_i - first_i;
+		const int num_ind_points = (int)chol_ip_cross_cov.rows();
+		double num_pairs = 0.;
+		for (int i = first_i; i < end_i; ++i) {
+			num_pairs += std::min(i, num_candidates);
+		}
+		// The bounds need O(m^2) operations per point (m inducing points) and brute force O(m) per pair
+		if (num_queries < 4 * sample_size || num_pairs < 10. * num_ind_points * ((double)num_candidates + num_queries)) {
+			return false;
+		}
+		const ResidualCorrelationKdTree tree(coords, num_candidates, corr_diag, chol_ip_cross_cov, chol_fact_sigma_ip, re_comp);
+		std::vector<int> sample;
+		double cumulative_pairs = 0.;
+		for (int i = first_i; i < end_i && (int)sample.size() < sample_size; ++i) {
+			cumulative_pairs += std::min(i, num_candidates);
+			if (cumulative_pairs >= (sample.size() + 0.5) * num_pairs / sample_size) {
+				sample.push_back(i);
+			}
+		}
+		std::vector<double> sample_relative_cost(sample.size());
+#pragma omp parallel
+		{
+			ResidualCorrelationKdTree::Workspace workspace;
+			tree.InitWorkspace(num_neighbors, 1, workspace);
+#pragma omp for schedule(dynamic, 1)
+			for (int s = 0; s < (int)sample.size(); ++s) {
+				workspace.num_points_evaluated = 0;
+				workspace.num_bounds_evaluated = 0;
+				tree.FindNeighbors(&sample[s], 1, num_candidates, num_neighbors, start_at, neighbors, workspace);
+				sample_relative_cost[s] = (workspace.num_points_evaluated + bound_cost * workspace.num_bounds_evaluated) /
+					std::min(sample[s], num_candidates);
+			}
+		}
+		double relative_cost = 0.;
+		for (const double cost : sample_relative_cost) {
+			relative_cost += cost / sample.size();
+		}
+		if (relative_cost > max_relative_cost) {
+			Log::REDebug("Residual-correlation-based neighbors: brute force search (k-d tree estimated at %g of the evaluations) ", relative_cost);
+			return false;
+		}
+		Log::REDebug("Residual-correlation-based neighbors: k-d tree search (estimated at %g of the evaluations of brute force) ", relative_cost);
+		// Blocks of nearby points are searched together
+		const std::vector<int> queries = tree.SpatialOrder(first_i, end_i);
+		const int block_size = NeighborSearchChunkSize(num_queries, 64);
+		const int num_blocks = (num_queries + block_size - 1) / block_size;
+#pragma omp parallel
+		{
+			ResidualCorrelationKdTree::Workspace workspace;
+			tree.InitWorkspace(num_neighbors, block_size, workspace);
+#pragma omp for schedule(dynamic, 1)
+			for (int block = 0; block < num_blocks; ++block) {
+				const int* block_queries = &queries[(size_t)block * block_size];
+				const int num_block_queries = std::min(block_size, num_queries - block * block_size);
+				tree.FindNeighbors(block_queries, num_block_queries, num_candidates, num_neighbors, start_at, neighbors, workspace);
+				for (int t = 0; t < num_block_queries; ++t) {
+					SaveDistancesToNeighbors(coords, block_queries[t], start_at, neighbors, num_neighbors, save_distances,
+						dist_obs_neighbors, check_has_duplicates, has_duplicates);
+				}
+			}
+		}
+		return true;
+	}//end FindResidualCorrelationNeighborsKdTree
+
 	void find_nearest_neighbors_Vecchia_FSA_fast(const den_mat_t& coords,
 		int num_data,
 		int num_neighbors,
 		const ColumnBlocksView& chol_ip_cross_cov,
+		const chol_den_mat_t* chol_fact_sigma_ip,
 		const string_t& vecchia_neighbor_selection,
 		std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_vecchia_cluster_i,
 		std::vector<std::vector<int>>& neighbors,
@@ -843,7 +1364,7 @@ namespace GPBoost {
 		//Find neighbors for those points where the conditioning set (=candidate neighbors) is larger than 'num_neighbors'
 		// k-d trees are used for covariance functions for which the correlations of the points in a box can be bounded
 		const bool use_kd_tree = !GPU_use && dist_function == "correlation_Vecchia" &&
-			(re_comp->CovFunctionName() == "space_time_gneiting" || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
+			(re_comp->HasCovarianceRangeBox() || re_comp->AR1CorrelationDecreasesWithSpatialDistance());
 		if (num_data > num_neighbors && use_kd_tree) {
 			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;
 			int num_candidates = num_data_obs;
@@ -918,16 +1439,24 @@ namespace GPBoost {
 				}
 				if (!success) {
 					Log::REInfo("GPU neighbor search failed! Restart on CPU!");
-					find_nearest_neighbors_Vecchia_FSA_fast(coords, num_data, num_neighbors, chol_ip_cross_cov, vecchia_neighbor_selection, re_comps_vecchia_cluster_i,
-						neighbors, dist_obs_neighbors, dist_between_neighbors, start_at, end_search_at, check_has_duplicates, save_distances,
-						prediction, cond_on_all, num_data_obs, false);
+					find_nearest_neighbors_Vecchia_FSA_fast(coords, num_data, num_neighbors, chol_ip_cross_cov, chol_fact_sigma_ip, vecchia_neighbor_selection,
+						re_comps_vecchia_cluster_i, neighbors, dist_obs_neighbors, dist_between_neighbors, start_at, end_search_at, check_has_duplicates,
+						save_distances, prediction, cond_on_all, num_data_obs, false);
 					return;
 				}
 			}
 			else {
-				FindCorrelationNeighborsBruteForce(coords, first_i, num_data, num_neighbors, num_candidates, corr_diag, chol_ip_cross_cov,
-					residual_correlation, re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors,
-					check_has_duplicates, has_duplicates);
+				bool found_with_tree = false;
+				if (residual_correlation && chol_fact_sigma_ip != nullptr && re_comp->HasCovarianceRangeBox()) {
+					found_with_tree = FindResidualCorrelationNeighborsKdTree(coords, first_i, num_data, num_neighbors, num_candidates,
+						corr_diag, chol_ip_cross_cov, *chol_fact_sigma_ip, *re_comp, start_at, save_distances, neighbors, dist_obs_neighbors,
+						check_has_duplicates, has_duplicates);
+				}
+				if (!found_with_tree) {
+					FindCorrelationNeighborsBruteForce(coords, first_i, num_data, num_neighbors, num_candidates, corr_diag, chol_ip_cross_cov,
+						residual_correlation, re_comps_vecchia_cluster_i, start_at, save_distances, neighbors, dist_obs_neighbors,
+						check_has_duplicates, has_duplicates);
+				}
 			}
 		}
 		// Calculate distances among neighbors
@@ -1638,6 +2167,7 @@ namespace GPBoost {
 		bool gauss_likelihood,
 		string_t& gp_approx,
 		const den_mat_t& chol_ip_cross_cov,
+		const chol_den_mat_t* chol_fact_sigma_ip,
 		std::vector<den_mat_t>& dist_obs_neighbors_cluster_i,
 		std::vector<den_mat_t>& dist_between_neighbors_cluster_i,
 		std::vector<std::vector<den_mat_t>>& z_outer_z_obs_neighbors_cluster_i,
@@ -1651,7 +2181,7 @@ namespace GPBoost {
 		std::vector<den_mat_t> dist_dummy;
 		bool has_duplicates = check_has_duplicates;
 		if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
-			find_nearest_neighbors_Vecchia_FSA_fast(re_comp->GetCoords(), num_re, num_neighbors, chol_ip_cross_cov, vecchia_neighbor_selection,
+			find_nearest_neighbors_Vecchia_FSA_fast(re_comp->GetCoords(), num_re, num_neighbors, chol_ip_cross_cov, chol_fact_sigma_ip, vecchia_neighbor_selection,
 				re_comps_vecchia_cluster_i, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, 0, -1, has_duplicates, save_distances_isotropic_cov_fct,
 				false, false, num_re, GPU_use);
 		}
@@ -2259,7 +2789,8 @@ namespace GPBoost {
 			ColumnBlocksView(chol_ip_cross_cov_obs, chol_ip_cross_cov_pred) : ColumnBlocksView(empty_mat);
 		if (CondObsOnly) {
 			if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
-				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred, vecchia_neighbor_selection,
+				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred,
+					&chol_fact_sigma_ip_cluster_i, vecchia_neighbor_selection,
 					re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, num_re_cli,
 					num_re_cli - 1, check_has_duplicates, distances_saved, true, false, (int)num_re_cli, GPU_use);
 			}
@@ -2281,7 +2812,8 @@ namespace GPBoost {
 				check_has_duplicates = true;
 			}
 			if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
-				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred, vecchia_neighbor_selection,
+				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred,
+					&chol_fact_sigma_ip_cluster_i, vecchia_neighbor_selection,
 					re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, num_re_cli,
 					-1, check_has_duplicates, distances_saved, true, true, (int)num_re_cli, GPU_use);
 			}
@@ -2668,7 +3200,7 @@ namespace GPBoost {
 		}
 		if (vecchia_neighbor_selection == "correlation") {
 			den_mat_t chol_ip_cross_cov;
-			find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_data_tot, num_neighbors_pred, chol_ip_cross_cov,
+			find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_data_tot, num_neighbors_pred, chol_ip_cross_cov, nullptr,
 				vecchia_neighbor_selection, re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i,
 				dist_between_neighbors_cluster_i, 0, -1, check_has_duplicates, distances_saved, false, true, num_data_tot, GPU_use);
 		}
@@ -2954,7 +3486,7 @@ namespace GPBoost {
 		if (CondObsOnly) {//find neighbors among both the observed locations only
 			if (vecchia_neighbor_selection == "correlation") {
 				den_mat_t chol_ip_cross_cov;
-				find_nearest_neighbors_Vecchia_FSA_fast(coords_all_unique, num_coord_unique, num_neighbors_pred, chol_ip_cross_cov,
+				find_nearest_neighbors_Vecchia_FSA_fast(coords_all_unique, num_coord_unique, num_neighbors_pred, chol_ip_cross_cov, nullptr,
 					vecchia_neighbor_selection, re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i,
 					dist_between_neighbors_cluster_i, 0, num_coord_unique_obs - 1, check_has_duplicates, distances_saved,
 					true, false, num_coord_unique_obs, GPU_use);
@@ -2974,7 +3506,7 @@ namespace GPBoost {
 		else {//find neighbors among both the observed and prediction locations
 			if (vecchia_neighbor_selection == "correlation") {
 				den_mat_t chol_ip_cross_cov;
-				find_nearest_neighbors_Vecchia_FSA_fast(coords_all_unique, num_coord_unique, num_neighbors_pred, chol_ip_cross_cov,
+				find_nearest_neighbors_Vecchia_FSA_fast(coords_all_unique, num_coord_unique, num_neighbors_pred, chol_ip_cross_cov, nullptr,
 					vecchia_neighbor_selection, re_comps_vecchia, nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i,
 					dist_between_neighbors_cluster_i, 0, -1, check_has_duplicates, distances_saved,
 					true, true, num_coord_unique_obs, GPU_use);
