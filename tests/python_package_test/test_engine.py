@@ -642,7 +642,7 @@ def test_continue_train(tmp_path):
                     valid_sets=gpb_eval,
                     verbose_eval=False,
                     # test custom eval metrics
-                    feval=(lambda p, d: ('custom_mae', mean_absolute_error(p, d.get_label()), False)),
+                    feval=(lambda p, d: ('custom_mae', mean_absolute_error(d.get_label(), p), False)),
                     evals_result=evals_result,
                     init_model=model_name)
     ret = mean_absolute_error(y_test, gbm.predict(X_test))
