@@ -297,6 +297,7 @@ jobs:
           r-version: "release"
           use-public-rspm: true
 
+      # treeshap is only suggested by the package, but test_treeshap.R requires it when 'CI' is set
       - name: Install R dependencies
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
@@ -307,6 +308,7 @@ jobs:
             any::Matrix
             any::processx
             any::testthat
+            any::treeshap
 
       - name: Download the installed package
         uses: actions/download-artifact@v8

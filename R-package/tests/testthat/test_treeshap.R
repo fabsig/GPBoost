@@ -13,7 +13,16 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   }
 
   test_that("treeshap::gpboost.unify() gives the SHAP values and SHAP interaction values of the trees", {
-    skip_if_not_installed("treeshap", minimum_version = "0.4.0")
+    # The CI workflows install treeshap, so a missing or outdated version fails the test there. A
+    # plain error is needed since test_that() turns a 'packageNotFoundError' into a skip when
+    # 'NOT_CRAN' is not set
+    if (Sys.getenv("CI") == "true") {
+      if (!requireNamespace("treeshap", quietly = TRUE) || packageVersion("treeshap") < "0.4.0") {
+        stop("treeshap (>= 0.4.0) is not installed")
+      }
+    } else {
+      skip_if_not_installed("treeshap", minimum_version = "0.4.0")
+    }
     n <- 500
     m <- 50
     p <- 3
