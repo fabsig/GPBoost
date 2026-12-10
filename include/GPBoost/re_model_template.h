@@ -8468,7 +8468,13 @@ namespace GPBoost {
 				cum_num_rand_eff_cluster_i[0] = 0;
 				if (linear_kernel_use_woodbury_identity_) {
 					std::shared_ptr<RECompGP<T_mat>> re_comp = std::dynamic_pointer_cast<RECompGP<T_mat>>(re_comps_[cluster_i][0][ind_intercept_gp_]);
+					// The rows of Z are the coordinates of the data points. For duplicate coordinates, the component has the unique
+					//	coordinates and an incidence matrix
 					den_mat_t coords = re_comp->GetCoords();
+					if (re_comp->HasZ()) {
+						coords = (*(re_comp->GetZ())) * coords;
+					}
+					CHECK((data_size_t)coords.rows() == num_data_per_cluster_[cluster_i]);
 					Zt_.insert({ cluster_i, coords.transpose().sparseView()});
 					cum_num_rand_eff_cluster_i[1] = re_comp->GetDimCoords();
 					cum_num_rand_eff_.insert({ cluster_i, cum_num_rand_eff_cluster_i });

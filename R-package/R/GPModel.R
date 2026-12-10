@@ -1534,8 +1534,8 @@ gpb.GPModel <- R6::R6Class(
       if (gpb.is.null.handle(private$handle)) {
         stop("GPModel: Gaussian process model has not been initialized")
       }
-      if ((private$num_cov_pars == 1L && self$get_likelihood_name() =="gaussian") ||
-          (private$num_cov_pars == 0L && self$get_likelihood_name() !="gaussian")) {
+      if ((private$num_cov_pars == 1L && (self$get_likelihood_name() == "gaussian" & private$gp_approx != "vecchia_latent")) ||
+          (private$num_cov_pars == 0L && (self$get_likelihood_name() != "gaussian" | private$gp_approx == "vecchia_latent"))) {
         stop("GPModel.neg_log_likelihood: No random effects (grouped, spatial, etc.) have been defined")
       }
       if (is.vector(cov_pars)) {
