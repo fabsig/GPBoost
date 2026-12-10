@@ -167,6 +167,39 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_lt(sum(abs(as.vector(pred_rp_1$var) - as.vector(pred_rp_2$var))), TOLERANCE_STRICT,
                 label = paste0("predictive variance (", case_rp, ")"))
     }
+    # The inducing points of covariance functions with automatic relevance determination (ARD) are determined in the
+    # coordinates scaled by the range parameters, anew for every prediction and likelihood evaluation with given
+    # parameters. The random numbers for this have to depend only on the seed as well
+    for (likelihood in c("gaussian", "bernoulli_probit")) {
+      if (likelihood == "gaussian") {
+        y_lik_rp <- y_rp
+        cov_pars_ard_rp <- c(0.05, sigma2_1, rho, 2 * rho)
+        gp_approx_rp <- c("fitc", "full_scale_vecchia")
+      } else {
+        # inducing points of a VIF approximation cannot be selected at random for a non-Gaussian likelihood
+        y_lik_rp <- as.numeric(y_rp > mean(y_rp))
+        cov_pars_ard_rp <- c(sigma2_1, rho, 2 * rho)
+        gp_approx_rp <- "fitc"
+      }
+      for (gp_approx in gp_approx_rp) {
+        for (ind_points_selection in c("cover_tree", "random")) {
+          label_rp <- paste(likelihood, gp_approx, ind_points_selection)
+          capture.output( gp_model_rp <- GPModel(gp_coords = coords, cov_function = "matern_ard", cov_fct_shape = 1.5,
+                                                 likelihood = likelihood, gp_approx = gp_approx, num_ind_points = 20,
+                                                 ind_points_selection = ind_points_selection), file = 'NUL')
+          nll_rp_1 <- gp_model_rp$neg_log_likelihood(cov_pars = cov_pars_ard_rp, y = y_lik_rp)
+          nll_rp_2 <- gp_model_rp$neg_log_likelihood(cov_pars = cov_pars_ard_rp, y = y_lik_rp)
+          expect_lt(abs(nll_rp_1 - nll_rp_2), TOLERANCE_STRICT, label = paste("likelihood", label_rp))
+          capture.output( pred_rp_1 <- predict(gp_model_rp, y = y_lik_rp, gp_coords_pred = coord_test_rp,
+                                               cov_pars = cov_pars_ard_rp, predict_var = TRUE), file = 'NUL')
+          capture.output( pred_rp_2 <- predict(gp_model_rp, y = y_lik_rp, gp_coords_pred = coord_test_rp,
+                                               cov_pars = cov_pars_ard_rp, predict_var = TRUE), file = 'NUL')
+          expect_lt(sum(abs(pred_rp_1$mu - pred_rp_2$mu)), TOLERANCE_STRICT, label = paste("predictive mean", label_rp))
+          expect_lt(sum(abs(pred_rp_1$var - pred_rp_2$var)), TOLERANCE_STRICT,
+                    label = paste("predictive variance", label_rp))
+        }
+      }
+    }
 
   })
 

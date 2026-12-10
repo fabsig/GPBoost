@@ -3530,9 +3530,7 @@ namespace GPBoost {
 			if (!CalcCovFactor_already_done) {
 				SetCovParsComps(cov_pars_vec_eval);
 				if (redetermine_neighbors_vecchia) {
-					if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
-						RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);//called if gp_approx_ == "vecchia" or  gp_approx_ == "full_scale_vecchia" and neighbors are selected based on correlations and not distances or gp_approx_ == "fitc" with ard kernel
-					}
+					RedetermineNearestNeighborsVecchiaInducingPointsFITCForGivenPars();
 				}
 				CalcCovFactor(true, 1.);//Create covariance matrix and factorize it
 			}
@@ -3823,9 +3821,7 @@ namespace GPBoost {
 					const vec_t cov_pars_vec = Eigen::Map<const vec_t>(cov_pars, num_cov_par_);
 					SetCovParsComps(cov_pars_vec);
 					if (redetermine_neighbors_vecchia) {
-						if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
-							RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);//called if gp_approx_ == "vecchia" or  gp_approx_ == "full_scale_vecchia" and neighbors are selected based on correlations and not distances or gp_approx_ == "fitc" with ard kernel
-						}
+						RedetermineNearestNeighborsVecchiaInducingPointsFITCForGivenPars();
 					}
 					CalcCovFactor(true, 1.);
 				}//end InitializeModeCovMat
@@ -4250,11 +4246,7 @@ namespace GPBoost {
 			// The random number generator (used, e.g., for selecting inducing points and for the ordering and the neighbors of
 			//	a Vecchia approximation) is seeded for every call, such that the predictions for a new cluster do not depend on
 			//	previous calls, and its previous state is restored afterwards
-			struct RestoreRNG {
-				RNG_t& rng;
-				const RNG_t state;
-				~RestoreRNG() { rng = state; }
-			} restore_rng{ rng_, rng_ };
+			RestoreRNG restore_rng{ rng_, rng_ };
 			std::seed_seq seed_seq_new_cluster{ (uint32_t)seed_rng_, (uint32_t)cluster_i };
 			rng_ = RNG_t(seed_seq_new_cluster);
 			if (grouped_RE_and_vecchia_GP_) {
@@ -6243,6 +6235,19 @@ namespace GPBoost {
 		}//end ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC
 
 		/*!
+		* \brief Redetermine inducing points or/and correlation-based nearest neighbors, if applicable, for a likelihood evaluation
+		*		or a prediction with given parameters. The random number generator is seeded for this, such that the result does
+		*		not depend on previous calls, and its previous state is restored afterwards
+		*/
+		void RedetermineNearestNeighborsVecchiaInducingPointsFITCForGivenPars() {
+			if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
+				RestoreRNG restore_rng{ rng_, rng_ };
+				rng_ = RNG_t(seed_rng_);
+				RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);
+			}
+		}
+
+		/*!
 		* \brief Redetermine inducing points or/and correlation-based nearest neighbors for Vecchia approximation
 		* \param force_redermination If true, inducing points/neighbors are redetermined if applicaple irrespective of num_iter_
 		*/
@@ -6256,20 +6261,20 @@ namespace GPBoost {
 					for (const auto& cluster_i : unique_clusters_) {
 						int num_ind_points = GetNumIndPointsForCluster(cluster_i);
 						std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_ip_cluster_i;
-						std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_cross_cov_cluster_i;
 						std::shared_ptr<RECompGP<den_mat_t>> re_comp = std::dynamic_pointer_cast<RECompGP<den_mat_t>>(re_comps_cross_cov_[cluster_i][0][0]);
 						if (re_comp->UseScaledCoordinates()) {
 							// Scale Coordinates
 							den_mat_t coords_scaled;
 							vec_t pars = re_comp->CovPars();
-							den_mat_t coords_all = re_comp->GetCoords();
-							re_comp->ScaleCoordinates(pars, coords_all, coords_scaled);
-							// Determine inducing points on unique locataions
+							re_comp->ScaleCoordinates(pars, re_comp->GetCoords(), coords_scaled);
+							// Determine inducing points on unique locataions. The coordinates of the component are already unique if the
+							//	calculations are done on the random effects scale
 							den_mat_t gp_coords_all_unique;
 							std::vector<int> uniques;//unique points
 							std::vector<int> unique_idx;//not used
-							DetermineUniqueDuplicateCoordsFast(coords_scaled, num_data_per_cluster_[cluster_i], uniques, unique_idx);
-							if ((data_size_t)uniques.size() == num_data_per_cluster_[cluster_i]) {//no multiple observations at the same locations -> no incidence matrix needed
+							const data_size_t num_coords = (data_size_t)coords_scaled.rows();
+							DetermineUniqueDuplicateCoordsFast(coords_scaled, num_coords, uniques, unique_idx);
+							if ((data_size_t)uniques.size() == num_coords) {//no multiple observations at the same locations -> no incidence matrix needed
 								gp_coords_all_unique = coords_scaled;
 							}
 							else {
@@ -6327,25 +6332,19 @@ namespace GPBoost {
 								Log::REFatal("Duplicates found in inducing points / low-dimensional knots ");
 							}
 							re_comps_ip_cluster_i.push_back(gp_ip);
-							if (!(gp_approx_ == "full_scale_vecchia")) {
-								only_one_GP_calculations_on_RE_scale_ = false;
-								has_duplicates_coords_ = only_one_GP_calculations_on_RE_scale_;
-							}
-							re_comps_cross_cov_cluster_i.push_back(std::shared_ptr<RECompGP<den_mat_t>>(new RECompGP<den_mat_t>(
-								coords_all, coords_ip_rescaled, re_comp->CovFunctionName(), re_comp->CovFunctionShape(), re_comp->CovFunctionOrder(), re_comp->CovFunctionTaperRange(), re_comp->CovFunctionTaperShape(), false, false, only_one_GP_calculations_on_RE_scale_)));
 							re_comps_ip_[cluster_i][0] = re_comps_ip_cluster_i;
-							re_comps_cross_cov_[cluster_i][0] = re_comps_cross_cov_cluster_i;
+							// The cross-covariance component is kept since the likelihood uses its map from the data to the unique locations
+							re_comp->SetCoordsIndPoints(coords_ip_rescaled);
 							re_comps_ip_cluster_i[0]->SetCovPars(pars);
-							re_comps_cross_cov_cluster_i[0]->SetCovPars(pars);
 							re_comps_ip_cluster_i[0]->CalcSigma();
-							re_comps_cross_cov_cluster_i[0]->CalcSigma();
+							re_comp->CalcSigma();
 							den_mat_t sigma_ip_stable = *(re_comps_ip_cluster_i[0]->GetZSigmaZt());
 							sigma_ip_stable.diagonal().array() *= JitterMultInducingPoints(sigma_ip_stable, gauss_likelihood_);
 							GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).compute(sigma_ip_stable);
 							//TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
-							//	(*(re_comps_cross_cov_cluster_i[0]->GetZSigmaZt())).transpose(), GetForCluster(chol_ip_cross_cov_, cluster_i, 0), false);
+							//	(*(re_comp->GetZSigmaZt())).transpose(), GetForCluster(chol_ip_cross_cov_, cluster_i, 0), false);
 							GPBoost::solve_lower_triangular(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
-								(*(re_comps_cross_cov_cluster_i[0]->GetZSigmaZt())).transpose(), GetForCluster(chol_ip_cross_cov_, cluster_i, 0), GPU_use_);
+								(*(re_comp->GetZSigmaZt())).transpose(), GetForCluster(chol_ip_cross_cov_, cluster_i, 0), GPU_use_);
 							SetNumIndPointsForCluster(cluster_i, num_ind_points);
 							if (num_ll_evaluations_ > 0) {
 								Log::REDebug("Inducing points redetermined after iteration number %d ", num_iter_ + 1);
@@ -7371,6 +7370,12 @@ namespace GPBoost {
 
 		/*! Random number generator */
 		RNG_t rng_;
+		/*! \brief Restores the state of a random number generator at the end of a scope in which the generator is seeded */
+		struct RestoreRNG {
+			RNG_t& rng;
+			const RNG_t state;
+			~RestoreRNG() { rng = state; }
+		};
 
 		/*! Use GPU */
 		bool GPU_use_ = false;
@@ -9477,10 +9482,9 @@ namespace GPBoost {
 				Log::REFatal("Duplicates found in inducing points / low-dimensional knots ");
 			}
 			re_comps_ip_cluster_i.push_back(gp_ip);
-			std::shared_ptr<RECompGP<den_mat_t>> re_comp_ip = std::dynamic_pointer_cast<RECompGP<den_mat_t>>(re_comps_ip_cluster_i[0]);
 			bool calc_on_RE_scale = only_one_GP_calculations_on_RE_scale_;
 			if (!(gp_approx_ == "full_scale_vecchia")) {
-				calc_on_RE_scale = num_gp_total_ == 1 && num_comps_total_ == 1 && !gauss_likelihood_ && re_comp_ip->HasIsotropicCovFct();
+				calc_on_RE_scale = num_gp_total_ == 1 && num_comps_total_ == 1 && !gauss_likelihood_;
 				if (!for_prediction_new_cluster) {
 					only_one_GP_calculations_on_RE_scale_ = calc_on_RE_scale;
 					has_duplicates_coords_ = calc_on_RE_scale;
@@ -13511,9 +13515,7 @@ namespace GPBoost {
 				// no need to call CalcCovFactor here for the Vecchia approximation for Gaussian data, this is done in the prediction steps below, 
 				//	but when predicting training data random effects, this is required
 				if (calc_cov_factor) {
-					if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
-						RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);//called if gp_approx_ == "vecchia" or  gp_approx_ == "full_scale_vecchia" and neighbors are selected based on correlations and not distances or gp_approx_ == "fitc" with ard kernel
-					}
+					RedetermineNearestNeighborsVecchiaInducingPointsFITCForGivenPars();
 					CalcCovFactor(true, 1.);
 					if (!gauss_likelihood_) {
 						//We reset the initial modes to 0. This is done to avoid that different calls to the prediction function lead to (very small) differences

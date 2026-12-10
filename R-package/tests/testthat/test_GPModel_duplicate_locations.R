@@ -60,10 +60,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   # range parameters (ARD and 'matern_space_time'), or the ones with the largest correlations ('space_time_gneiting' and
   # 'ar1_mf_' by default, and 'vecchia_correlation_based'). The correlation-based neighbors are found with a k-d tree for
   # 'space_time_gneiting' and 'ar1_mf_' with an isotropic base covariance and with brute force otherwise. For isotropic
-  # covariance functions, 'vecchia_correlation_based' selects the nearest neighbors in Euclidean distance. 'correlation'
-  # marks the settings with correlation-based neighbors. The latent process of the 'linear' covariance function has rank two
-  # (the number of coordinates), and most of its conditional variances in the Vecchia approximation are zero. The
-  # approximations of the latent process are then less accurate numerically
+  # covariance functions, 'vecchia_correlation_based' selects the nearest neighbors in Euclidean distance. The latent
+  # process of the 'linear' covariance function has rank two (the number of coordinates), and most of its conditional
+  # variances in the Vecchia approximation are zero. The approximations of the latent process are then less accurate
+  # numerically
   wendland_args <- list(cov_fct_taper_range = 0.5, cov_fct_taper_shape = 1)
   gneiting_pars <- c(1, 2, 5, 0.5, 1.5, 0.5, 0.5)
   vecchia_settings <- list(
@@ -87,25 +87,21 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     list(cov_function = "matern_space_time", coords = "space_time", cov_pars = c(1, 0.5, 0.2),
          args = list(cov_fct_shape = 1.5)),
     list(cov_function = "matern_space_time_estimate_shape", coords = "space_time", cov_pars = c(1, 0.5, 0.2, 1.2)),
-    list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars, correlation = TRUE),
+    list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars),
     list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars,
          gp_approx = "vecchia_euclidean"),
-    list(cov_function = "ar1_mf_exponential", coords = "multifidelity", cov_pars = c(1, 0.2, 0.5, 0.3, 0.8),
-         correlation = TRUE),
+    list(cov_function = "ar1_mf_exponential", coords = "multifidelity", cov_pars = c(1, 0.2, 0.5, 0.3, 0.8)),
     list(cov_function = "ar1_mf_exponential", coords = "multifidelity", cov_pars = c(1, 0.2, 0.5, 0.3, 0.8),
          gp_approx = "vecchia_euclidean"),
     list(cov_function = "ar1_mf_matern_ard", coords = "multifidelity", cov_pars = c(1, 0.2, 0.3, 0.5, 0.3, 0.2, 0.8),
-         args = list(cov_fct_shape = 1.5), correlation = TRUE),
-    list(cov_function = "ar1_mf_hurst", coords = "multifidelity", cov_pars = c(1, 0.6, 0.5, 0.4, 0.8), correlation = TRUE),
+         args = list(cov_fct_shape = 1.5)),
+    list(cov_function = "ar1_mf_hurst", coords = "multifidelity", cov_pars = c(1, 0.6, 0.5, 0.4, 0.8)),
     list(cov_function = "exponential", coords = "2d", cov_pars = c(1, 0.2), gp_approx = "vecchia_correlation_based"),
-    list(cov_function = "wendland", coords = "2d", cov_pars = 1, args = wendland_args, gp_approx = "vecchia_correlation_based",
-         correlation = TRUE),
-    list(cov_function = "linear", coords = "2d", cov_pars = 1, gp_approx = "vecchia_correlation_based", correlation = TRUE,
-         tolerance = 1e-3),
-    list(cov_function = "hurst", coords = "2d", cov_pars = c(1, 0.6), gp_approx = "vecchia_correlation_based",
-         correlation = TRUE),
-    list(cov_function = "hurst_ard", coords = "2d", cov_pars = c(1, 0.7, 0.6), gp_approx = "vecchia_correlation_based",
-         correlation = TRUE)
+    list(cov_function = "wendland", coords = "2d", cov_pars = 1, args = wendland_args,
+         gp_approx = "vecchia_correlation_based"),
+    list(cov_function = "linear", coords = "2d", cov_pars = 1, gp_approx = "vecchia_correlation_based", tolerance = 1e-3),
+    list(cov_function = "hurst", coords = "2d", cov_pars = c(1, 0.6), gp_approx = "vecchia_correlation_based"),
+    list(cov_function = "hurst_ard", coords = "2d", cov_pars = c(1, 0.7, 0.6), gp_approx = "vecchia_correlation_based")
   )
   # Every setting is used with a Gaussian likelihood, with a Vecchia approximation of the latent process for a Gaussian
   # likelihood ('vecchia_latent'), and with a non-Gaussian likelihood. For the latter two, the Vecchia approximation is
@@ -125,22 +121,14 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
     dat <- get_coords(setting$coords)
     args <- c(list(gp_coords = dat$coords, cov_function = setting$cov_function, likelihood = likelihood), setting$args)
-    # For a non-Gaussian likelihood and 'vecchia_latent', predictions with neighbors among the training and prediction
-    # points ('_cond_all') are not supported for prediction points at training locations, except with correlation-based
-    # neighbors
-    pred_types <- c("order_obs_first_cond_obs_only", "latent_order_obs_first_cond_obs_only")
-    pred_types_not_supported <- character(0)
+    pred_types <- c("order_obs_first_cond_obs_only", "latent_order_obs_first_cond_obs_only", "order_obs_first_cond_all",
+                    "latent_order_obs_first_cond_all")
     if (variant == "gaussian") {
-      pred_types <- c(pred_types, "order_obs_first_cond_all", "latent_order_obs_first_cond_all", "order_pred_first")
-    } else if (isTRUE(setting$correlation)) {
-      pred_types <- c(pred_types, "order_obs_first_cond_all", "latent_order_obs_first_cond_all")
-    } else {
-      pred_types_not_supported <- c("order_obs_first_cond_all", "latent_order_obs_first_cond_all")
+      pred_types <- c(pred_types, "order_pred_first")
     }
     list(args = args, gp_approx = gp_approx, coords_pred = dat$coords_pred, cov_pars = cov_pars,
          y = if (likelihood == "gaussian") y_gauss else y_bin, pred_types = pred_types,
          tolerance = if (is.null(setting$tolerance)) TOLERANCE_EXACT else setting$tolerance,
-         pred_types_not_supported = pred_types_not_supported,
          label = paste(setting$cov_function, setting$coords, gp_approx, likelihood))
   }
   # The error variance of 'vecchia_latent' is an auxiliary parameter, and the predictions use the one passed last
@@ -186,12 +174,6 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
           } else {
             expect_lt(max(abs(pred$cov - pred_exact$cov)), model$tolerance, label = label)
           }
-        }
-        for (pred_type in model$pred_types_not_supported) {
-          gp_model$set_prediction_data(vecchia_pred_type = pred_type, num_neighbors_pred = num_neighbors)
-          expect_error(predict(gp_model, y = model$y, gp_coords_pred = model$coords_pred, cov_pars = model$cov_pars,
-                               predict_var = TRUE, predict_response = FALSE),
-                       "Duplicates found among training and test coordinates")
         }
       }
     }

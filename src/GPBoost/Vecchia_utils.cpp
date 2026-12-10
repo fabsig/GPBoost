@@ -2754,6 +2754,8 @@ namespace GPBoost {
 		std::vector<std::vector<int>> nearest_neighbors_cluster_i(num_re_pred_cli);
 		std::vector<den_mat_t> dist_obs_neighbors_cluster_i(num_re_pred_cli);
 		std::vector<den_mat_t> dist_between_neighbors_cluster_i(num_re_pred_cli);
+		// Prediction points at training locations or at the same location need no check. 'Dp' is not inverted, and the nugget
+		//	effect or the jitter makes the covariance matrix of neighbors at the same location invertible
 		bool check_has_duplicates = false;
 		bool distances_saved = re_comp->HasIsotropicCovFct() && save_distances_isotropic_cov_fct;
 		bool scale_coordinates = re_comp->UseScaledCoordinates();
@@ -2811,9 +2813,6 @@ namespace GPBoost {
 			}
 		}
 		else {//find neighbors among both the observed and prediction locations
-			if (!gauss_likelihood) {
-				check_has_duplicates = true;
-			}
 			if ((gp_approx == "full_scale_vecchia" && vecchia_neighbor_selection == "residual_correlation") || vecchia_neighbor_selection == "correlation") {
 				find_nearest_neighbors_Vecchia_FSA_fast(coords_all, num_re_cli + num_re_pred_cli, num_neighbors_pred, chol_ip_cross_cov_obs_pred,
 					&chol_fact_sigma_ip_cluster_i, vecchia_neighbor_selection,
@@ -2830,11 +2829,6 @@ namespace GPBoost {
 					find_nearest_neighbors_Vecchia_fast(coords_scaled, num_re_cli + num_re_pred_cli, num_neighbors_pred,
 						nearest_neighbors_cluster_i, dist_obs_neighbors_cluster_i, dist_between_neighbors_cluster_i, num_re_cli, -1, check_has_duplicates,
 						vecchia_neighbor_selection, rng, distances_saved, GPU_use);
-				}
-				if (check_has_duplicates) {
-					Log::REFatal("Duplicates found among training and test coordinates. "
-						"This is not supported for predictions with a Vecchia approximation for non-Gaussian likelihoods "
-						"when neighbors are selected among both training and test points ('_cond_all') ");
 				}
 			}
 		}

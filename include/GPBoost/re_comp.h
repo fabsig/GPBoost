@@ -1915,6 +1915,17 @@ namespace GPBoost {
 			return(coords_);
 		}
 
+		/*!
+		* \brief Replace the inducing points of a cross-covariance component. The data points and the map from the data to the
+		*		unique locations do not change
+		* \param coords_ind_point Coordinates of the new inducing points
+		*/
+		void SetCoordsIndPoints(const den_mat_t& coords_ind_point) {
+			CHECK(is_cross_covariance_IP_ && !apply_tapering_ && !apply_tapering_manually_);
+			coords_ind_point_ = coords_ind_point;
+			sigma_defined_ = false;
+		}
+
 		void GetCoordsForEuclideanNeighborSearch(den_mat_t& coords) const {
 			if (cov_function_->IsAR1Multifidelity()) {
 				coords = coords_.leftCols(coords_.cols() - 1);
