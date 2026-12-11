@@ -217,6 +217,72 @@ test_that("EGPD carriers with multiple observations at the same location (Vecchi
   }
 })
 
+test_that("likelihood and predictions for a negative shape when observations lie above the endpoint at the zero mode", {
+  # With a negative shape, the GPD has the upper endpoint exp(eta) / |shape|. The mode finding of a likelihood evaluation
+  # and of a prediction starts at the zero mode, where some observations lie above this endpoint. The approximations
+  # below are exact here (all neighbors or all points as inducing points), so they must agree with the exact GP
+  n <- 40
+  coords <- cbind(sim_rand_unif_egpd(n, 0.29), sim_rand_unif_egpd(n, 0.83))
+  shape <- -0.3
+  y <- sim_gpd_lcg(rep(1, n), shape, 0.41)
+  expect_true(any(y > 1 / abs(shape)))
+  nll_and_pred <- function(model_args, cov_pars, pred_args, likelihood = "gpd", aux_pars = shape, y_use = y) {
+    gp_model <- do.call(GPModel, c(model_args, list(likelihood = likelihood)))
+    nll <- gp_model$neg_log_likelihood(cov_pars, y_use, fixed_effects = rep(0, n), aux_pars = aux_pars)
+    gp_model$set_optim_params(params = list(init_aux_pars = aux_pars))
+    pred <- do.call(gp_model$predict, c(list(y = y_use, cov_pars = cov_pars, predict_var = TRUE), pred_args))
+    list(nll = nll, pred = c(pred$mu, pred$var))
+  }
+  gp_args <- list(gp_coords = coords, cov_function = "exponential")
+  cov_pars <- c(1, 0.3)
+  pred_args <- list(gp_coords_pred = coords[1:3, ])
+  exact <- nll_and_pred(c(gp_args, gp_approx = "none"), cov_pars, pred_args)
+  expect_true(is.finite(exact$nll))
+  approximations <- list(vecchia = list(gp_approx = "vecchia", num_neighbors = n - 1, matrix_inversion_method = "cholesky"),
+                         fitc = list(gp_approx = "fitc", num_ind_points = n),
+                         vif = list(gp_approx = "full_scale_vecchia", num_ind_points = 10, num_neighbors = n - 1,
+                                    matrix_inversion_method = "cholesky"))
+  for (approx_args in approximations) {
+    approx <- nll_and_pred(c(gp_args, approx_args), cov_pars, pred_args)
+    expect_equal(approx$nll, exact$nll, tolerance = 1e-6)
+    expect_equal(approx$pred, exact$pred, tolerance = 1e-6)
+  }
+  vecchia_iterative <- nll_and_pred(c(gp_args, gp_approx = "vecchia", num_neighbors = n - 1, matrix_inversion_method = "iterative"),
+                                    cov_pars, pred_args)
+  expect_equal(vecchia_iterative$nll, exact$nll, tolerance = 1e-2)
+  expect_equal(vecchia_iterative$pred, exact$pred, tolerance = 1e-1)
+  # A grouped random effect equals a GP on the group index with a range for which different groups are uncorrelated,
+  #   both without and with the Vecchia approximation (multiple observations at the same location)
+  group <- rep(1:10, each = 4)
+  group_gp_args <- list(gp_coords = matrix(as.numeric(group), ncol = 1), cov_function = "exponential")
+  grouped <- nll_and_pred(list(group_data = group), 0.5, list(group_data_pred = 1:3))
+  expect_true(is.finite(grouped$nll))
+  for (approx_args in list(list(gp_approx = "none"),
+                           list(gp_approx = "vecchia", num_neighbors = 9, matrix_inversion_method = "cholesky"))) {
+    grouped_as_gp <- nll_and_pred(c(group_gp_args, approx_args), c(0.5, 1e-3), list(gp_coords_pred = matrix(c(1, 2, 3), ncol = 1)))
+    expect_equal(grouped_as_gp$nll, grouped$nll, tolerance = 1e-6)
+    expect_equal(grouped_as_gp$pred, grouped$pred, tolerance = 1e-6)
+  }
+  # The same for a hurdle likelihood, whose zeros have no endpoint
+  y_hurdle <- y
+  y_hurdle[seq(1, n, by = 5)] <- 0
+  hurdle <- nll_and_pred(list(group_data = group), 0.5, list(group_data_pred = 1:3), likelihood = "hurdle_gpd",
+                         aux_pars = c(shape, 0.2), y_use = y_hurdle)
+  hurdle_as_gp <- nll_and_pred(c(group_gp_args, gp_approx = "none"), c(0.5, 1e-3), list(gp_coords_pred = matrix(c(1, 2, 3), ncol = 1)),
+                               likelihood = "hurdle_gpd", aux_pars = c(shape, 0.2), y_use = y_hurdle)
+  expect_true(is.finite(hurdle$nll))
+  expect_equal(hurdle_as_gp$nll, hurdle$nll, tolerance = 1e-6)
+  expect_equal(hurdle_as_gp$pred, hurdle$pred, tolerance = 1e-6)
+  group2 <- rep(1:8, length.out = n)
+  crossed <- nll_and_pred(list(group_data = cbind(group, group2), matrix_inversion_method = "cholesky"), c(0.5, 0.3),
+                          list(group_data_pred = cbind(1:3, 1:3)))
+  crossed_iterative <- nll_and_pred(list(group_data = cbind(group, group2), matrix_inversion_method = "iterative"), c(0.5, 0.3),
+                                    list(group_data_pred = cbind(1:3, 1:3)))
+  expect_true(is.finite(crossed$nll))
+  expect_equal(crossed_iterative$nll, crossed$nll, tolerance = 1e-2)
+  expect_equal(crossed_iterative$pred, crossed$pred, tolerance = 1e-2)
+})
+
 test_that("EGPD response and auxiliary parameter validation is explicit", {
   expect_error(fitGPModel(group_data=1:3, y=c(1, 0, 2), likelihood="gpd"), "y > 0", fixed=TRUE)
   expect_error(fitGPModel(group_data=1:3, y=c(1, Inf, 2), likelihood="egpd_power"), "NaN or Inf")

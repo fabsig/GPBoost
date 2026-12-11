@@ -46,15 +46,22 @@ namespace GPBoost {
 			//CalcChol<T_mat>(chol_fact_Sigma, Sigma_stable, chol_fact_pattern_analyzed_);
 			//SigmaI_mode_ = chol_fact_Sigma.solve(mode_);
 		}
-		T_chol chol_fact_Sigma;
-		if (kink_cliping_) {
-			T_mat Sigma_stable = (*Sigma);
-			Sigma_stable.diagonal().array() *= JITTER_MUL;
-			CalcChol<T_mat>(chol_fact_Sigma, Sigma_stable, chol_fact_pattern_analyzed_);
-		}
 		vec_t location_par;//location parameter = mode of random effects + fixed effects
 		double* location_par_ptr;
 		InitializeLocationPar(fixed_effects, location_par, &location_par_ptr);
+		const bool mode_moved_into_support = MoveModeIntoSupport(y_data, location_par_ptr);
+		T_chol chol_fact_Sigma;
+		if (kink_cliping_ || mode_moved_into_support) {
+			T_mat Sigma_stable = (*Sigma);
+			Sigma_stable.diagonal().array() *= JITTER_MUL;
+			bool chol_fact_Sigma_pattern_analyzed = false;// 'chol_fact_pattern_analyzed_' belongs to 'chol_fact_Id_plus_Wsqrt_Sigma_Wsqrt_'
+			CalcChol<T_mat>(chol_fact_Sigma, Sigma_stable, chol_fact_Sigma_pattern_analyzed);
+		}
+		if (mode_moved_into_support) {
+			SigmaI_mode_ = chol_fact_Sigma.solve(mode_);
+			mode_ = (*Sigma) * SigmaI_mode_;// so that the initial approx_marginal_ll is exact
+			UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr);
+		}
 		// Initialize objective function (LA approx. marginal likelihood) for use as convergence criterion
 		approx_marginal_ll = -0.5 * (SigmaI_mode_.dot(mode_)) + LogLikelihood(y_data, y_data_int, location_par_ptr);
 		double approx_marginal_ll_new = approx_marginal_ll;
@@ -320,6 +327,9 @@ namespace GPBoost {
 		vec_t location_par;
 		double* location_par_ptr_dummy;//not used
 		UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr_dummy);
+		if (MoveModeIntoSupport(y_data, location_par.data())) {
+			UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr_dummy);
+		}
 		const sp_mat_t* SigmaI_ptr = &SigmaI;
 		sp_mat_t SigmaI_re_gp;//precision for grouped REs + Vecchia GP
 		if (has_vecchia_gp) {
@@ -660,6 +670,9 @@ namespace GPBoost {
 		vec_t location_par(dim_location_par_);//location parameter = mode of random effects + fixed effects (+ possibly additional fixed-effects-only blocks)
 		double* location_par_ptr_dummy;//not used
 		UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr_dummy);
+		if (MoveModeIntoSupport(y_data, location_par.data())) {
+			UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr_dummy);
+		}
 		// Initialize objective function (LA approx. marginal likelihood) for use as convergence criterion
 		if (iid_model_) {
 			approx_marginal_ll = LogLikelihood(y_data, y_data_int, location_par.data());
@@ -795,6 +808,9 @@ namespace GPBoost {
 		den_mat_t sigma_woodbury_woodbury;
 		chol_den_mat_t chol_fact_sigma_woodbury_woodbury;
 		InitializeLocationPar(fixed_effects, location_par, &location_par_ptr);
+		if (MoveModeIntoSupport(y_data, location_par_ptr)) {
+			UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr);
+		}
 		// Initialize objective function (LA approx. marginal likelihood) for use as convergence criterion
 		B_mode = B_rm_ * mode_;
 		D_inv_B_mode = D_inv_rm_.diagonal().asDiagonal() * B_mode;
@@ -1267,6 +1283,9 @@ namespace GPBoost {
 		int cg_max_num_it_tridiag = cg_max_num_it_tridiag_;
 		den_mat_t I_k_plus_Sigma_L_kt_W_Sigma_L_k;
 		InitializeLocationPar(fixed_effects, location_par, &location_par_ptr);
+		if (MoveModeIntoSupport(y_data, location_par_ptr)) {
+			UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr);
+		}
 		// Initialize objective function (LA approx. marginal likelihood) for use as convergence criterion
 		approx_marginal_ll = LogLikelihood(y_data, y_data_int, location_par_ptr);
 		if (num_sets_re_ == 1) {
@@ -1666,9 +1685,13 @@ namespace GPBoost {
 			// Note: avoid the inversion of Sigma = (cross_cov * sigma_ip^-1 * cross_cov^T + fitc_resid_diag) with the Woodbury formula since fitc_resid_diag can be zero.
 			//       This is also the reason why we initilize with mode_ = Sigma * SigmaI_mode_ and not SigmaI_mode_ = Sigma^-1 mode_
 		}
+		vec_t location_par;//location parameter = mode of random effects + fixed effects
+		double* location_par_ptr;
+		InitializeLocationPar(fixed_effects, location_par, &location_par_ptr);
+		const bool mode_moved_into_support = MoveModeIntoSupport(y_data, location_par_ptr);
 		chol_den_mat_t chol_M_woodbury;
 		vec_t Dinv;
-		if (kink_cliping_) {
+		if (kink_cliping_ || mode_moved_into_support) {
 			//CHECK((fitc_resid_diag.array() > 0.0).all());
 			const double jitter_D = 1e-12 * (1.0 + fitc_resid_diag.cwiseAbs().maxCoeff());
 			vec_t D_safe = fitc_resid_diag.array() + jitter_D;
@@ -1682,9 +1705,13 @@ namespace GPBoost {
 			chol_M_woodbury.compute(M);
 			CheckCholeskyFactorization(chol_M_woodbury, "FindModePostRandEffCalcMLLFITC covariance Woodbury matrix");
 		}
-		vec_t location_par;//location parameter = mode of random effects + fixed effects
-		double* location_par_ptr;
-		InitializeLocationPar(fixed_effects, location_par, &location_par_ptr);
+		if (mode_moved_into_support) {
+			// Sigma^-1 mode with the Woodbury formula, and then mode = Sigma * SigmaI_mode_ so that the initial approx_marginal_ll is exact
+			vec_t Dinv_mode = Dinv.array() * mode_.array();
+			SigmaI_mode_ = Dinv_mode - Dinv.asDiagonal() * ((*cross_cov) * chol_M_woodbury.solve((*cross_cov).transpose() * Dinv_mode));
+			mode_ = ((*cross_cov) * chol_fact_sigma_ip.solve((*cross_cov).transpose() * SigmaI_mode_)) + (fitc_resid_diag.asDiagonal() * SigmaI_mode_);
+			UpdateLocationParNewMode(mode_, fixed_effects, location_par, &location_par_ptr);
+		}
 		// Initialize objective function (LA approx. marginal likelihood) for use as convergence criterion
 		approx_marginal_ll = -0.5 * (SigmaI_mode_.dot(mode_)) + LogLikelihood(y_data, y_data_int, location_par_ptr);
 		double approx_marginal_ll_new = approx_marginal_ll;

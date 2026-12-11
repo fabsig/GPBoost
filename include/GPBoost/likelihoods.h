@@ -8218,6 +8218,62 @@ namespace GPBoost {
 		}//end InitializeModeForModeFinding
 
 		/*!
+		* \brief Move the starting mode of the mode finding algorithm into the support of the likelihood. A GPD or EGPD
+		*			likelihood with a negative shape xi has the finite upper endpoint exp(eta) / |xi|, and the log-likelihood
+		*			is minus infinity if an observation lies above it. This can happen at the zero mode with which predictions
+		*			start, and at the mode of the previous call if the shape has decreased since then. For every such
+		*			observation, the random effects with a positive loading are increased until |xi| * y * exp(-eta) <= 1/2.
+		*			This moves all observations into the support if no loading is negative (e.g., no random slopes).
+		*			Shared by all 'FindModePostRandEffCalcMLL*' variants
+		* \param y_data Response variable data
+		* \param location_par Location parameter at the starting mode
+		* \return True if the mode has been changed
+		*/
+		bool MoveModeIntoSupport(const double* y_data,
+			const double* location_par) {
+			if (!HasEGPDBase() || aux_pars_[0] >= 0.5) {// aux_pars_[0] = xi + 0.5
+				return false;
+			}
+			const double log_minus_xi = std::log(0.5 - aux_pars_[0]);
+			auto is_outside_support = [&](data_size_t i) {
+				return y_data[i] > 0. && !(has_weights_ && weights_[i] == 0.) && log_minus_xi + std::log(y_data[i]) >= location_par[i];
+			};
+			int num_outside = 0;
+#pragma omp parallel for schedule(static) reduction(+:num_outside)
+			for (data_size_t i = 0; i < num_data_; ++i) {
+				if (is_outside_support(i)) {
+					num_outside++;
+				}
+			}
+			if (num_outside == 0) {
+				return false;
+			}
+			vec_t mode_increase = vec_t::Zero(dim_mode_per_set_re_);
+			for (data_size_t i = 0; i < num_data_; ++i) {
+				if (!is_outside_support(i)) {
+					continue;
+				}
+				const double location_par_increase = log_minus_xi + std::log(2. * y_data[i]) - location_par[i];
+				if (use_random_effects_indices_of_data_) {
+					const data_size_t j = random_effects_indices_of_data_[i];
+					mode_increase[j] = std::max(mode_increase[j], location_par_increase);
+				}
+				else if (use_Z_) {
+					for (sp_mat_t::InnerIterator it(*Zt_, i); it; ++it) {
+						if (it.value() > 0.) {
+							mode_increase[it.row()] = std::max(mode_increase[it.row()], location_par_increase / it.value());
+						}
+					}
+				}
+				else {
+					mode_increase[i] = location_par_increase;
+				}
+			}
+			mode_.head(dim_mode_per_set_re_) += mode_increase;
+			return true;
+		}//end MoveModeIntoSupport
+
+		/*!
 		* \brief Acceptance test of the backtracking line search of the mode update: the candidate mode is accepted
 		*			if the objective function has increased sufficiently (Armijo condition; 'grad_dot_direction' is 0
 		*			if 'armijo_condition_' is false, in which case any increase is accepted), otherwise the learning
