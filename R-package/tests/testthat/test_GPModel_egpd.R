@@ -226,11 +226,14 @@ test_that("likelihood and predictions for a negative shape when observations lie
   shape <- -0.3
   y <- sim_gpd_lcg(rep(1, n), shape, 0.41)
   expect_true(any(y > 1 / abs(shape)))
-  nll_and_pred <- function(model_args, cov_pars, pred_args, likelihood = "gpd", aux_pars = shape, y_use = y) {
-    gp_model <- do.call(GPModel, c(model_args, list(likelihood = likelihood)))
+  nll_and_pred <- function(model_args, cov_pars, pred_args, likelihood = "gpd", aux_pars = shape, y_use = y, params = list()) {
+    # Depending on the platform, an inducing point of the VIF approximation coincides with a data point, which is reported
+    capture.output(gp_model <- do.call(GPModel, c(model_args, list(likelihood = likelihood))), file = "NUL")
+    gp_model$set_optim_params(params = c(params, list(init_aux_pars = aux_pars)))
     nll <- gp_model$neg_log_likelihood(cov_pars, y_use, fixed_effects = rep(0, n), aux_pars = aux_pars)
-    gp_model$set_optim_params(params = list(init_aux_pars = aux_pars))
-    pred <- do.call(gp_model$predict, c(list(y = y_use, cov_pars = cov_pars, predict_var = TRUE), pred_args))
+    # The Vecchia approximations report that the number of neighbors for predictions is reduced to the number of locations
+    capture.output(pred <- do.call(gp_model$predict, c(list(y = y_use, cov_pars = cov_pars, predict_var = TRUE), pred_args)),
+                   file = "NUL")
     list(nll = nll, pred = c(pred$mu, pred$var))
   }
   gp_args <- list(gp_coords = coords, cov_function = "exponential")
@@ -247,8 +250,12 @@ test_that("likelihood and predictions for a negative shape when observations lie
     expect_equal(approx$nll, exact$nll, tolerance = 1e-6)
     expect_equal(approx$pred, exact$pred, tolerance = 1e-6)
   }
+  # The negative log-likelihood of the iterative methods is stochastic. Over seeds, its standard deviation is 0.4 for
+  #   the Vecchia approximation and 0.13 for the crossed random effects below with the default of 50 random vectors, and
+  #   0.1 and 0.03 with 1000 random vectors
+  params_iterative <- list(num_rand_vec_trace = 1000)
   vecchia_iterative <- nll_and_pred(c(gp_args, gp_approx = "vecchia", num_neighbors = n - 1, matrix_inversion_method = "iterative"),
-                                    cov_pars, pred_args)
+                                    cov_pars, pred_args, params = params_iterative)
   expect_equal(vecchia_iterative$nll, exact$nll, tolerance = 1e-2)
   expect_equal(vecchia_iterative$pred, exact$pred, tolerance = 1e-1)
   # A grouped random effect equals a GP on the group index with a range for which different groups are uncorrelated,
@@ -277,7 +284,7 @@ test_that("likelihood and predictions for a negative shape when observations lie
   crossed <- nll_and_pred(list(group_data = cbind(group, group2), matrix_inversion_method = "cholesky"), c(0.5, 0.3),
                           list(group_data_pred = cbind(1:3, 1:3)))
   crossed_iterative <- nll_and_pred(list(group_data = cbind(group, group2), matrix_inversion_method = "iterative"), c(0.5, 0.3),
-                                    list(group_data_pred = cbind(1:3, 1:3)))
+                                    list(group_data_pred = cbind(1:3, 1:3)), params = params_iterative)
   expect_true(is.finite(crossed$nll))
   expect_equal(crossed_iterative$nll, crossed$nll, tolerance = 1e-2)
   expect_equal(crossed_iterative$pred, crossed$pred, tolerance = 1e-2)
