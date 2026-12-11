@@ -1647,10 +1647,6 @@ namespace GPBoost {
 		//	the algorithm of Ra and Kim (1993), which is faster for many coordinates
 		const int max_dim_kd_tree = 20;
 		const bool use_kd_tree = dim_coords <= max_dim_kd_tree;
-		// The GPU compares all pairs of points, which is faster than the searches on the CPU from this number of coordinates
-		//	on (n = 10^6, RTX 4090 against 16 threads of an EPYC 9554)
-		const int min_dim_GPU_search = 12;
-		const bool use_GPU_search = GPU_use && neighbor_selection == "nearest" && dim_coords >= min_dim_GPU_search;
 		//For the algorithm of Ra and Kim: sort along the sum of the coordinates or, if the sums hardly vary, along another direction
 		std::vector<double> coords_sum;
 		std::vector<int> sort_sum;
@@ -1701,8 +1697,11 @@ namespace GPBoost {
 			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;//The first point (first_i) for which the search is done is the point with index (num_neighbors + 1) or start_at
 			// The GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
 			int first_i_GPU = num_data;
+			// The GPU compares all pairs of points, which is faster than the searches on the CPU from this number of coordinates
+			//	on (n = 10^6, RTX 4090 against 16 threads of an EPYC 9554)
+			const int min_dim_GPU_search = 12;
+			if (GPU_use && neighbor_selection == "nearest" && dim_coords >= min_dim_GPU_search) {
 #ifdef USE_CUDA_GP
-			if (use_GPU_search) {
 				// the CPU searches the neighbors of the first points, which have few candidates
 				first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
 				if (!find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0, vec_t(), 0,
@@ -1717,8 +1716,8 @@ namespace GPBoost {
 							check_has_duplicates, has_duplicates);
 					}
 				}
-			}
 #endif
+			}
 			if (first_i < first_i_GPU) {
 				// The random neighbors of every point are drawn with a random number generator of their own, which is seeded
 				//	from 'gen', such that they do not depend on the number of threads
