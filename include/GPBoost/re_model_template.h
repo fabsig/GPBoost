@@ -2763,6 +2763,10 @@ namespace GPBoost {
 						rand_vec_probe_P_inv = rand_vec_probe_[cluster_i];
 					}
 				}
+				// sigma_ip^-1 * sigma_cross_cov, the same for all parameters, calculated when it is first needed
+				den_mat_t sigma_ip_inv_sigma_cross_cov;
+				// version of sigma_cross_cov * sigma_ip^-1, which FITCGradTermsGPU() keeps on the GPU for all parameters
+				const int64_t cross_cov_sigma_ip_inv_version = NewMatrixVersion();
 				vec_t vecchia_y, cross_cov_vecchia_y, woodbury_vecchia_y;
 				if (gp_approx_ == "full_scale_vecchia") {
 					vecchia_y = D_inv_rm_[cluster_i][0] * (B_rm_[cluster_i][0] * y_[cluster_i]);
@@ -2777,7 +2781,8 @@ namespace GPBoost {
 						// derivative of the marginal variance, which has no jitter, and of the inducing point matrix with the jitter
 						const double marg_var_grad = sigma_ip_stable_grad.coeff(0, 0);
 						JitterInducingPointsGrad(*(GetForCluster(re_comps_ip_, cluster_i, 0)[j]->GetZSigmaZt()), gauss_likelihood_, sigma_ip_stable_grad);
-						den_mat_t cross_cov_grad_t = (*cross_cov_grad).transpose();
+						den_mat_t cross_cov_grad_t;
+						CalcTranspose(*cross_cov_grad, cross_cov_grad_t);
 						// Trace of sigma_ip^-1 * sigma_ip_grad
 						if (matrix_inversion_method_ == "cholesky") {
 							den_mat_t sigma_ip_inv_sigma_ip_stable_grad = GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).solve(sigma_ip_stable_grad);
@@ -2824,10 +2829,10 @@ namespace GPBoost {
 							// Initialize Residual Process
 							GetForCluster(re_comps_resid_, cluster_i, 0)[j]->CalcSigma();
 							std::shared_ptr<T_mat> sigma_resid_grad = GetForCluster(re_comps_resid_, cluster_i, 0)[j]->GetZSigmaZtGrad(ipar, true, 1.);
-							// sigma_ip^-1 * sigma_cross_cov
-							//den_mat_t sigma_ip_inv_sigma_cross_cov = GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).solve((*cross_cov).transpose());
-							den_mat_t sigma_ip_inv_sigma_cross_cov;
-							GPBoost::solve_linear_sys(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0), (*cross_cov).transpose(), sigma_ip_inv_sigma_cross_cov, GPU_use_);
+							if (sigma_ip_inv_sigma_cross_cov.size() == 0) {
+								CalcTranspose(*cross_cov, sigma_ip_inv_sigma_cross_cov);
+								GPBoost::solve_linear_sys(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0), sigma_ip_inv_sigma_cross_cov, sigma_ip_inv_sigma_cross_cov, GPU_use_);
+							}
 							// Subtract gradient of predictive process covariance
 							den_mat_t sigma_ip_stable_grad_sigma_ip_inv_sigma_cross_cov;// = sigma_ip_stable_grad * sigma_ip_inv_sigma_cross_cov;
 							GPBoost::matmul(sigma_ip_stable_grad, sigma_ip_inv_sigma_cross_cov, sigma_ip_stable_grad_sigma_ip_inv_sigma_cross_cov, GPU_use_);
@@ -2914,25 +2919,36 @@ namespace GPBoost {
 									FITC_Diag_grad[ii] += GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->GetZSigmaZtGradDiagonal_ii(ii, ipar, true, 0.);//uses coords of all data points to calculate Sigma[ii,ii]
 								}
 							}
-							//den_mat_t sigma_ip_inv_sigma_cross_cov = GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).solve((*cross_cov).transpose());
-							den_mat_t sigma_ip_inv_sigma_cross_cov;
-							GPBoost::solve_linear_sys(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0), (*cross_cov).transpose(), sigma_ip_inv_sigma_cross_cov, GPU_use_);
-							//den_mat_t sigma_ip_grad_inv_sigma_cross_cov = sigma_ip_stable_grad * sigma_ip_inv_sigma_cross_cov;
-							den_mat_t sigma_ip_grad_inv_sigma_cross_cov;
-							GPBoost::matmul(sigma_ip_stable_grad, sigma_ip_inv_sigma_cross_cov, sigma_ip_grad_inv_sigma_cross_cov, GPU_use_);
-#pragma omp parallel for schedule(static)
-							for (int ii = 0; ii < num_data_per_cluster_[cluster_i]; ++ii) {
-								FITC_Diag_grad[ii] -= 2 * sigma_ip_inv_sigma_cross_cov.col(ii).dot((*cross_cov_grad).transpose().col(ii))
-									- sigma_ip_inv_sigma_cross_cov.col(ii).dot(sigma_ip_grad_inv_sigma_cross_cov.col(ii));
+							// FITC_Diag_grad -= 2 * a_i^T * c_i - a_i^T * sigma_ip_stable_grad * a_i for the columns a_i of sigma_ip^-1 * sigma_cross_cov
+							//	and the rows c_i of cross_cov_grad, and cross_cov^T * fitc_resid_diag^-1 * cross_cov_grad for the derivative of the
+							//	Woodbury matrix
+							vec_t fitc_resid_diag_I = fitc_resid_diag_[cluster_i].cwiseInverse();
+							vec_t FITC_Diag_grad_terms;
+							if (GPU_use_ && FITCGradTermsGPU(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0), *cross_cov,
+								GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->SigmaVersion(), cross_cov_sigma_ip_inv_version, sigma_ip_stable_grad,
+								*cross_cov_grad, fitc_resid_diag_I, FITC_Diag_grad_terms, cross_cov_grad_sigma_resid_inv_cross_cov_T)) {
+								FITC_Diag_grad -= FITC_Diag_grad_terms;
 							}
-							sigma_ip_inv_sigma_cross_cov.resize(0, 0);
-							sigma_ip_grad_inv_sigma_cross_cov.resize(0, 0);
+							else {
+								if (sigma_ip_inv_sigma_cross_cov.size() == 0) {
+									CalcTranspose(*cross_cov, sigma_ip_inv_sigma_cross_cov);
+									GPBoost::solve_linear_sys(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0), sigma_ip_inv_sigma_cross_cov, sigma_ip_inv_sigma_cross_cov, GPU_use_);
+								}
+								//den_mat_t sigma_ip_grad_inv_sigma_cross_cov = sigma_ip_stable_grad * sigma_ip_inv_sigma_cross_cov;
+								den_mat_t sigma_ip_grad_inv_sigma_cross_cov;
+								GPBoost::matmul(sigma_ip_stable_grad, sigma_ip_inv_sigma_cross_cov, sigma_ip_grad_inv_sigma_cross_cov, GPU_use_);
+#pragma omp parallel for schedule(static)
+								for (int ii = 0; ii < num_data_per_cluster_[cluster_i]; ++ii) {
+									FITC_Diag_grad[ii] -= 2 * sigma_ip_inv_sigma_cross_cov.col(ii).dot((*cross_cov_grad).transpose().col(ii))
+										- sigma_ip_inv_sigma_cross_cov.col(ii).dot(sigma_ip_grad_inv_sigma_cross_cov.col(ii));
+								}
+								sigma_ip_grad_inv_sigma_cross_cov.resize(0, 0);
+								GPBoost::matmul_AtDB(*cross_cov, fitc_resid_diag_I, *cross_cov_grad, cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_,
+									GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->SigmaVersion());
+							}
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] -= 0.5 * y_aux_[cluster_i].dot(FITC_Diag_grad.asDiagonal() * y_aux_[cluster_i]) / error_var;
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] += 0.5 * FITC_Diag_grad.dot(fitc_resid_diag_[cluster_i].cwiseInverse());
 							// Derivative of Woodbury Matrix
-							vec_t fitc_resid_diag_I = fitc_resid_diag_[cluster_i].cwiseInverse();
-							GPBoost::matmul_AtDB(*cross_cov, fitc_resid_diag_I, *cross_cov_grad, cross_cov_grad_sigma_resid_inv_cross_cov_T, GPU_use_,
-								GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->SigmaVersion());
 							sigma_woodbury_grad = cross_cov_grad_sigma_resid_inv_cross_cov_T + cross_cov_grad_sigma_resid_inv_cross_cov_T.transpose();
 							fitc_resid_diag_I.array() *= fitc_resid_diag_I.array();
 							fitc_resid_diag_I.array() *= FITC_Diag_grad.array();
@@ -2949,6 +2965,7 @@ namespace GPBoost {
 						}
 					}//end NeedCovParGrad(ind_par_[j] + ipar)
 				}//end loop over ipar
+				ReleaseMatrixOnGPU(cross_cov_sigma_ip_inv_version);
 			}//end loop over comps	
 		}//end CalcGradPars_FITC_FSA_GaussLikelihood_Cluster_i
 
@@ -10281,12 +10298,22 @@ namespace GPBoost {
 						GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).compute(sigma_ip_stable);
 						const den_mat_t* cross_cov = GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->GetSigmaPtr();
 						if (gp_approx_ == "fitc") {
-							den_mat_t sigma_ip_Ihalf_sigma_cross_covT;
-							CalcTranspose(*cross_cov, sigma_ip_Ihalf_sigma_cross_covT);
-							//TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
-							//	sigma_ip_Ihalf_sigma_cross_covT, sigma_ip_Ihalf_sigma_cross_covT, false);
-							GPBoost::solve_lower_triangular(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
-								sigma_ip_Ihalf_sigma_cross_covT, sigma_ip_Ihalf_sigma_cross_covT, GPU_use_);
+							// variance of the predictive process, i.e., the diagonal of sigma_cross_cov * sigma_ip^-1 * sigma_cross_cov^T
+							vec_t pred_proc_var;
+							if (!GPU_use_ || !PredictiveProcessVarianceGPU(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0), *cross_cov,
+								GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->SigmaVersion(), pred_proc_var)) {
+								den_mat_t sigma_ip_Ihalf_sigma_cross_covT;
+								CalcTranspose(*cross_cov, sigma_ip_Ihalf_sigma_cross_covT);
+								//TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
+								//	sigma_ip_Ihalf_sigma_cross_covT, sigma_ip_Ihalf_sigma_cross_covT, false);
+								GPBoost::solve_lower_triangular(GetForCluster(chol_fact_sigma_ip_, cluster_i, 0),
+									sigma_ip_Ihalf_sigma_cross_covT, sigma_ip_Ihalf_sigma_cross_covT, GPU_use_);
+								pred_proc_var.resize(sigma_ip_Ihalf_sigma_cross_covT.cols());
+#pragma omp parallel for schedule(static)
+								for (int ii = 0; ii < (int)sigma_ip_Ihalf_sigma_cross_covT.cols(); ++ii) {
+									pred_proc_var[ii] = sigma_ip_Ihalf_sigma_cross_covT.col(ii).array().square().sum();
+								}
+							}
 							if (gauss_likelihood_) {
 								fitc_resid_diag_[cluster_i] = GetGaussianNuggetDiagFromWeights(cluster_i, re_comps_cross_cov_[cluster_i][0][0]);//add nugget effect variance
 							}
@@ -10303,10 +10330,7 @@ namespace GPBoost {
 									fitc_resid_diag_[cluster_i][ii] += GetForCluster(re_comps_cross_cov_, cluster_i, 0)[j]->GetZSigmaZtij(ii, ii);//uses coords of all data points (not IPs) to calculate Sigma[ii,ii]
 								}
 							}
-#pragma omp parallel for schedule(static)
-							for (int ii = 0; ii < GetForCluster(re_comps_cross_cov_, cluster_i, 0)[0]->GetNumUniqueREs(); ++ii) {
-								fitc_resid_diag_[cluster_i][ii] -= sigma_ip_Ihalf_sigma_cross_covT.col(ii).array().square().sum();
-							}
+							fitc_resid_diag_[cluster_i] -= pred_proc_var;
 						}
 						else if (gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
 							// Subtract predictive process covariance

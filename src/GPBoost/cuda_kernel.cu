@@ -880,10 +880,10 @@ namespace GPBoost {
             uint64_t last_use = 0;
         };
 
-        // Matrices kept on the GPU for later products (e.g., the cross-covariances of FITC and of its preconditioner); the
-        //	one that was used least recently is released when another one is added. The vector is used with the mutex of the
-        //	GPU context held, and it is never destroyed, since releasing a matrix at the exit of the process could come after
-        //	its destruction
+        // Matrices kept on the GPU for later products (e.g., the cross-covariances of FITC and of its preconditioner, and
+        //	Sigma_nm Sigma_m^-1 in the gradient of FITC); the one that was used least recently is released when another one is
+        //	added. The vector is used with the mutex of the GPU context held, and it is never destroyed, since releasing a
+        //	matrix at the exit of the process could come after its destruction
         constexpr size_t kMaxKeptMatrices = 2;
         std::vector<std::unique_ptr<KeptMatrix>>& KeptMatrices() {
             static std::vector<std::unique_ptr<KeptMatrix>>* kept = new std::vector<std::unique_ptr<KeptMatrix>>();
@@ -892,6 +892,46 @@ namespace GPBoost {
         uint64_t num_uses_kept_matrices = 0;
         // false as long as no matrix has been kept, so that releasing one does not start the GPU context
         std::atomic<bool> any_kept_matrix(false);
+
+        /*! \brief The kept matrix with version 'version', which is then the most recently used one, or nullptr if there is none */
+        double* FindKeptMatrix(int64_t version) {
+            for (const std::unique_ptr<KeptMatrix>& matrix : KeptMatrices()) {
+                if (matrix->version == version) {
+                    matrix->last_use = ++num_uses_kept_matrices;
+                    return matrix->data.Get<double>();
+                }
+            }
+            return nullptr;
+        }
+
+        /*!
+        * \brief Memory of 'bytes' bytes for a matrix that is kept with version 'version', after releasing the least recently used
+        *       kept matrix if the maximal number of them is kept. nullptr if the memory cannot be allocated
+        */
+        double* NewKeptMatrix(int64_t version,
+            size_t bytes,
+            cudaStream_t stream) {
+            std::vector<std::unique_ptr<KeptMatrix>>& kept = KeptMatrices();
+            if (kept.size() == kMaxKeptMatrices) {
+                auto least_recent = std::min_element(kept.begin(), kept.end(),
+                    [](const std::unique_ptr<KeptMatrix>& a, const std::unique_ptr<KeptMatrix>& b) { return a->last_use < b->last_use; });
+                kept.erase(least_recent);
+            }
+            std::unique_ptr<KeptMatrix> matrix(new KeptMatrix(version, stream));
+            if (!matrix->data.Allocate(bytes)) {
+                return nullptr;
+            }
+            matrix->last_use = ++num_uses_kept_matrices;
+            kept.push_back(std::move(matrix));
+            any_kept_matrix = true;
+            return kept.back()->data.Get<double>();
+        }
+
+        void EraseKeptMatrix(int64_t version) {
+            std::vector<std::unique_ptr<KeptMatrix>>& kept = KeptMatrices();
+            kept.erase(std::remove_if(kept.begin(), kept.end(),
+                [version](const std::unique_ptr<KeptMatrix>& matrix) { return matrix->version == version; }), kept.end());
+        }
 
         /*!
         * \brief The copy of A on the GPU: the kept copy with version 'A_version', uploaded first if it is not there, or, for
@@ -909,27 +949,19 @@ namespace GPBoost {
                 }
                 return temporary.Get<double>();
             }
-            std::vector<std::unique_ptr<KeptMatrix>>& kept = KeptMatrices();
-            for (const std::unique_ptr<KeptMatrix>& matrix : kept) {
-                if (matrix->version == A_version) {
-                    matrix->last_use = ++num_uses_kept_matrices;
-                    return matrix->data.Get<double>();
-                }
+            double* kept_copy = FindKeptMatrix(A_version);
+            if (kept_copy != nullptr) {
+                return kept_copy;
             }
-            if (kept.size() == kMaxKeptMatrices) {
-                auto least_recent = std::min_element(kept.begin(), kept.end(),
-                    [](const std::unique_ptr<KeptMatrix>& a, const std::unique_ptr<KeptMatrix>& b) { return a->last_use < b->last_use; });
-                kept.erase(least_recent);
-            }
-            std::unique_ptr<KeptMatrix> matrix(new KeptMatrix(A_version, stream));
-            if (!matrix->data.Allocate(bytes) ||
-                cudaMemcpyAsync(matrix->data.Get<double>(), A.data(), bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) {
+            kept_copy = NewKeptMatrix(A_version, bytes, stream);
+            if (kept_copy == nullptr) {
                 return nullptr;
             }
-            matrix->last_use = ++num_uses_kept_matrices;
-            kept.push_back(std::move(matrix));
-            any_kept_matrix = true;
-            return kept.back()->data.Get<double>();
+            if (cudaMemcpyAsync(kept_copy, A.data(), bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess) {
+                EraseKeptMatrix(A_version);
+                return nullptr;
+            }
+            return kept_copy;
         }
 
     }  // namespace
@@ -940,9 +972,7 @@ namespace GPBoost {
         }
         GPUContext& context = GPUContext::Get();
         std::lock_guard<std::mutex> lock(context.Mutex());
-        std::vector<std::unique_ptr<KeptMatrix>>& kept = KeptMatrices();
-        kept.erase(std::remove_if(kept.begin(), kept.end(),
-            [version](const std::unique_ptr<KeptMatrix>& matrix) { return matrix->version == version; }), kept.end());
+        EraseKeptMatrix(version);
     }
 
     bool try_matmul_AtDB_gpu(const den_mat_t& A,
@@ -999,6 +1029,196 @@ namespace GPBoost {
         CUBLAS_CHECK(cublasDgemm(context.Cublas(), CUBLAS_OP_T, CUBLAS_OP_N, k, l, n, &alpha, d_A, n, d_B, n, &beta, d_C.Get<double>(), k));
         C.resize(k, l);
         CUDA_CHECK(cudaMemcpyAsync(C.data(), d_C.Get<double>(), sizeof(double) * k * l, cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        return true;
+    }
+
+    namespace {
+
+        /*! \brief Squared norms of the rows of an n x k column-major matrix X with leading dimension n */
+        __global__ void RowSquaredNorms(int64_t n,
+            int k,
+            const double* X,
+            double* norms) {
+            const int64_t row = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (row < n) {
+                double sum = 0.;
+                for (int j = 0; j < k; ++j) {
+                    const double x = X[row + j * n];
+                    sum += x * x;
+                }
+                norms[row] = sum;
+            }
+        }
+
+        /*!
+        * \brief terms[i] = 2 a_i^T c_i - a_i^T h_i for the rows a_i, c_i, and h_i of the n x k column-major matrices A, C, and H with
+        *       the leading dimensions lda, ldc, and ldh
+        */
+        __global__ void FITCDiagGradTerms(int64_t n,
+            int k,
+            const double* A,
+            int64_t lda,
+            const double* C,
+            int64_t ldc,
+            const double* H,
+            int64_t ldh,
+            double* terms) {
+            const int64_t row = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (row < n) {
+                double a_c = 0.;
+                double a_h = 0.;
+                for (int j = 0; j < k; ++j) {
+                    const double a = A[row + j * lda];
+                    a_c += a * C[row + j * ldc];
+                    a_h += a * H[row + j * ldh];
+                }
+                terms[row] = 2 * a_c - a_h;
+            }
+        }
+
+        /*! \brief Number of rows of a block of an n x k matrix of doubles of at most about 1 GB */
+        int RowsPerBlock(int n,
+            int k) {
+            const int64_t max_block_bytes = (int64_t)1 << 30;
+            return (int)std::max<int64_t>(1, std::min<int64_t>(n, max_block_bytes / ((int64_t)k * (int64_t)sizeof(double))));
+        }
+
+        /*! \brief X = Sigma_nm Sigma_m^-1 = Sigma_nm L^-T L^-1 for the n x k copy of Sigma_nm on the GPU and the Cholesky factor L of Sigma_m */
+        bool CrossCovTimesInverse(const den_mat_t& L_host,
+            const double* d_cross_cov,
+            int n,
+            int k,
+            double* d_X,
+            GPUContext& context,
+            cudaStream_t stream) {
+            DeviceBuffer d_L(stream);
+            if (!d_L.Allocate(sizeof(double) * (size_t)k * k)) {
+                return false;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(d_L.Get<double>(), L_host.data(), sizeof(double) * (size_t)k * k, cudaMemcpyHostToDevice, stream));
+            CUDA_CHECK(cudaMemcpyAsync(d_X, d_cross_cov, sizeof(double) * (size_t)n * k, cudaMemcpyDeviceToDevice, stream));
+            const double one = 1.0;
+            CUBLAS_CHECK(cublasDtrsm(context.Cublas(), CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT,
+                n, k, &one, d_L.Get<double>(), k, d_X, n));
+            CUBLAS_CHECK(cublasDtrsm(context.Cublas(), CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
+                n, k, &one, d_L.Get<double>(), k, d_X, n));
+            return true;
+        }
+
+    }  // namespace
+
+    bool try_predictive_process_variance_gpu(const chol_den_mat_t& chol,
+        const den_mat_t& cross_cov,
+        int64_t cross_cov_version,
+        vec_t& variance) {
+        GPUContext& context = GPUContext::Get();
+        const den_mat_t L_host = chol.matrixL();
+        const int n = (int)cross_cov.rows();
+        const int k = (int)cross_cov.cols();
+        if (!context.Available() || L_host.rows() != k) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(context.Mutex());
+        cudaStream_t stream = context.Stream();
+        const int block_rows = RowsPerBlock(n, k);
+        DeviceBuffer cross_cov_temporary(stream), d_L(stream), d_X(stream), d_variance(stream);
+        const double* d_cross_cov = DeviceCopy(cross_cov, cross_cov_version, cross_cov_temporary, stream);
+        if (d_cross_cov == nullptr || !d_L.Allocate(sizeof(double) * (size_t)k * k) ||
+            !d_X.Allocate(sizeof(double) * (size_t)block_rows * k) || !d_variance.Allocate(sizeof(double) * (size_t)n)) {
+            return false;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(d_L.Get<double>(), L_host.data(), sizeof(double) * (size_t)k * k, cudaMemcpyHostToDevice, stream));
+        const double one = 1.0;
+        const int threads = 256;
+        for (int first_row = 0; first_row < n; first_row += block_rows) {
+            const int num_rows = std::min(block_rows, n - first_row);
+            // X = (rows of Sigma_nm) L^-T, whose squared row norms are the variances
+            CUDA_CHECK(cudaMemcpy2DAsync(d_X.Get<double>(), sizeof(double) * num_rows, d_cross_cov + first_row, sizeof(double) * n,
+                sizeof(double) * num_rows, k, cudaMemcpyDeviceToDevice, stream));
+            CUBLAS_CHECK(cublasDtrsm(context.Cublas(), CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T, CUBLAS_DIAG_NON_UNIT,
+                num_rows, k, &one, d_L.Get<double>(), k, d_X.Get<double>(), num_rows));
+            RowSquaredNorms<<<(unsigned int)((num_rows + threads - 1) / threads), threads, 0, stream>>>(num_rows, k, d_X.Get<double>(),
+                d_variance.Get<double>() + first_row);
+            CUDA_CHECK(cudaGetLastError());
+        }
+        variance.resize(n);
+        CUDA_CHECK(cudaMemcpyAsync(variance.data(), d_variance.Get<double>(), sizeof(double) * (size_t)n, cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        return true;
+    }
+
+    bool try_fitc_grad_terms_gpu(const chol_den_mat_t& chol,
+        const den_mat_t& cross_cov,
+        int64_t cross_cov_version,
+        int64_t cross_cov_sigma_ip_inv_version,
+        const den_mat_t& sigma_ip_grad,
+        const den_mat_t& cross_cov_grad,
+        const vec_t& d,
+        vec_t& diag_terms,
+        den_mat_t& cross_cov_d_cross_cov_grad) {
+        GPUContext& context = GPUContext::Get();
+        const int n = (int)cross_cov.rows();
+        const int k = (int)cross_cov.cols();
+        if (!context.Available() || cross_cov_grad.rows() != n || cross_cov_grad.cols() != k || sigma_ip_grad.rows() != k ||
+            sigma_ip_grad.cols() != k || d.size() != n) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(context.Mutex());
+        cudaStream_t stream = context.Stream();
+        const int64_t size = (int64_t)n * k;
+        DeviceBuffer cross_cov_temporary(stream), d_cross_cov_grad(stream), d_sigma_ip_grad(stream), d_d(stream), d_AG(stream),
+            d_terms(stream), d_product(stream);
+        const double* d_cross_cov = DeviceCopy(cross_cov, cross_cov_version, cross_cov_temporary, stream);
+        if (d_cross_cov == nullptr) {
+            return false;
+        }
+        // A = Sigma_nm Sigma_m^-1 is calculated in the first call for its version and then kept. The copy of Sigma_nm has just
+        //	been used, so that it is not the kept matrix that is released for A
+        const double* d_A = FindKeptMatrix(cross_cov_sigma_ip_inv_version);
+        if (d_A == nullptr) {
+            double* d_new_A = NewKeptMatrix(cross_cov_sigma_ip_inv_version, sizeof(double) * size, stream);
+            if (d_new_A == nullptr) {
+                return false;
+            }
+            if (!CrossCovTimesInverse(chol.matrixL(), d_cross_cov, n, k, d_new_A, context, stream)) {
+                EraseKeptMatrix(cross_cov_sigma_ip_inv_version);
+                return false;
+            }
+            d_A = d_new_A;
+        }
+        const int block_rows = RowsPerBlock(n, k);
+        if (!d_cross_cov_grad.Allocate(sizeof(double) * size) || !d_sigma_ip_grad.Allocate(sizeof(double) * (size_t)k * k) ||
+            !d_d.Allocate(sizeof(double) * (size_t)n) || !d_AG.Allocate(sizeof(double) * (size_t)block_rows * k) ||
+            !d_terms.Allocate(sizeof(double) * (size_t)n) || !d_product.Allocate(sizeof(double) * (size_t)k * k)) {
+            return false;
+        }
+        CUDA_CHECK(cudaMemcpyAsync(d_cross_cov_grad.Get<double>(), cross_cov_grad.data(), sizeof(double) * size, cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_sigma_ip_grad.Get<double>(), sigma_ip_grad.data(), sizeof(double) * (size_t)k * k, cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_d.Get<double>(), d.data(), sizeof(double) * (size_t)n, cudaMemcpyHostToDevice, stream));
+        const double one = 1.0;
+        const double zero = 0.0;
+        const int threads = 256;
+        for (int first_row = 0; first_row < n; first_row += block_rows) {
+            const int num_rows = std::min(block_rows, n - first_row);
+            // the rows of A G for the rows of the block
+            CUBLAS_CHECK(cublasDgemm(context.Cublas(), CUBLAS_OP_N, CUBLAS_OP_N, num_rows, k, k, &one, d_A + first_row, n,
+                d_sigma_ip_grad.Get<double>(), k, &zero, d_AG.Get<double>(), num_rows));
+            FITCDiagGradTerms<<<(unsigned int)((num_rows + threads - 1) / threads), threads, 0, stream>>>(num_rows, k, d_A + first_row, n,
+                d_cross_cov_grad.Get<double>() + first_row, n, d_AG.Get<double>(), num_rows, d_terms.Get<double>() + first_row);
+            CUDA_CHECK(cudaGetLastError());
+        }
+        // Sigma_mn diag(d) (derivative of Sigma_nm), with the copy of the derivative scaled in place
+        ScaleRowsColumnMajor<<<(unsigned int)((size + threads - 1) / threads), threads, 0, stream>>>(n, size, d_d.Get<double>(),
+            d_cross_cov_grad.Get<double>(), d_cross_cov_grad.Get<double>());
+        CUDA_CHECK(cudaGetLastError());
+        CUBLAS_CHECK(cublasDgemm(context.Cublas(), CUBLAS_OP_T, CUBLAS_OP_N, k, k, n, &one, d_cross_cov, n, d_cross_cov_grad.Get<double>(), n,
+            &zero, d_product.Get<double>(), k));
+        diag_terms.resize(n);
+        cross_cov_d_cross_cov_grad.resize(k, k);
+        CUDA_CHECK(cudaMemcpyAsync(diag_terms.data(), d_terms.Get<double>(), sizeof(double) * (size_t)n, cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaMemcpyAsync(cross_cov_d_cross_cov_grad.data(), d_product.Get<double>(), sizeof(double) * (size_t)k * k,
+            cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
         return true;
     }

@@ -682,6 +682,45 @@ namespace GPBoost {
 		den_mat_t& Bt_D_inv_B_cross_cov,
 		den_mat_t& gram);
 
+	/*!
+	* \brief Variances of the predictive process of a FITC approximation, i.e., the diagonal of Sigma_nm Sigma_m^-1 Sigma_mn, on the GPU
+	* \param chol Cholesky factorization of Sigma_m
+	* \param cross_cov Sigma_nm
+	* \param cross_cov_version Version of Sigma_nm, see matmul_AtDB()
+	* \param[out] variance Diagonal of Sigma_nm Sigma_m^-1 Sigma_mn
+	* \return False if the variances have not been calculated on the GPU (no CUDA build or device, or not enough memory)
+	*/
+	bool PredictiveProcessVarianceGPU(const chol_den_mat_t& chol,
+		const den_mat_t& cross_cov,
+		int64_t cross_cov_version,
+		vec_t& variance);
+
+	/*!
+	* \brief Terms of the derivative of a FITC approximation with respect to a covariance parameter on the GPU. With A = Sigma_nm Sigma_m^-1,
+	*		the derivative G of Sigma_m, and the derivative C of Sigma_nm, these are 2 a_i^T c_i - a_i^T G a_i for every row i of A and
+	*		C, and Sigma_mn diag(d) C. A is calculated in the first call with a version 'cross_cov_sigma_ip_inv_version' and kept on
+	*		the GPU for the further calls with this version, until it is released with ReleaseMatrixOnGPU()
+	* \param chol Cholesky factorization of Sigma_m
+	* \param cross_cov Sigma_nm
+	* \param cross_cov_version Version of Sigma_nm, see matmul_AtDB()
+	* \param cross_cov_sigma_ip_inv_version Version of A from NewMatrixVersion()
+	* \param sigma_ip_grad G
+	* \param cross_cov_grad C
+	* \param d Diagonal of the weight matrix
+	* \param[out] diag_terms 2 a_i^T c_i - a_i^T G a_i
+	* \param[out] cross_cov_d_cross_cov_grad Sigma_mn diag(d) C
+	* \return False if the terms have not been calculated on the GPU (no CUDA build or device, or not enough memory)
+	*/
+	bool FITCGradTermsGPU(const chol_den_mat_t& chol,
+		const den_mat_t& cross_cov,
+		int64_t cross_cov_version,
+		int64_t cross_cov_sigma_ip_inv_version,
+		const den_mat_t& sigma_ip_grad,
+		const den_mat_t& cross_cov_grad,
+		const vec_t& d,
+		vec_t& diag_terms,
+		den_mat_t& cross_cov_d_cross_cov_grad);
+
 }  // namespace GPBoost
 
 #endif   // GPB_GP_UTIL_H_

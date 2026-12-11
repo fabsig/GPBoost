@@ -271,9 +271,47 @@ namespace GPBoost {
 		return gpu_context_available() && try_vecchia_cross_cov_products_gpu(B, D_inv_diag, Bt_D_inv, cross_cov, cross_cov_version,
 			D_inv_B_cross_cov, Bt_D_inv_B_cross_cov, gram);
 	}
+
+	bool try_predictive_process_variance_gpu(const chol_den_mat_t& chol, const den_mat_t& cross_cov, int64_t cross_cov_version,
+		vec_t& variance);
+
+	bool PredictiveProcessVarianceGPU(const chol_den_mat_t& chol,
+		const den_mat_t& cross_cov,
+		int64_t cross_cov_version,
+		vec_t& variance) {
+		GPB_PHASE_TIMER("gpu_predictive_process_variance");
+		return gpu_context_available() && try_predictive_process_variance_gpu(chol, cross_cov, cross_cov_version, variance);
+	}
+
+	bool try_fitc_grad_terms_gpu(const chol_den_mat_t& chol, const den_mat_t& cross_cov, int64_t cross_cov_version,
+		int64_t cross_cov_sigma_ip_inv_version, const den_mat_t& sigma_ip_grad, const den_mat_t& cross_cov_grad, const vec_t& d,
+		vec_t& diag_terms, den_mat_t& cross_cov_d_cross_cov_grad);
+
+	bool FITCGradTermsGPU(const chol_den_mat_t& chol,
+		const den_mat_t& cross_cov,
+		int64_t cross_cov_version,
+		int64_t cross_cov_sigma_ip_inv_version,
+		const den_mat_t& sigma_ip_grad,
+		const den_mat_t& cross_cov_grad,
+		const vec_t& d,
+		vec_t& diag_terms,
+		den_mat_t& cross_cov_d_cross_cov_grad) {
+		GPB_PHASE_TIMER("gpu_fitc_grad_terms");
+		return gpu_context_available() && try_fitc_grad_terms_gpu(chol, cross_cov, cross_cov_version, cross_cov_sigma_ip_inv_version,
+			sigma_ip_grad, cross_cov_grad, d, diag_terms, cross_cov_d_cross_cov_grad);
+	}
 #else
 	bool VecchiaCrossCovProductsGPU(const sp_mat_rm_t&, const vec_t&, const sp_mat_rm_t&, const den_mat_t&, int64_t, den_mat_t&,
 		den_mat_t&, den_mat_t&) {
+		return false;
+	}
+
+	bool PredictiveProcessVarianceGPU(const chol_den_mat_t&, const den_mat_t&, int64_t, vec_t&) {
+		return false;
+	}
+
+	bool FITCGradTermsGPU(const chol_den_mat_t&, const den_mat_t&, int64_t, int64_t, const den_mat_t&, const den_mat_t&, const vec_t&,
+		vec_t&, den_mat_t&) {
 		return false;
 	}
 #endif

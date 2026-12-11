@@ -5129,6 +5129,10 @@ namespace GPBoost {
 		bool some_cov_par_estimated = std::any_of(estimate_cov_par_index.begin(), estimate_cov_par_index.end(), [](int x) { return x > 0; });
 		if (calc_cov_grad && some_cov_par_estimated) {
 			vec_t sigma_ip_inv_cross_cov_T_SigmaI_mode = chol_fact_sigma_ip.solve((*cross_cov).transpose() * SigmaI_mode_);// sigma_ip^-1 * cross_cov^T * sigma^-1 * mode
+			// sigma_ip^-1 * cross_cov^T, the same for all parameters; CalcTranspose() copies the transpose in parallel
+			den_mat_t sigma_ip_inv_cross_cov_T;
+			CalcTranspose(*cross_cov, sigma_ip_inv_cross_cov_T);
+			sigma_ip_inv_cross_cov_T = chol_fact_sigma_ip.solve(sigma_ip_inv_cross_cov_T);
 			vec_t D_plus_WI_inv_diag = (fitc_resid_diag + WI).cwiseInverse();
 			int par_count = 0;
 			double explicit_derivative;
@@ -5150,7 +5154,6 @@ namespace GPBoost {
 								fitc_diag_grad[ii] += re_comps_cross_cov_cluster_i[j]->GetZSigmaZtGradDiagonal_ii(ii, ipar, true, 0.);//uses the coordinates of all data points to calculate Sigma[ii,ii]
 							}
 						}
-						den_mat_t sigma_ip_inv_cross_cov_T = chol_fact_sigma_ip.solve((*cross_cov).transpose());
 						den_mat_t sigma_ip_grad_sigma_ip_inv_cross_cov_T = sigma_ip_grad * sigma_ip_inv_cross_cov_T;
 						fitc_diag_grad -= 2 * (sigma_ip_inv_cross_cov_T.cwiseProduct((*cross_cov_grad).transpose())).colwise().sum();
 						fitc_diag_grad += (sigma_ip_inv_cross_cov_T.cwiseProduct(sigma_ip_grad_sigma_ip_inv_cross_cov_T)).colwise().sum();
