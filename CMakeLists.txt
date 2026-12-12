@@ -320,7 +320,9 @@ if(USE_CUDA)
 endif(USE_CUDA)
 
 if(USE_CUDA_GP)
-    find_package(CUDAToolkit 11.0 REQUIRED)
+    # the stream-ordered memory pools need CUDA 11.2 and cusparseSpSM CUDA 11.3.1, and cusparseSpSM has known errors with
+    # row-major matrices in CUDA 11
+    find_package(CUDAToolkit 12.0 REQUIRED)
     #find_library(CUBLAS_LIBRARY cublas HINTS ${CUDA_TOOLKIT_ROOT_DIR}/lib64)
     #find_library(CUSOLVER_LIBRARY cusolver HINTS ${CUDA_TOOLKIT_ROOT_DIR}/lib64)
     #include_directories(${CUDAToolkit_INCLUDE_DIRS})
@@ -328,20 +330,7 @@ if(USE_CUDA_GP)
 
     # reference for mapping of CUDA toolkit component versions to supported architectures ("compute capabilities"):
     # https://en.wikipedia.org/wiki/CUDA#GPUs_supported
-    set(CUDA_ARCHS "75")
-    if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.0")
-        list(APPEND CUDA_ARCHS "80")
-    endif()
-    if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.1")
-        list(APPEND CUDA_ARCHS "86")
-    endif()
-    if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.5")
-        list(APPEND CUDA_ARCHS "87")
-    endif()
-    if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "11.8")
-        list(APPEND CUDA_ARCHS "89")
-        list(APPEND CUDA_ARCHS "90")
-    endif()
+    set(CUDA_ARCHS "75" "80" "86" "87" "89" "90")
     if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "12.8")
         list(APPEND CUDA_ARCHS "100")
         list(APPEND CUDA_ARCHS "120")

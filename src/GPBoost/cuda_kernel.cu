@@ -975,6 +975,15 @@ namespace GPBoost {
         EraseKeptMatrix(version);
     }
 
+    void ReleaseUnusedGPUMemory() {
+        GPUContext& context = GPUContext::Get();
+        if (!context.Available()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(context.Mutex());
+        context.ReleaseUnusedMemory();
+    }
+
     bool try_matmul_AtDB_gpu(const den_mat_t& A,
         int64_t A_version,
         const vec_t* d,

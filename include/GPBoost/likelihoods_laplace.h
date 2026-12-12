@@ -6140,7 +6140,7 @@ namespace GPBoost {
 				// The first num_sim_var_pred simulated vectors are used for the predictive covariance matrix and the predictive
 				//	variances, and the following num_post_samples vectors are posterior samples. On the CPU, the vectors are simulated
 				//	in batches of 16 vectors per thread, and the vectors of a batch are assigned to the threads in turn
-				//	(schedule(static, 1)); on the GPU, the systems of a batch of CGDevice::MaxColumns() vectors are solved together.
+				//	(schedule(static, 1)); on the GPU, the systems of a batch of NumColumnsCGVIFLaplaceGPU() vectors are solved together.
 				//	Every vector has its own random number generator, so that the vectors do not depend on the number of threads.
 				//	For the (co-)variances, it depends on the seed of the model and the index of the vector, so that repeated
 				//	predictions give the same result, independently of whether posterior samples are requested. For a posterior
@@ -6207,11 +6207,9 @@ namespace GPBoost {
 				// (Sigma^-1 + W)^-1 z on the CPU
 				auto solve_on_cpu = [&](const vec_t& z, vec_t& rand_vec_pred_SigmaI_plus_W_inv, bool& has_NA_or_Inf) {
 					if (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none") {
-						// W_D_inv_inv, sigma_woodbury_woodbury_ and chol_fact_sigma_woodbury_woodbury_ are loop-invariant and are
-						// computed once BEFORE this parallel region (hoisted block above). They must not be recomputed here:
-						// writing to these shared members from every thread is a data race, and CheckCholeskyFactorization()
-						// calls Log::REFatal(), which is not thread-safe (intermittently segfaulted / printed the 'VIF Woodbury
-						// matrix' Cholesky error twice).
+						// W_D_inv_inv and chol_fact_sigma_woodbury_woodbury_ are computed once before the parallel regions, since this
+						//	lambda runs in several threads, which must not write to these shared members, and since
+						//	CheckCholeskyFactorization() calls Log::REFatal(), which is not thread-safe
 						CGFVIFLaplaceVec(information_ll_, B_rm_, B_t_D_inv_rm_, chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
 							chol_fact_sigma_woodbury_woodbury_, z, rand_vec_pred_SigmaI_plus_W_inv, has_NA_or_Inf, cg_max_num_it_,
 							true, cg_delta_conv_pred_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, true,
@@ -6332,7 +6330,8 @@ namespace GPBoost {
 				const int num_columns_gpu = NumColumnsCGVIFLaplaceGPU();
 				if (num_columns_gpu > 0) {
 					// The systems of a batch are solved together on the GPU: (Sigma + W^-1) u = Sigma z, whose solution gives
-					//	(Sigma^-1 + W)^-1 z = W^-1 u, for the "fitc" preconditioner, and (Sigma^-1 + W) u = z otherwise
+					//	(Sigma^-1 + W)^-1 z = W^-1 u, for the "fitc" preconditioner, and (Sigma^-1 + W) u = z otherwise. After a failure
+					//	of the GPU, the later batches are solved on the CPU
 					const bool solve_Sigma_plus_W_inv = cg_preconditioner_type_ == "fitc";
 					const int batch_size = num_columns_gpu;
 					if (sum_sim_pred_cov_in_batches) {
@@ -6345,6 +6344,7 @@ namespace GPBoost {
 						rhs_W_neg_batch.resize(dim_mode_, batch_size);
 						solutions_W_neg_batch.resize(dim_mode_, batch_size);
 					}
+					bool try_gpu = true;
 					for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
 						const int batch_end = std::min(batch_start + batch_size, num_sim);
 #pragma omp parallel for schedule(static)
@@ -6363,14 +6363,17 @@ namespace GPBoost {
 						}
 						const int num_columns = batch_end - batch_start;
 						bool has_NA_or_Inf = false;
-						bool solved_on_gpu;
-						if (solve_Sigma_plus_W_inv) {
-							solved_on_gpu = TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs_batch,
-								num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
-						}
-						else {
-							solved_on_gpu = TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
-								rhs_batch, num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
+						bool solved_on_gpu = false;
+						if (try_gpu) {
+							if (solve_Sigma_plus_W_inv) {
+								solved_on_gpu = TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner,
+									rhs_batch, num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
+							}
+							else {
+								solved_on_gpu = TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
+									rhs_batch, num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
+							}
+							try_gpu = solved_on_gpu;
 						}
 						if (!solved_on_gpu) {
 #pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf)
@@ -6390,16 +6393,23 @@ namespace GPBoost {
 						// W has negative values only with the "vifdu" preconditioner or none
 						const int num_columns_W_neg = std::min(batch_end, num_sim_var_pred) - batch_start;
 						bool has_NA_or_Inf_W_neg = false;
-						if (information_has_negative_values && num_columns_W_neg > 0 &&
-							!TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_, rhs_W_neg_batch,
-								num_columns_W_neg, solutions_W_neg_batch, has_NA_or_Inf_W_neg, cg_delta_conv_pred_, true, cg_convergence_params_pred_)) {
+						if (information_has_negative_values && num_columns_W_neg > 0) {
+							bool solved_W_neg_on_gpu = false;
+							if (try_gpu) {
+								solved_W_neg_on_gpu = TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv,
+									chol_fact_sigma_woodbury_woodbury_, rhs_W_neg_batch, num_columns_W_neg, solutions_W_neg_batch, has_NA_or_Inf_W_neg,
+									cg_delta_conv_pred_, true, cg_convergence_params_pred_);
+								try_gpu = solved_W_neg_on_gpu;
+							}
+							if (!solved_W_neg_on_gpu) {
 #pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf_W_neg)
-							for (int i = batch_start; i < batch_start + num_columns_W_neg; ++i) {
-								vec_t solution(dim_mode_);
-								bool has_NA_or_Inf_i = false;
-								solve_on_cpu(rhs_W_neg_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
-								solutions_W_neg_batch.col(i - batch_start) = solution;
-								has_NA_or_Inf_W_neg = has_NA_or_Inf_W_neg || has_NA_or_Inf_i;
+								for (int i = batch_start; i < batch_start + num_columns_W_neg; ++i) {
+									vec_t solution(dim_mode_);
+									bool has_NA_or_Inf_i = false;
+									solve_on_cpu(rhs_W_neg_batch.col(i - batch_start), solution, has_NA_or_Inf_i);
+									solutions_W_neg_batch.col(i - batch_start) = solution;
+									has_NA_or_Inf_W_neg = has_NA_or_Inf_W_neg || has_NA_or_Inf_i;
+								}
 							}
 						}
 						if (has_NA_or_Inf || has_NA_or_Inf_W_neg) {
@@ -6840,7 +6850,8 @@ namespace GPBoost {
 				};
 				const int num_columns_gpu = NumColumnsCGVecchiaLaplaceGPU();
 				if (num_columns_gpu > 0) {
-					// The systems of a batch are solved together on the GPU
+					// The systems of a batch are solved together on the GPU. After a failure of the GPU, the later batches are solved on
+					//	the CPU
 					const int batch_size = num_columns_gpu;
 					if (sum_sim_pred_cov_in_batches) {
 						sim_pred_cov_batch.resize(num_pred, std::min(batch_size, num_sim_var_pred));
@@ -6851,6 +6862,7 @@ namespace GPBoost {
 						rhs_W_neg_batch.resize(dim_mode_, batch_size);
 						solutions_W_neg_batch.resize(dim_mode_, batch_size);
 					}
+					bool try_gpu = true;
 					for (int batch_start = 0; batch_start < num_sim; batch_start += batch_size) {
 						const int batch_end = std::min(batch_start + batch_size, num_sim);
 						// the simulations of the batch that have a vector z_2, see 'simulate_rhs'
@@ -6867,11 +6879,12 @@ namespace GPBoost {
 								rhs_W_neg_batch.col(i - batch_start) = rhs_W_neg;
 							}
 						}
-						if (SolveVecchiaLaplacePredictionSystems(rhs_batch, batch_end - batch_start, solutions_batch, re_comps_cross_cov_cluster_i)) {
+						if (SolveVecchiaLaplacePredictionSystems(rhs_batch, batch_end - batch_start, solutions_batch, re_comps_cross_cov_cluster_i,
+							try_gpu)) {
 							na_inf_flag_5 = true;
 						}
-						if (num_W_neg > 0 &&
-							SolveVecchiaLaplacePredictionSystems(rhs_W_neg_batch, num_W_neg, solutions_W_neg_batch, re_comps_cross_cov_cluster_i)) {
+						if (num_W_neg > 0 && SolveVecchiaLaplacePredictionSystems(rhs_W_neg_batch, num_W_neg, solutions_W_neg_batch,
+							re_comps_cross_cov_cluster_i, try_gpu)) {
 							na_inf_flag_5 = true;
 						}
 #pragma omp parallel

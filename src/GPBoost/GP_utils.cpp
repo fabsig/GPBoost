@@ -89,6 +89,9 @@ namespace GPBoost {
 	void ReleaseMatrixOnGPU(int64_t) {
 	}
 
+	void ReleaseUnusedGPUMemory() {
+	}
+
 	void spmatmul(const sp_mat_rm_t& A, const sp_mat_rm_t& B, sp_mat_rm_t& C, bool GPU_use) {
 		GPB_PHASE_TIMER("sparse_matmul");
 		if (GPU_use) {

@@ -860,7 +860,8 @@ namespace GPBoost {
 			cov_function_(other.cov_function_ ? std::make_shared<CovFunction<T_mat>>(*other.cov_function_) : nullptr),
 			sigma_(other.sigma_),
 			sigma_defined_(other.sigma_defined_),
-			sigma_version_(other.sigma_version_),
+			// a version of its own, since the destructor and NewSigmaVersion() release the copy on the GPU of the version
+			sigma_version_(NewMatrixVersion()),
 			is_cross_covariance_IP_(other.is_cross_covariance_IP_),
 			num_random_effects_(other.num_random_effects_),
 			apply_tapering_(other.apply_tapering_),
@@ -869,6 +870,9 @@ namespace GPBoost {
 			has_compact_cov_fct_(other.has_compact_cov_fct_)
 		{
 		}
+
+		// an assignment would have to release the version of the overwritten covariance matrix
+		RECompGP& operator=(const RECompGP&) = delete;
 
 		std::shared_ptr<RECompBase<T_mat>> clone() const override {
 			return std::make_shared<RECompGP<T_mat>>(*this);

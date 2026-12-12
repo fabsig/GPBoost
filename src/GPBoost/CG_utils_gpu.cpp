@@ -412,8 +412,8 @@ namespace GPBoost {
 
 		/*!
 		* \brief Iterations of single-vector conjugate gradient algorithms for several right-hand sides on the device, whose operators
-		*		have been uploaded: the systems are solved together in blocks of at most CGDevice::MaxColumns() columns, every system
-		*		with the checks and the stopping rule of the single-vector algorithm, and starting from 0
+		*		have been uploaded: the systems are solved together in blocks of as many columns as fit into the memory of the device,
+		*		every system with the checks and the stopping rule of the single-vector algorithm, and starting from 0
 		* \param rhs Right-hand sides (n x at least num_columns)
 		* \param num_columns Number of systems
 		* \param[out] U Solutions in the first 'num_columns' columns (n x at least num_columns)
@@ -436,9 +436,23 @@ namespace GPBoost {
 			std::vector<bool>& converged,
 			std::vector<int>& steps) {
 			const int n = (int)rhs.rows();
-			const int max_columns = CGDevice::MaxColumns();
-			for (int first = 0; first < num_columns; first += max_columns) {
-				const int t = std::min(max_columns, num_columns - first);
+			// with the memory that is free after the operators have been uploaded
+			int max_columns = CGDevice::NumColumnsThatFit(n);
+			if (max_columns == 0) {
+				return false;
+			}
+			int first = 0;
+			while (first < num_columns) {
+				int t = std::min(max_columns, num_columns - first);
+				// u = 0 and r = rhs. NumColumnsThatFit() does not include the buffers of the triangular solves of cuSPARSE, which
+				//	are allocated here, so that the solve is started with half the columns if it cannot be started
+				while (!device.Begin(t, rhs.data() + (int64_t)first * n, nullptr)) {
+					if (t == 1) {
+						return false;
+					}
+					t /= 2;
+					max_columns = t;
+				}
 				// The checks of the right-hand sides of the single-vector algorithm. A column that is not iterated on keeps the solution 0
 				std::vector<unsigned char> active(t, 1);
 				vec_t rhs_norms(t);
@@ -454,9 +468,8 @@ namespace GPBoost {
 					NA_or_Inf[col] = NA_or_Inf_col;
 					num_active += active[i];
 				}
-				// u = 0, r = rhs, z = P^(-1) r, h = z
-				if (!device.Begin(t, rhs.data() + (int64_t)first * n, nullptr) || !device.InitializeSearchDirection() ||
-					!device.SetActiveColumns(active.data())) {
+				// z = P^(-1) r, h = z
+				if (!device.InitializeSearchDirection() || !device.SetActiveColumns(active.data())) {
 					return false;
 				}
 				CGStepCoefficients coefficients;
@@ -502,6 +515,7 @@ namespace GPBoost {
 				if (!device.DownloadSolution(U.data() + (int64_t)first * n)) {
 					return false;
 				}
+				first += t;
 			}
 			return true;
 		}

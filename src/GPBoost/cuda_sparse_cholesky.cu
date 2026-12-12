@@ -32,9 +32,9 @@ namespace GPBoost {
 
 	namespace {
 
-		// cuDSS takes its work space from the stream-ordered pool of the device, as all other GPU operations of GPBoost
-		int AllocateFromPool(void*, void** ptr, size_t size, cudaStream_t stream) {
-			return (cudaMallocAsync(ptr, size, stream) == cudaSuccess) ? 0 : 1;
+		// cuDSS takes its work space from the pool of the GPU context, as all other GPU operations of GPBoost
+		int AllocateWorkSpace(void*, void** ptr, size_t size, cudaStream_t stream) {
+			return AllocateFromPool(ptr, size, stream) ? 0 : 1;
 		}
 
 		int ReturnToPool(void*, void* ptr, size_t, cudaStream_t stream) {
@@ -58,7 +58,7 @@ namespace GPBoost {
 			CUDSS_CHECK(cudssSetStream(handle, stream));
 			cudssDeviceMemHandler_t handler = {};
 			handler.ctx = nullptr;
-			handler.device_alloc = AllocateFromPool;
+			handler.device_alloc = AllocateWorkSpace;
 			handler.device_free = ReturnToPool;
 			std::snprintf(handler.name, CUDSS_ALLOCATOR_NAME_LEN, "gpboost_pool");
 			CUDSS_CHECK(cudssSetDeviceMemHandler(handle, &handler));

@@ -2190,14 +2190,13 @@ namespace GPBoost {
 
 		/*!
 		* \brief Number of systems of the VIF approximation that TryCGVIFLaplaceSigmaPlusWinvVecsGPU() ("fitc" preconditioner) or
-		*		TryCGFVIFLaplaceVecsGPU() ("vifdu" preconditioner or none) solve together on the GPU, or 0 if the GPU is not used for
-		*		them
+		*		TryCGFVIFLaplaceVecsGPU() ("vifdu" preconditioner or none) solve together on the GPU, as many as fit into its free
+		*		memory, or 0 if the GPU is not used for them
 		*/
 		int NumColumnsCGVIFLaplaceGPU() const {
 #ifdef USE_CUDA_GP
-			if (use_gpu_ && (cg_preconditioner_type_ == "fitc" || cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none") &&
-				CGDevice::Available()) {
-				return CGDevice::MaxColumns();
+			if (use_gpu_ && (cg_preconditioner_type_ == "fitc" || cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
+				return CGDevice::NumColumnsThatFit(dim_mode_);
 			}
 #endif
 			return 0;
@@ -2396,12 +2395,12 @@ namespace GPBoost {
 
 		/*!
 		* \brief Number of systems (Sigma^-1 + W) u = rhs that are solved together on the GPU by SolveVecchiaLaplacePredictionSystems(),
-		*		or 0 if the GPU is not used for them
+		*		as many as fit into its free memory, or 0 if the GPU is not used for them
 		*/
 		int NumColumnsCGVecchiaLaplaceGPU() const {
 #ifdef USE_CUDA_GP
-			if (use_gpu_ && cg_preconditioner_type_ == "vadu" && CGDevice::Available()) {
-				return CGDevice::MaxColumns();
+			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
+				return CGDevice::NumColumnsThatFit(dim_mode_);
 			}
 #endif
 			return 0;
@@ -2415,14 +2414,17 @@ namespace GPBoost {
 		* \param num_columns Number of systems
 		* \param[out] solutions Solutions in the first 'num_columns' columns (dim_mode_ x at least num_columns)
 		* \param re_comps_cross_cov_cluster_i As for Inv_SigmaI_plus_ZtWZ_Vecchia_iterative_given_PC()
+		* \param[in,out] try_gpu If false, the systems are solved on the CPU. Set to false if the GPU fails, so that the later
+		*		batches of a loop are solved on the CPU without trying the GPU again
 		* \return True if NA or Inf has occurred in a system
 		*/
 		bool SolveVecchiaLaplacePredictionSystems(const den_mat_t& rhs,
 			int num_columns,
 			den_mat_t& solutions,
-			const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_cross_cov_cluster_i) {
+			const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_cross_cov_cluster_i,
+			bool& try_gpu) {
 #ifdef USE_CUDA_GP
-			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
+			if (try_gpu && use_gpu_ && cg_preconditioner_type_ == "vadu") {
 				std::vector<bool> NA_or_Inf;
 				std::vector<bool> converged;
 				std::vector<int> num_cg_steps;
@@ -2436,6 +2438,7 @@ namespace GPBoost {
 					}
 					return has_NA_or_Inf;
 				}
+				try_gpu = false;
 			}
 #endif
 			bool has_NA_or_Inf = false;

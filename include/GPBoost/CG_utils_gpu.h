@@ -48,7 +48,7 @@ namespace GPBoost {
 
 	/*!
 	* \brief CGVecchiaLaplaceVec() with initialize_to_zero = true for each of the first 'num_columns' columns of 'rhs' on the GPU,
-	*		in blocks of at most CGDevice::MaxColumns() columns. The columns are independent systems with their own
+	*		in blocks of as many columns as fit into the memory of the device. The columns are independent systems with their own
 	*		stopping rules. Operators and versions as in CGVecchiaLaplaceVecGPU()
 	* \param rhs Right-hand sides (n x at least num_columns)
 	* \param num_columns Number of systems

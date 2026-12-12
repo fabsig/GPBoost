@@ -199,6 +199,13 @@ namespace GPBoost {
 
 	/*! \brief Destructor */
 	REModel::~REModel() {
+		if (GPU_use_) {
+			// the model frees its GPU memory first, so that the memory pool of GPBoost can return it to the driver
+			re_model_sp_.reset();
+			re_model_sp_rm_.reset();
+			re_model_den_.reset();
+			ReleaseUnusedGPUMemory();
+		}
 	}
 
 	bool REModel::GaussLikelihood() const {

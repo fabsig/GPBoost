@@ -23,8 +23,6 @@ namespace GPBoost {
 	struct CGStepCoefficients {
 		/*! Step sizes a = r^T z / h^T A h; 0 for the columns that are not updated */
 		const double* a = nullptr;
-		/*! r^T z before the update */
-		const double* r_z = nullptr;
 		/*! h^T A h */
 		const double* h_A_h = nullptr;
 		/*! Sums of squares of the residuals after the update */
@@ -50,7 +48,7 @@ namespace GPBoost {
 	*		recursion (CG_utils_gpu.cpp) and calls the steps below, which run on the stream of the GPU context; only the
 	*		coefficients of an iteration are copied to the host.
 	*		Every function returns false if a CUDA call fails; the caller then computes on the CPU. All functions except
-	*		Available(), Lock(), and MaxColumns() must be called while the lock of Lock() is held.
+	*		Available(), Lock(), MaxColumns(), and NumColumnsThatFit() must be called while the lock of Lock() is held.
 	*/
 	class CGDevice {
 	public:
@@ -67,6 +65,12 @@ namespace GPBoost {
 
 		/*! \brief Largest number of right-hand sides of a block */
 		static int MaxColumns();
+
+		/*!
+		* \brief Number of right-hand sides with n entries for which the blocks of Begin() fit into the free memory of the device,
+		*		with a margin for the other allocations of a solve, at most MaxColumns(); 0 if not even one fits
+		*/
+		static int NumColumnsThatFit(int64_t n);
 
 		/*!
 		* \brief A = B^T D^-1 B + W: uploads B (unit lower triangular) and B^T D^-1 in CSR format (row-major, compressed,

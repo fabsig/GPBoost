@@ -51,8 +51,9 @@ namespace GPBoost {
     /*!
     * \brief CUDA stream, cuBLAS and cuSPARSE handles, and device properties, created on first use and shared by all models
     *		of the process. The functions that use it hold its mutex while they use it, since the handles are bound to its
-    *		stream. Device memory is taken from the stream-ordered pool of the device, which keeps freed memory for later
-    *		allocations instead of returning it to the driver.
+    *		stream. Device memory is taken from a stream-ordered pool of GPBoost, which keeps freed memory for later
+    *		allocations instead of returning it to the driver at every synchronization, until ReleaseUnusedMemory() is called.
+    *		The default pool of the device, which other libraries can use, is not changed.
     *		The object is never destroyed: at the exit of the process, the CUDA runtime can be unloaded before the
     *		destructors of static objects run, and the driver releases the resources anyway.
     */
@@ -77,6 +78,23 @@ namespace GPBoost {
 
         cusparseHandle_t Cusparse() const {
             return cusparse_;
+        }
+
+        cudaMemPool_t Pool() const {
+            return pool_;
+        }
+
+        /*!
+        * \brief Returns the memory of the pool that no allocation uses to the driver, e.g., after a model has been deleted, so that
+        *		other libraries can use it. Must be called while the mutex is held
+        */
+        void ReleaseUnusedMemory() {
+            // memory that is freed on the stream is unused only when the stream has reached the free
+            if (cudaStreamSynchronize(stream_) == cudaSuccess) {
+                cudaMemPoolTrimTo(pool_, 0);
+            }
+            // clears the error of a failed call, which would otherwise be reported by the next check
+            cudaGetLastError();
         }
 
         int MaxThreadsPerBlock() const {
@@ -119,12 +137,17 @@ namespace GPBoost {
             if (cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) != cudaSuccess) {
                 return;
             }
-            cudaMemPool_t pool;
-            if (cudaDeviceGetDefaultMemPool(&pool, device) != cudaSuccess) {
+            cudaMemPoolProps pool_properties = {};
+            pool_properties.allocType = cudaMemAllocationTypePinned;
+            pool_properties.handleTypes = cudaMemHandleTypeNone;
+            pool_properties.location.type = cudaMemLocationTypeDevice;
+            pool_properties.location.id = device;
+            if (cudaMemPoolCreate(&pool_, &pool_properties) != cudaSuccess) {
                 return;
             }
+            // the conjugate gradient algorithms allocate their work space again in every solve
             uint64_t release_threshold = std::numeric_limits<uint64_t>::max();
-            if (cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &release_threshold) != cudaSuccess) {
+            if (cudaMemPoolSetAttribute(pool_, cudaMemPoolAttrReleaseThreshold, &release_threshold) != cudaSuccess) {
                 return;
             }
             if (cublasCreate(&cublas_) != CUBLAS_STATUS_SUCCESS || cublasSetStream(cublas_, stream_) != CUBLAS_STATUS_SUCCESS) {
@@ -140,13 +163,27 @@ namespace GPBoost {
         cudaStream_t stream_ = nullptr;
         cublasHandle_t cublas_ = nullptr;
         cusparseHandle_t cusparse_ = nullptr;
+        cudaMemPool_t pool_ = nullptr;
         int max_threads_per_block_ = 0;
         size_t shared_mem_per_block_ = 0;
         int single_to_double_precision_perf_ratio_ = 1;
         std::mutex mutex_;
     };
 
-    /*! \brief Device memory from the pool of the stream of the context, returned to the pool when it is reallocated or at the end of the scope */
+    /*! \brief Allocates 'bytes' bytes on 'stream' from the pool of the GPU context; false if this fails */
+    inline bool AllocateFromPool(void** ptr,
+        size_t bytes,
+        cudaStream_t stream) {
+        if (cudaMallocFromPoolAsync(ptr, bytes, GPUContext::Get().Pool(), stream) != cudaSuccess) {
+            *ptr = nullptr;
+            // clears the error, which would otherwise be reported by the next check after a kernel launch
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+
+    /*! \brief Device memory from the pool of the context, returned to the pool when it is reallocated or at the end of the scope */
     class DeviceBuffer {
     public:
         explicit DeviceBuffer(cudaStream_t stream) : stream_(stream) {
@@ -162,11 +199,7 @@ namespace GPBoost {
         /*! \brief Allocates 'bytes' bytes (at least one, so that an empty buffer has a valid address); false if this fails */
         bool Allocate(size_t bytes) {
             Free();
-            if (cudaMallocAsync(&ptr_, bytes > 0 ? bytes : 1, stream_) != cudaSuccess) {
-                ptr_ = nullptr;
-                return false;
-            }
-            return true;
+            return AllocateFromPool(&ptr_, bytes > 0 ? bytes : 1, stream_);
         }
 
         void Free() {

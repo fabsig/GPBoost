@@ -1041,6 +1041,30 @@ namespace GPBoost {
 		return kMaxColumns;
 	}
 
+	int CGDevice::NumColumnsThatFit(int64_t n) {
+		GPUContext& context = GPUContext::Get();
+		if (!context.Available()) {
+			return 0;
+		}
+		size_t free_bytes = 0;
+		size_t total_bytes = 0;
+		uint64_t reserved_bytes = 0;
+		uint64_t used_bytes = 0;
+		if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess ||
+			cudaMemPoolGetAttribute(context.Pool(), cudaMemPoolAttrReservedMemCurrent, &reserved_bytes) != cudaSuccess ||
+			cudaMemPoolGetAttribute(context.Pool(), cudaMemPoolAttrUsedMemCurrent, &used_bytes) != cudaSuccess) {
+			cudaGetLastError();
+			return 0;
+		}
+		// the memory that the pool keeps without using it can also be allocated
+		const double available_bytes = (double)free_bytes + (double)(reserved_bytes - used_bytes);
+		// the blocks U, R, Z, H, V, tmp, and tmp2 of Begin(); a fifth of the memory is left for the buffers of cuSPARSE and the
+		//	other allocations of a solve
+		const double bytes_per_column = 7. * sizeof(double) * (double)n;
+		const double num_columns = std::floor(0.8 * available_bytes / bytes_per_column);
+		return (int)std::min(num_columns, (double)kMaxColumns);
+	}
+
 	bool CGDevice::SetVecchiaOperator(int n,
 		const int* B_row_ptr,
 		const int* B_col_idx,
@@ -1464,7 +1488,6 @@ namespace GPBoost {
 			cudaMemcpyDeviceToHost, d.stream));
 		CUDA_CHECK(cudaStreamSynchronize(d.stream));
 		coefficients.a = d.host_coefficients;
-		coefficients.r_z = d.host_coefficients + t;
 		coefficients.h_A_h = d.host_coefficients + 2 * t;
 		coefficients.r_sum_squares = d.host_coefficients + 3 * t;
 		coefficients.r_max_abs = d.host_coefficients + 4 * t;

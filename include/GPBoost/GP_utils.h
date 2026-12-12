@@ -611,6 +611,12 @@ namespace GPBoost {
 	void ReleaseMatrixOnGPU(int64_t version);
 
 	/*!
+	* \brief Returns the GPU memory that GPBoost keeps for later allocations but no longer uses to the driver, so that other
+	*		libraries can use it
+	*/
+	void ReleaseUnusedGPUMemory();
+
+	/*!
 	* \brief Matrix-multiplication A^T * diag(d) * B = C (dense) for matrices with many more rows than columns, see 'CalcAtDB()'
 	* \param A First Matrix
 	* \param d Diagonal of the weight matrix
