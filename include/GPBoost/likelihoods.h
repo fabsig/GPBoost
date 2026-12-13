@@ -2423,8 +2423,8 @@ namespace GPBoost {
 			den_mat_t& solutions,
 			const std::vector<std::shared_ptr<RECompGP<den_mat_t>>>& re_comps_cross_cov_cluster_i,
 			bool& try_gpu) {
-#ifdef USE_CUDA_GP
 			if (try_gpu && use_gpu_ && cg_preconditioner_type_ == "vadu") {
+#ifdef USE_CUDA_GP
 				std::vector<bool> NA_or_Inf;
 				std::vector<bool> converged;
 				std::vector<int> num_cg_steps;
@@ -2438,9 +2438,9 @@ namespace GPBoost {
 					}
 					return has_NA_or_Inf;
 				}
+#endif
 				try_gpu = false;
 			}
-#endif
 			bool has_NA_or_Inf = false;
 #pragma omp parallel for schedule(static) reduction(||:has_NA_or_Inf)
 			for (int k = 0; k < num_columns; ++k) {
