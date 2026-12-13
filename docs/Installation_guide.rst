@@ -150,8 +150,13 @@ gcc
 Build CUDA Version
 ~~~~~~~~~~~~~~~~~~
 
-Use this version in Linux environments with an NVIDIA GPU.
-This version enables GPU acceleration for computationally intensive linear algebra operations and Vecchia neighbor searches in Gaussian process models.
+The CUDA version computes parts of the calculations for Gaussian process and grouped random effects models on an NVIDIA GPU.
+For which models this helps is described in `Comments on computational efficiency`_.
+It requires Linux, an NVIDIA GPU with compute capability 7.5 or higher, and CUDA 12.0 or higher.
+The instructions below build the command line version and the library with CMake.
+For the R package, use ``Rscript build_r.R --use-cudagp`` (see `R-package`_), and for the Python package the environment variable ``GPBOOST_CUDAGP=1`` (see `Python-package`_).
+A model uses the GPU if it is created with ``GPU_use = TRUE`` (R) or ``GPU_use = True`` (Python).
+GPBoost uses one GPU, the first one that is visible (see the environment variable ``CUDA_VISIBLE_DEVICES``).
 ``gpb.cuda.available()`` (R) and ``gpboost.cuda_available()`` (Python) tell whether a model with ``GPU_use = True`` uses the GPU.
 
 Windows
@@ -209,13 +214,20 @@ cuDSS
 With the additional CMake option ``USE_CUDSS``, a model with ``GPU_use = True`` computes the sparse Cholesky factorizations of Vecchia-Laplace approximations on the GPU with NVIDIA cuDSS.
 This applies to non-Gaussian likelihoods with ``matrix_inversion_method = "cholesky"`` and to the likelihood ``gaussian_heteroscedastic_fixed_and_random``.
 The factorizations that gradients, predictive variances, and posterior samples need are computed on the CPU.
-cuDSS is not part of CUDA and has to be installed separately (`cuDSS`_, version 1.0).
-``CUDSS_ROOT`` gives its installation directory, which contains ``include/cudss.h`` and ``lib/libcudss.so``:
+cuDSS is not part of CUDA and has to be installed separately (version 1.0), e.g., from the `cuDSS`_ downloads of NVIDIA or with ``pip install nvidia-cudss-cu12`` (``nvidia-cudss-cu13`` for CUDA 13).
+``CUDSS_ROOT`` gives its installation directory, which contains ``include/cudss.h`` and ``lib/libcudss.so`` or ``lib/libcudss.so.1``:
 
    .. code:: sh
 
      cmake .. -DUSE_CUDA_GP=ON -DUSE_CUDSS=ON -DCUDSS_ROOT=/path/to/cudss
      make -j4
+
+For the pip package, this is the directory ``nvidia/cu12`` (or ``nvidia/cu13``) in the directory into which it is installed, e.g.:
+
+   .. code:: sh
+
+     pip install nvidia-cudss-cu12
+     export CUDSS_ROOT=$(pip show nvidia-cudss-cu12 | sed -n 's/^Location: //p')/nvidia/cu12
 
 macOS
 ^^^^^
@@ -225,6 +237,8 @@ The CUDA version is not supported on macOS.
 .. _Python-package: https://github.com/fabsig/GPBoost/tree/master/python-package
 
 .. _R-package: https://github.com/fabsig/GPBoost/tree/master/R-package
+
+.. _Comments on computational efficiency: https://github.com/fabsig/GPBoost/blob/master/docs/Computational_efficiency.rst
 
 .. _Visual Studio: https://visualstudio.microsoft.com/downloads/
 
