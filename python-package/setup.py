@@ -197,7 +197,8 @@ def compile_cpp(
             cmake_cmd.append(f"-DOpenCL_LIBRARY={opencl_library}")
     elif use_cuda:
         cmake_cmd.append("-DUSE_CUDA=ON")
-    elif use_cudagp:
+    # The GPU support for Gaussian processes is independent of the GPU versions of the tree learner
+    if use_cudagp:
         cmake_cmd.append("-DUSE_CUDA_GP=ON")
         if use_cudss:
             cmake_cmd.append("-DUSE_CUDSS=ON")
