@@ -277,6 +277,51 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                             gpu_differs = FALSE)
   })
 
+  test_that("Sparse Cholesky factorizations on the GPU of matrices that are not positive definite", {
+    skip_if_not(gpb.cuda.available())
+    # The likelihood t_fisher_laplace_combined finds the mode with the Fisher information and then factorizes Sigma^-1 + W
+    # with the observed information W for the log-determinant. With outliers and a small scale, W has large negative
+    # entries, and Sigma^-1 + W is not positive definite for 'aux_pars_not_pd'. cuDSS has to report the non-positive
+    # pivot instead of replacing it, so that the negative log-likelihood is NaN as on the CPU. The report has to be reset
+    # before the next factorization, so that the later factorizations of the model run on the GPU as before
+    y_t <- eta_gpu[idx_train] + 0.1 * qnorm(sim_rand_unif(n = n_gpu, init_c = 0.19))
+    outliers <- seq(10, n_gpu, by = 10)
+    y_t[outliers] <- y_t[outliers] + 5
+    model_args <- list(gp_coords = coords_gpu[idx_train, ], cov_function = "matern", cov_fct_shape = 1.5,
+                       likelihood = "t_fisher_laplace_combined", gp_approx = "vecchia", num_neighbors = 10,
+                       vecchia_ordering = "none", matrix_inversion_method = "cholesky")
+    # scale and degrees of freedom
+    aux_pars <- c(1, 10)
+    aux_pars_not_pd <- c(0.02, 1)
+    nll_before_and_after_failure <- function(GPU_use) {
+      capture.output(gp_model <- do.call(GPModel, c(model_args, list(GPU_use = GPU_use))), file = 'NUL')
+      nll <- function(aux_pars) {
+        gp_model$neg_log_likelihood(cov_pars = c(1, 0.1), y = y_t, aux_pars = aux_pars)
+      }
+      invisible(gpb.gpu.operation.counts(reset = TRUE))
+      before <- nll(aux_pars)
+      counts_before <- gpb.gpu.operation.counts()
+      not_pd <- nll(aux_pars_not_pd)
+      invisible(gpb.gpu.operation.counts(reset = TRUE))
+      after <- nll(aux_pars)
+      list(before = before, not_pd = not_pd, after = after, counts_before = counts_before,
+           counts_after = gpb.gpu.operation.counts())
+    }
+    cpu <- nll_before_and_after_failure(GPU_use = FALSE)
+    expect_true(is.nan(cpu$not_pd))
+    expect_identical(cpu$after, cpu$before)
+    gpu <- nll_before_and_after_failure(GPU_use = TRUE)
+    counts <- gpu$counts_before
+    skip_if(counts$attempted[counts$operation == "sparse_cholesky"] == 0, "GPBoost is built without cuDSS")
+    expect_gpu_operations("sparse_cholesky")
+    # the sum of the logarithms of the diagonal of the factor on the GPU is half the log-determinant
+    expect_lt(rel_diff(gpu$before, cpu$before), TOLERANCE_GPU_CHOLESKY$nll)
+    expect_true(is.nan(gpu$not_pd))
+    # the same factorizations, solves, and log-determinants on the GPU after the failure as before it
+    expect_identical(gpu$after, gpu$before)
+    expect_identical(gpu$counts_after, gpu$counts_before)
+  })
+
   test_that("Heteroscedastic Vecchia-Laplace approximations with iterative methods on the GPU", {
     skip_if_not(gpb.cuda.available())
     # The likelihood has a second latent Gaussian process for the log-variance, a copy of the first one with its own
