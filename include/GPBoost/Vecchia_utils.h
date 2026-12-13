@@ -251,6 +251,21 @@ namespace GPBoost {
 		std::vector<std::vector<den_mat_t>>& z_outer_z_obs_neighbors_cluster_i);
 
 	/*!
+	* \brief Order the data points of a cluster as specified by 'vecchia_ordering': randomly ("random"), by time, i.e., the first
+	*		coordinate ("time"), or randomly and then by time ("time_random_space"). This is done before any component of the
+	*		cluster is created since all components (e.g., the Vecchia and the inducing point components of the VIF approximation)
+	*		have to use the same order
+	* \param vecchia_ordering Ordering used in the Vecchia approximation
+	* \param gp_coords_data Coordinates (features) for Gaussian process (column-major, all data points)
+	* \param rng Random number generator
+	* \param[in,out] data_indices Indices of the data points of the cluster
+	*/
+	void OrderDataVecchia(const string_t& vecchia_ordering,
+		const double* gp_coords_data,
+		RNG_t& rng,
+		std::vector<int>& data_indices);
+
+	/*!
 	* \brief Initialize individual component models and collect them in a containter when the Vecchia approximation is used
 	* \param num_data Number of data points
 	* \param dim_gp_coords Dimension of the coordinates (=number of features) for Gaussian process
@@ -267,7 +282,8 @@ namespace GPBoost {
 	* \param[out] z_outer_z_obs_neighbors_cluster_i Outer product of covariate vector at observations and neighbors with itself for random coefficients. First index = data point i, second index = GP number j
 	* \param[out] only_one_GP_calculations_on_RE_scale
 	* \param[out] has_duplicates_coords If true, there are duplicates in coords among the neighbors (currently only used for the Vecchia approximation for non-Gaussian likelihoods)
-	* \param vecchia_ordering Ordering used in the Vecchia approximation. "none" = no ordering, "random" = random ordering
+	* \param vecchia_ordering Ordering used in the Vecchia approximation. The data must already be ordered (see 'OrderDataVecchia'). This
+	*		argument is only used to check that a time ordering comes with a space-time covariance function
 	* \param num_neighbors The number of neighbors used in the Vecchia approximation
 	* \param vecchia_neighbor_selection The way how neighbors are selected
 	* \param check_has_duplicates If true, it is checked whether there are duplicate locations
@@ -283,8 +299,7 @@ namespace GPBoost {
 	* \param cov_fct_taper_shape Shape parameter of the Wendland covariance function and Wendland correlation taper function. We follow the notation of Bevilacqua et al. (2019, AOS)
 	* \param apply_tapering If true, tapering is applied to the covariance function (element-wise multiplication with a compactly supported Wendland correlation function)
 	* \param save_distances_isotropic_cov_fct If true, distances among points and neighbors are saved for Vecchia approximations for isotropic covariance functions
-	* \param gp_approx Gaussian process approximation
-	* \param[out] nearest_neighbors_determined True, if nearest neighbors are determined in this function 
+	* \param[out] nearest_neighbors_determined True, if nearest neighbors are determined in this function
 	* \param GPU_use If true, try to leverage GPU
 	* \param grouped_RE_and_vecchia_GP  If true, grouped REs are used together with a Vecchia-approximated GP
 	*/
@@ -319,7 +334,6 @@ namespace GPBoost {
 		double cov_fct_taper_shape,
 		bool apply_tapering,
 		bool save_distances_isotropic_cov_fct,
-		string_t& gp_approx,
 		bool& nearest_neighbors_determined,
 		bool GPU_use,
 		bool grouped_RE_and_vecchia_GP);

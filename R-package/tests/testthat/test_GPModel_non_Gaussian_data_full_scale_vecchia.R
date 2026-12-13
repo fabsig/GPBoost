@@ -289,4 +289,25 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(max(abs(pred_cov$iterative$cov - pred_cov$cholesky$cov)), 4*TOLERANCE_LOOSE)
   })
 
+  test_that("VIF-Laplace approximation with the 'fitc' preconditioner and a marginal variance that depends on the location ", {
+    # The marginal variance of the 'hurst' covariance function depends on the location. One inducing point is the mean of
+    # the coordinates, whatever the random start of kmeans++. For it, the stochastic log-determinant has a standard
+    # deviation of about 0.1, so that only its finiteness is checked
+    n_hurst <- 120
+    coords_hurst <- matrix(seq(0.05, 3, length.out = n_hurst), ncol = 1)
+    y_hurst <- qpois(sim_rand_unif(n = n_hurst, init_c = 0.6331), lambda = 1.4)
+    nll_hurst <- function(num_ind_points, matrix_inversion_method) {
+      capture.output( gp_model <- GPModel(gp_coords = coords_hurst, cov_function = "hurst", likelihood = "poisson",
+                                          gp_approx = "vif", num_ind_points = num_ind_points, num_neighbors = 10,
+                                          vecchia_ordering = "none", matrix_inversion_method = matrix_inversion_method), file='NUL')
+      if (matrix_inversion_method == "iterative") {
+        gp_model$set_optim_params(params = list(cg_preconditioner_type = "fitc", fitc_piv_chol_preconditioner_rank = num_ind_points,
+                                                num_rand_vec_trace = 1000))
+      }
+      gp_model$neg_log_likelihood(cov_pars = c(1, 0.8), y = y_hurst)
+    }
+    expect_true(is.finite(nll_hurst(1, "iterative")))
+    expect_lt(abs(nll_hurst(8, "iterative") - nll_hurst(8, "cholesky")), TOLERANCE_ITERATIVE)
+  })
+
 }

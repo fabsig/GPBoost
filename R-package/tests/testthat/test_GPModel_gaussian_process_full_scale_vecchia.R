@@ -297,4 +297,41 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
   })
 
+  test_that("VIF with the data ordered by time ", {
+    # The inducing point and the Vecchia components have to use the same order of the data. With all previous points as
+    # neighbors, the VIF approximation is exact for every ordering. The times are distinct
+    n_time <- 90
+    time <- (order(sim_rand_unif(n = n_time, init_c = 0.4127)) - 1) / n_time
+    coords_time <- cbind(time, matrix(sim_rand_unif(n = 2 * n_time, init_c = 0.6713), ncol = 2))
+    y_time <- cos(6 * coords_time[, 1]) + 0.2 * qnorm(sim_rand_unif(n = n_time, init_c = 0.2193))
+    coords_pred_time <- coords_time[1:5, ] + 0.01
+    cov_pars_time <- c(0.12, 1, 0.3, 0.5)
+    capture.output( gp_model <- GPModel(gp_coords = coords_time, cov_function = "matern_space_time", cov_fct_shape = 1.5,
+                                        gp_approx = "none"), file='NUL')
+    nll_exact <- gp_model$neg_log_likelihood(cov_pars = cov_pars_time, y = y_time)
+    sorted <- order(coords_time[, 1])
+    for (gp_approx in c("full_scale_vecchia", "full_scale_vecchia_correlation_based")) {
+      for (vecchia_ordering in c("time", "time_random_space")) {
+        capture.output( gp_model <- GPModel(gp_coords = coords_time, cov_function = "matern_space_time", cov_fct_shape = 1.5,
+                                            gp_approx = gp_approx, num_neighbors = n_time - 1, num_ind_points = 8,
+                                            vecchia_ordering = vecchia_ordering), file='NUL')
+        expect_lt(abs(gp_model$neg_log_likelihood(cov_pars = cov_pars_time, y = y_time) - nll_exact), TOLERANCE_STRICT)
+      }
+      # With fewer neighbors, the ordering by time gives the same likelihood and predictions as data that are sorted by time
+      capture.output( gp_model <- GPModel(gp_coords = coords_time, cov_function = "matern_space_time", cov_fct_shape = 1.5,
+                                          gp_approx = gp_approx, num_neighbors = 10, num_ind_points = 8,
+                                          vecchia_ordering = "time"), file='NUL')
+      nll <- gp_model$neg_log_likelihood(cov_pars = cov_pars_time, y = y_time)
+      pred <- predict(gp_model, y = y_time, gp_coords_pred = coords_pred_time, cov_pars = cov_pars_time, predict_var = TRUE)
+      capture.output( gp_model <- GPModel(gp_coords = coords_time[sorted, ], cov_function = "matern_space_time", cov_fct_shape = 1.5,
+                                          gp_approx = gp_approx, num_neighbors = 10, num_ind_points = 8,
+                                          vecchia_ordering = "none"), file='NUL')
+      expect_lt(abs(nll - gp_model$neg_log_likelihood(cov_pars = cov_pars_time, y = y_time[sorted])), 1e-10)
+      pred_sorted <- predict(gp_model, y = y_time[sorted], gp_coords_pred = coords_pred_time, cov_pars = cov_pars_time,
+                             predict_var = TRUE)
+      expect_lt(max(abs(pred$mu - pred_sorted$mu)), 1e-10)
+      expect_lt(max(abs(pred$var - pred_sorted$var)), 1e-10)
+    }
+  })
+
 }

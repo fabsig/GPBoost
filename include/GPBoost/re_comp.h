@@ -1591,7 +1591,7 @@ namespace GPBoost {
 			return cov_function_->AR1CorrelationDecreasesWithSpatialDistance();
 		}
 
-		bool VarianceOnDiagonal() {
+		bool VarianceOnDiagonal() const {
 			return cov_function_->variance_on_the_diagonal_;
 		}
 

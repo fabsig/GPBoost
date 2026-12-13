@@ -9092,6 +9092,19 @@ namespace GPBoost {
 			den_mat_t& low_rank_deriv_X) const;
 
 		/*!
+		* \brief Add the diagonal of Sigma - C Sigma_ip^-1 C^T of the 'fitc' preconditioner to a vector, where C is the cross-covariance
+		*		between the data and the inducing points and Sigma_ip the covariance matrix of the inducing points
+		* \param re_comp_cross_cov Component of C (its coordinates are those of the data)
+		* \param sigma_ip_stable Sigma_ip with jitter
+		* \param chol_ip_cross_cov L^-1 C^T, where L is the Cholesky factor of Sigma_ip
+		* \param[in,out] fitc_diag Vector to which the diagonal is added
+		*/
+		void AddFITCResidualDiagonal(const RECompGP<den_mat_t>& re_comp_cross_cov,
+			const den_mat_t& sigma_ip_stable,
+			const den_mat_t& chol_ip_cross_cov,
+			vec_t& fitc_diag) const;
+
+		/*!
 		* \brief Calculate dlog|Sigma W + I|/daux, using stochastic trace estimation and variance reduction.
 		* \param deriv_information_aux_par Negative third derivative of the log-likelihood with respect to (i) two times the location parameter and (ii) an additional parameter of the likelihood
 		* \param D_inv_plus_W_inv_diag Preconditioner "Sigma_inv_plus_BtWB": diagonal of (D^(-1) + W)^(-1)

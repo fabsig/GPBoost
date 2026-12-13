@@ -1066,10 +1066,9 @@ namespace GPBoost {
 				sigma_ip_preconditioner = *(re_comps_ip_preconditioner_cluster_i[0]->GetZSigmaZt());
 				sigma_ip_preconditioner.diagonal().array() *= JITTER_MULT_IP_FITC_FSA;
 				num_ip_preconditioner = (int)((sigma_ip_preconditioner).rows());
-#pragma omp parallel for schedule(static)
-				for (int j = 0; j < dim_mode_; ++j) {
-					diagonal_approx_preconditioner_vecchia[j] = (sigma_ip_preconditioner).coeffRef(0, 0) - chol_ip_cross_cov_preconditioner.col(j).array().square().sum();
-				}
+				diagonal_approx_preconditioner_vecchia.setZero();
+				AddFITCResidualDiagonal(*(re_comps_cross_cov_preconditioner_cluster_i[0]), sigma_ip_preconditioner,
+					chol_ip_cross_cov_preconditioner, diagonal_approx_preconditioner_vecchia);
 			}
 		}
 		for (it = 0; it < maxit_mode_newton_; ++it) {
@@ -3556,6 +3555,27 @@ namespace GPBoost {
 		GPBoost::matmul(sigma_ip_inv_cross_cov_T.transpose(), dCt_X - sigma_ip_grad * sigma_ip_inv_cross_cov_T_X, second_term, false);
 		low_rank_deriv_X += second_term;
 	}//end CalcLowRankDerivativeTimes
+
+	template <typename T_mat, typename T_chol>
+	void Likelihood<T_mat, T_chol>::AddFITCResidualDiagonal(const RECompGP<den_mat_t>& re_comp_cross_cov,
+		const den_mat_t& sigma_ip_stable,
+		const den_mat_t& chol_ip_cross_cov,
+		vec_t& fitc_diag) const {
+		CHECK(re_comp_cross_cov.GetNumUniqueREs() == (data_size_t)fitc_diag.size());
+		CHECK(chol_ip_cross_cov.cols() == fitc_diag.size());
+		const bool variance_on_diagonal = re_comp_cross_cov.VarianceOnDiagonal();
+#pragma omp parallel for schedule(static)
+		for (int i = 0; i < (int)fitc_diag.size(); ++i) {
+			if (variance_on_diagonal) {
+				fitc_diag[i] += sigma_ip_stable.coeff(0, 0);
+			}
+			else {
+				// Marginal variance at the location of data point i (e.g., for the 'hurst' covariance function)
+				fitc_diag[i] += re_comp_cross_cov.GetZSigmaZtij(i, i);
+			}
+			fitc_diag[i] -= chol_ip_cross_cov.col(i).array().square().sum();
+		}
+	}//end AddFITCResidualDiagonal
 
 	template <typename T_mat, typename T_chol>
 	void Likelihood<T_mat, T_chol>::CalcGradNegMargLikelihoodLaplaceApproxFSVA(const double* y_data,
@@ -7940,11 +7960,7 @@ namespace GPBoost {
 								"This is not permitted for the Vecchia approximation and iterative methods with the '%s' preconditioner. Try using another preconditioner (e.g. 'vadu') or the Cholesky decomposition ", cg_preconditioner_type_.c_str());
 						}
 						diagonal_approx_preconditioner_ = information_ll_.cwiseInverse();
-						diagonal_approx_preconditioner_.array() += sigma_ip_stable_.coeffRef(0, 0);
-#pragma omp parallel for schedule(static)
-						for (int ii = 0; ii < diagonal_approx_preconditioner_.size(); ++ii) {
-							diagonal_approx_preconditioner_[ii] -= chol_ip_cross_cov_.col(ii).array().square().sum();
-						}
+						AddFITCResidualDiagonal(*(re_comps_cross_cov_cluster_i[0]), sigma_ip_stable_, chol_ip_cross_cov_, diagonal_approx_preconditioner_);
 						diagonal_approx_inv_preconditioner_ = diagonal_approx_preconditioner_.cwiseInverse();
 						den_mat_t sigma_woodbury;
 						CalcAtDA(*cross_cov, &diagonal_approx_inv_preconditioner_, sigma_woodbury);
@@ -8075,11 +8091,7 @@ namespace GPBoost {
 				//For P = W^(-1) + chol_ip_cross_cov^T chol_ip_cross_cov: z_i = W^(-1/2) r_j + chol_ip_cross_cov^T r_i, where r_i, r_j ~ N(0,I)
 				if (information_changes_after_mode_finding_) {
 					diagonal_approx_preconditioner_ = information_ll_.cwiseInverse();
-					diagonal_approx_preconditioner_.array() += sigma_ip_stable_.coeffRef(0, 0);
-#pragma omp parallel for schedule(static)
-					for (int ii = 0; ii < diagonal_approx_preconditioner_.size(); ++ii) {
-						diagonal_approx_preconditioner_[ii] -= chol_ip_cross_cov_.col(ii).array().square().sum();
-					}
+					AddFITCResidualDiagonal(*(re_comps_cross_cov_cluster_i[0]), sigma_ip_stable_, chol_ip_cross_cov_, diagonal_approx_preconditioner_);
 					diagonal_approx_inv_preconditioner_ = diagonal_approx_preconditioner_.cwiseInverse();
 					den_mat_t sigma_woodbury;
 					CalcAtDA(*cross_cov, &diagonal_approx_inv_preconditioner_, sigma_woodbury);

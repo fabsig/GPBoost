@@ -361,15 +361,13 @@ namespace GPBoost {
 			CheckNumDataTimesNumColumns(num_data_);
 			DetermineSpecialCasesModelsEstimationPrediction(cov_fct_strg);
 			for (const auto& cluster_i : unique_clusters_) {
+				if (gp_approx_ == "vecchia" || gp_approx_ == "full_scale_vecchia") {
+					OrderDataVecchia(vecchia_ordering_, gp_coords_data, rng_, data_indices_per_cluster_[cluster_i]);
+				}
 				if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering" || gp_approx_ == "full_scale_vecchia") {
 					std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_ip_cluster_i;
 					std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_cross_cov_cluster_i;
 					std::vector<std::shared_ptr<RECompGP<T_mat>>> re_comps_resid_cluster_i;
-					if (gp_approx_ == "full_scale_vecchia") {
-						if (vecchia_ordering_ == "random" || vecchia_ordering_ == "time_random_space") {
-							std::shuffle(data_indices_per_cluster_[cluster_i].begin(), data_indices_per_cluster_[cluster_i].end(), rng_);
-						}
-					}
 					CreateREComponentsFITC_FSA(num_data_, data_indices_per_cluster_, cluster_i, gp_coords_data,
 						cov_fct_strg, cov_fct_shape, cov_fct_order, cov_fct_taper_range, cov_fct_taper_shape,
 						re_comps_ip_cluster_i, re_comps_cross_cov_cluster_i, re_comps_resid_cluster_i, false);
@@ -391,7 +389,7 @@ namespace GPBoost {
 						entries_init_B_cluster_i, z_outer_z_obs_neighbors_cluster_i, Vecchia_calculations_on_RE_scale_cluster_i, has_duplicates_coords_,
 						vecchia_ordering_, num_neighbors_, vecchia_neighbor_selection_, true, rng_, num_gp_rand_coef_, num_gp_total_, num_comps_total_, gauss_likelihood_,
 						cov_fct_strg, cov_fct_shape, cov_fct_order, cov_fct_taper_range, cov_fct_taper_shape, gp_approx_ == "tapering", save_distances_isotropic_cov_fct_Vecchia_,
-						gp_approx_, nearest_neighbors_determined_, GPU_use_, grouped_RE_and_vecchia_GP_);
+						nearest_neighbors_determined_, GPU_use_, grouped_RE_and_vecchia_GP_);
 					// The calculations are done on the random effects scale for all clusters if any cluster has duplicate coordinates
 					Vecchia_calculations_on_RE_scale_ = Vecchia_calculations_on_RE_scale_ || Vecchia_calculations_on_RE_scale_cluster_i;
 					only_one_GP_calculations_on_RE_scale_ = Vecchia_calculations_on_RE_scale_;
@@ -1048,6 +1046,12 @@ namespace GPBoost {
 			reuse_rand_vec_trace_ = reuse_rand_vec_trace;
 			// Conjugate gradient algorithm related parameters
 			if (matrix_inversion_method_ == "iterative") {
+#ifdef USE_CUDA_GP
+				if (GPU_use_ && num_rand_vec_trace_ > CGDevice::MaxColumns()) {
+					Log::REWarning("The stochastic log-determinants are calculated on the CPU and not on the GPU since num_rand_vec_trace = %d "
+						"is larger than %d ", num_rand_vec_trace_, CGDevice::MaxColumns());
+				}
+#endif
 				if (cg_max_num_it > 0) {
 					cg_max_num_it_ = cg_max_num_it;
 				}
@@ -2773,15 +2777,13 @@ namespace GPBoost {
 						// derivative of the marginal variance, which has no jitter, and of the inducing point matrix with the jitter
 						const double marg_var_grad = sigma_ip_stable_grad.coeff(0, 0);
 						JitterInducingPointsGrad(*(GetForCluster(re_comps_ip_, cluster_i, 0)[j]->GetZSigmaZt()), gauss_likelihood_, sigma_ip_stable_grad);
-						den_mat_t cross_cov_grad_t;
-						CalcTranspose(*cross_cov_grad, cross_cov_grad_t);
 						// Trace of sigma_ip^-1 * sigma_ip_grad
 						if (matrix_inversion_method_ == "cholesky") {
 							den_mat_t sigma_ip_inv_sigma_ip_stable_grad = GetForCluster(chol_fact_sigma_ip_, cluster_i, 0).solve(sigma_ip_stable_grad);
 							grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] -= 0.5 * sigma_ip_inv_sigma_ip_stable_grad.trace();
 						}
 						grad_cov_aux_par[first_cov_par + ind_par_[j] - 1 + ipar] += ((0.5 * sigma_ip_inv_cross_cov_y_aux.dot((sigma_ip_stable_grad)*sigma_ip_inv_cross_cov_y_aux)
-							- ((cross_cov_grad_t)*y_aux_[cluster_i]).dot(sigma_ip_inv_cross_cov_y_aux)) / error_var);
+							- ((*cross_cov_grad).transpose() * y_aux_[cluster_i]).dot(sigma_ip_inv_cross_cov_y_aux)) / error_var);
 						// sigma_woodbury_grad
 						den_mat_t sigma_woodbury_grad;
 						den_mat_t cross_cov_grad_sigma_resid_inv_cross_cov_T;
@@ -2818,6 +2820,8 @@ namespace GPBoost {
 								0.5 * D_inv_B_cross_cov_woodbury_vecchia_y.dot(D_grad_diag.cwiseProduct(D_inv_B_cross_cov_woodbury_vecchia_y))) / error_var;
 						}
 						else if (gp_approx_ == "full_scale_tapering") {
+							den_mat_t cross_cov_grad_t;
+							CalcTranspose(*cross_cov_grad, cross_cov_grad_t);
 							// Initialize Residual Process
 							GetForCluster(re_comps_resid_, cluster_i, 0)[j]->CalcSigma();
 							std::shared_ptr<T_mat> sigma_resid_grad = GetForCluster(re_comps_resid_, cluster_i, 0)[j]->GetZSigmaZtGrad(ipar, true, 1.);
@@ -4306,7 +4310,7 @@ namespace GPBoost {
 							entries_init_B_cluster_i, z_outer_z_obs_neighbors_cluster_i, only_one_GP_calculations_on_RE_scale_dummy, has_duplicates_coords_,
 							"none", num_neighbors_pred_, vecchia_neighbor_selection_, false, rng_, num_gp_rand_coef_, num_gp_total_, num_comps_total_, gauss_likelihood_,
 							re_comp_gp_clus0->CovFunctionName(), re_comp_gp_clus0->CovFunctionShape(), re_comp_gp_clus0->CovFunctionOrder(), re_comp_gp_clus0->CovFunctionTaperRange(), re_comp_gp_clus0->CovFunctionTaperShape(),
-							gp_approx_ == "tapering", save_distances_isotropic_cov_fct_Vecchia_, gp_approx_, nearest_neighbors_determined, GPU_use_, grouped_RE_and_vecchia_GP_);//TODO: maybe also use ordering for making predictions? (need to check that there are not errors)
+							gp_approx_ == "tapering", save_distances_isotropic_cov_fct_Vecchia_, nearest_neighbors_determined, GPU_use_, grouped_RE_and_vecchia_GP_);//TODO: maybe also use ordering for making predictions? (need to check that there are not errors)
 						// Duplicate coordinates are collapsed to unique locations for non-Gaussian likelihoods
 						num_REs_pred = re_comps_vecchia_cluster_i[0]->GetNumUniqueREs();
 						if (num_REs_pred != num_data_per_cluster_pred[cluster_i]) {
@@ -4533,7 +4537,7 @@ namespace GPBoost {
 							entries_init_B_cluster_i, z_outer_z_obs_neighbors_cluster_i, only_one_GP_calculations_on_RE_scale_dummy, has_duplicates_coords_,
 							"none", num_neighbors_pred_, vecchia_neighbor_selection_, false, rng_, num_gp_rand_coef_, num_gp_total_, num_comps_total_, gauss_likelihood_,
 							re_comp_gp_clus0->CovFunctionName(), re_comp_gp_clus0->CovFunctionShape(), re_comp_gp_clus0->CovFunctionOrder(), re_comp_gp_clus0->CovFunctionTaperRange(), re_comp_gp_clus0->CovFunctionTaperShape(),
-							gp_approx_ == "tapering", save_distances_isotropic_cov_fct_Vecchia_, gp_approx_, nearest_neighbors_determined, GPU_use_, grouped_RE_and_vecchia_GP_);//TODO: maybe also use ordering for making predictions? (need to check that there are not errors)
+							gp_approx_ == "tapering", save_distances_isotropic_cov_fct_Vecchia_, nearest_neighbors_determined, GPU_use_, grouped_RE_and_vecchia_GP_);//TODO: maybe also use ordering for making predictions? (need to check that there are not errors)
 						if (re_comps_vecchia_cluster_i[0]->GetNumUniqueREs() != num_data_per_cluster_pred[cluster_i]) {
 							Log::REFatal("Duplicates found in the prediction coordinates for the Gaussian process. This is currently not supported "
 								"for the '%s' approximation for non-Gaussian likelihoods ", gp_approx_.c_str());
@@ -11915,9 +11919,10 @@ namespace GPBoost {
 			den_mat_t& sigma_woodbury) {
 			if (GPU_use_) {
 				const vec_t D_inv_diag = D_inv_rm_[cluster_i][0].diagonal();
+				// The copy of the cross-covariance on the GPU is temporary (version -1): it is not used again since the cross-covariance
+				//	changes with the parameters, and the conjugate gradient algorithms keep their own copy
 				if (VecchiaCrossCovProductsGPU(B_rm_[cluster_i][0], D_inv_diag, B_t_D_inv_rm_[cluster_i][0], cross_cov,
-					GetForCluster(re_comps_cross_cov_, cluster_i, 0)[0]->SigmaVersion(), D_inv_B_cross_cov_[cluster_i][0],
-					B_T_D_inv_B_cross_cov_[cluster_i][0], sigma_woodbury)) {
+					-1, D_inv_B_cross_cov_[cluster_i][0], B_T_D_inv_B_cross_cov_[cluster_i][0], sigma_woodbury)) {
 					return;
 				}
 			}

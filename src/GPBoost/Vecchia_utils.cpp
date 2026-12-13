@@ -1979,6 +1979,31 @@ namespace GPBoost {
 		}
 	}//end CalcZOuterZObsNeighbors
 
+	void OrderDataVecchia(const string_t& vecchia_ordering,
+		const double* gp_coords_data,
+		RNG_t& rng,
+		std::vector<int>& data_indices) {
+		if (vecchia_ordering == "random" || vecchia_ordering == "time_random_space") {
+			std::shuffle(data_indices.begin(), data_indices.end(), rng);
+		}
+		if (vecchia_ordering == "time" || vecchia_ordering == "time_random_space") {
+			const int num_data_cluster = (int)data_indices.size();
+			// Time is the first coordinate, i.e., the first column of the column-major 'gp_coords_data'
+			std::vector<double> coord_time(num_data_cluster);
+#pragma omp parallel for schedule(static)
+			for (int i = 0; i < num_data_cluster; ++i) {
+				coord_time[i] = gp_coords_data[data_indices[i]];
+			}
+			std::vector<int> sort_time;
+			SortIndeces<double>(coord_time, sort_time);
+			const std::vector<int> data_indices_unsorted = data_indices;
+#pragma omp parallel for schedule(static)
+			for (int i = 0; i < num_data_cluster; ++i) {
+				data_indices[i] = data_indices_unsorted[sort_time[i]];
+			}
+		}
+	}//end OrderDataVecchia
+
 	void CreateREComponentsVecchia(data_size_t num_data,
 		int dim_gp_coords,
 		std::map<data_size_t, std::vector<int>>& data_indices_per_cluster,
@@ -2010,14 +2035,10 @@ namespace GPBoost {
 		double cov_fct_taper_shape,
 		bool apply_tapering,
 		bool save_distances_isotropic_cov_fct,
-		string_t& gp_approx,
 		bool& nearest_neighbors_determined,
 		bool GPU_use,
 		bool grouped_RE_and_vecchia_GP) {
 		GPB_PHASE_TIMER("vecchia_setup");
-		if ((vecchia_ordering == "random" || vecchia_ordering == "time_random_space") && gp_approx != "full_scale_vecchia") {
-			std::shuffle(data_indices_per_cluster[cluster_i].begin(), data_indices_per_cluster[cluster_i].end(), rng);//Note: shuffling has been already done if gp_approx == "full_scale_vecchia"
-		}
 		std::vector<double> gp_coords;
 		for (int j = 0; j < dim_gp_coords; ++j) {
 			for (const auto& id : data_indices_per_cluster[cluster_i]) {
@@ -2025,23 +2046,6 @@ namespace GPBoost {
 			}
 		}
 		den_mat_t gp_coords_mat = Eigen::Map<den_mat_t>(gp_coords.data(), num_data_per_cluster[cluster_i], dim_gp_coords);
-		if (vecchia_ordering == "time" || vecchia_ordering == "time_random_space") {
-			std::vector<double> coord_time(gp_coords_mat.rows());
-#pragma omp parallel for schedule(static)
-			for (int i = 0; i < (int)gp_coords_mat.rows(); ++i) {
-				coord_time[i] = gp_coords_mat.coeff(i, 0);
-			}
-			std::vector<int> sort_time;
-			SortIndeces<double>(coord_time, sort_time);
-			den_mat_t gp_coords_mat_not_sort = gp_coords_mat;
-			gp_coords_mat = gp_coords_mat_not_sort(sort_time, Eigen::all);
-			gp_coords_mat_not_sort.resize(0, 0);
-			std::vector<int> dt_idx_unsorted = data_indices_per_cluster[cluster_i];
-#pragma omp parallel for schedule(static)
-			for (int i = 0; i < (int)gp_coords_mat.rows(); ++i) {
-				data_indices_per_cluster[cluster_i][i] = dt_idx_unsorted[sort_time[i]];
-			}
-		}
 		only_one_GP_calculations_on_RE_scale = num_gp_total == 1 && num_comps_total == 1 && !gauss_likelihood;
 		bool use_Z_for_duplicates = num_gp_total == 1 && num_comps_total == 1 && !gauss_likelihood;
 		bool save_random_effects_indices_of_data_and_no_Z = num_gp_total == 1 && num_comps_total == 1 && !gauss_likelihood;
