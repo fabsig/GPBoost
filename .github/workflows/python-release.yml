@@ -85,11 +85,28 @@ jobs:
             python -c "import gpboost; blas = gpboost.get_blas(); print('BLAS:', blas); assert blas != 'builtin', blas"
             && pytest -q {project}/tests/python_package_test
 
+      # the artifact client does not retry network errors (e.g., a failed DNS lookup), so a failed
+      # upload is tried once more after a pause instead of losing the built and tested wheel. The
+      # second attempt overwrites an incomplete artifact that the first one may have left
       - name: Upload the wheel
+        id: upload-wheel
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}
           path: wheelhouse/*.whl
+
+      - name: Wait before the second attempt to upload the wheel
+        if: steps.upload-wheel.outcome == 'failure'
+        run: sleep 60
+
+      - name: Upload the wheel (second attempt)
+        if: steps.upload-wheel.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          overwrite: true
 
   sdist:
     name: Source package
@@ -117,11 +134,26 @@ jobs:
           python -m pip install python-package/dist/gpboost-*.tar.gz
           python -c "import gpboost"
 
+      # tried twice like the upload of the wheels
       - name: Upload the source package
+        id: upload-sdist
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: python-package/dist/*.tar.gz
+
+      - name: Wait before the second attempt to upload the source package
+        if: steps.upload-sdist.outcome == 'failure'
+        run: sleep 60
+
+      - name: Upload the source package (second attempt)
+        if: steps.upload-sdist.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: python-package/dist/*.tar.gz
+          overwrite: true
 
   upload:
     name: Upload to ${{ inputs.upload }}

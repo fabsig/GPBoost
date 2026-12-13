@@ -262,7 +262,7 @@ plot(1:length(val_error), val_error, type="l", lwd=2, col="blue",
      xlab="iteration", ylab="Validation error", main="Validation error vs. boosting iteration")
 
 #--------------------Model interpretation----------------
-# Note: for the SHAPforxgboost package, the data matrix X needs to have column names
+# Note: for the SHAPforxgboost and treeshap packages, the data matrix X needs to have column names
 # We add them first:
 X <- matrix(as.vector(X), ncol=ncol(X), dimnames=list(NULL, paste0("Covariate_",1:dim(X)[2])))
 gp_model <- GPModel(group_data = group, likelihood = likelihood)
@@ -292,11 +292,10 @@ shap.plot.summary.wrap1(bst, X = X)
 shap_long <- shap.prep(bst, X_train = X)
 shap.plot.dependence(data_long = shap_long, x = "Covariate_1",
                      color_feature = "Covariate_2", smooth = FALSE)
-# SHAP interaction values
-source("https://raw.githubusercontent.com/fabsig/GPBoost/master/helpers/R_package_unify_gpboost_treeshap.R")# Load required function
-packakes_to_load <- c("treeshap", "shapviz") # load required packages (non-standard way of loading to avoid CRAN warnings)
-for (package in packakes_to_load) do.call(require,list(package, character.only=TRUE))
-unified_bst <- gpboost_unify_treeshap(bst, X)
+# SHAP interaction values (requires treeshap version 0.4.0 or later)
+packages_to_load <- c("treeshap", "shapviz") # load required packages (non-standard way of loading to avoid CRAN warnings)
+for (package in packages_to_load) do.call(require,list(package, character.only=TRUE))
+unified_bst <- gpboost.unify(bst, X)
 interactions_bst <- treeshap(unified_bst, X, interactions = T, verbose = 0)
 shap_bst <- shapviz(interactions_bst)
 top4 <- names(head(sv_importance(shap_bst, kind = "no"), 4))

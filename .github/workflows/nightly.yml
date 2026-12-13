@@ -125,6 +125,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake build-essential
 
+      # treeshap is only suggested by the package, but test_treeshap.R requires it when 'CI' is set
       - name: Install R dependencies
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
@@ -135,6 +136,7 @@ jobs:
             any::Matrix
             any::processx
             any::testthat
+            any::treeshap
 
       # 'src/install.libs.R' builds the library with CMake, also on Linux, so the compile rules of R
       # (and a '~/.R/Makevars') never see it: ccache is wired in through the compiler launcher and
@@ -243,6 +245,7 @@ jobs:
         with:
           r-version: "release"
 
+      # treeshap is only suggested by the package, but test_treeshap.R requires it when 'CI' is set
       - name: Install R dependencies
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
@@ -253,6 +256,7 @@ jobs:
             any::Matrix
             any::testthat
             any::rcmdcheck
+            any::treeshap
 
       # CRAN's R for macOS uses the reference BLAS, so GPBoost uses Apple's Accelerate there, also in
       # the tests of the CRAN checks, which this check runs as well

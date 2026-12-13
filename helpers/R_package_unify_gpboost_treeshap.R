@@ -1,3 +1,6 @@
+# Deprecated: use gpboost.unify() of the treeshap package (version 0.4.0 or later), which is the same
+# function. This file is kept since the demos of gpboost 1.8.0 and earlier load it from here.
+
 #' Unify GPBoost model for treeshap
 #'
 #' Convert your GPBoost model into a standardized representation.
@@ -31,6 +34,7 @@
 #' sv_dependence(shap_bst, v = "Covariate_1", color_var = top4, interactions = TRUE)
 #' }
 gpboost_unify_treeshap <- function(gpb_model, data, recalculate = FALSE) {
+  .Deprecated("treeshap::gpboost.unify")
   if (!requireNamespace("gpboost", quietly = TRUE)) {
     stop("Package \"gpboost\" needed for this function to work. Please install it.",
          call. = FALSE)
