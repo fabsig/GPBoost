@@ -345,6 +345,13 @@ if(USE_CUDA_GP)
     else()
       set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -O3 -lineinfo")
     endif()
+    # The CPU and the GPU calculate squared distances and the terms of the Gneiting covariance function without fused
+    # multiply-adds, so that they find the same neighbors. GCC contracts multiplications and additions to fused
+    # multiply-adds by default where the CPU has them (e.g., aarch64 or x86-64 with -march=native)
+    if(NOT MSVC)
+      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffp-contract=off")
+      set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler=-ffp-contract=off")
+    endif()
     message(STATUS "CMAKE_CUDA_FLAGS: ${CMAKE_CUDA_FLAGS}")
 
     add_definitions(-DUSE_CUDA_GP)
@@ -361,10 +368,11 @@ if(USE_CUDSS)
     if(NOT USE_CUDA_GP)
       message(FATAL_ERROR "USE_CUDSS requires USE_CUDA_GP")
     endif()
-    # cuDSS is not part of the CUDA toolkit; e.g., NVIDIA's archive or the pip package nvidia-cudss-cu12
-    set(CUDSS_ROOT "$ENV{CUDSS_ROOT}" CACHE PATH "cuDSS installation, a directory with include/cudss.h and lib/libcudss.so")
+    # cuDSS is not part of the CUDA toolkit; e.g., NVIDIA's archive or the pip package nvidia-cudss-cu12 (cu13 for CUDA 13),
+    # whose directory nvidia/cu12 has only the versioned library libcudss.so.1
+    set(CUDSS_ROOT "$ENV{CUDSS_ROOT}" CACHE PATH "cuDSS installation, a directory with include/cudss.h and lib/libcudss.so or lib/libcudss.so.1")
     find_path(CUDSS_INCLUDE_DIR cudss.h HINTS ${CUDSS_ROOT}/include REQUIRED)
-    find_library(CUDSS_LIBRARY cudss HINTS ${CUDSS_ROOT}/lib ${CUDSS_ROOT}/lib64 REQUIRED)
+    find_library(CUDSS_LIBRARY NAMES cudss libcudss.so.1 HINTS ${CUDSS_ROOT}/lib ${CUDSS_ROOT}/lib64 REQUIRED)
     message(STATUS "cuDSS: ${CUDSS_LIBRARY}")
     include_directories(${CUDSS_INCLUDE_DIR})
     add_definitions(-DUSE_CUDSS)
