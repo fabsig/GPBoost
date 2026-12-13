@@ -96,6 +96,54 @@ jobs:
           cmake --build build --parallel 4 --target _gpboost
           cmake --build build --parallel 4 --target gpboost
 
+  # The runners have no GPU, so this job only compiles the CUDA code, with the oldest CUDA toolkit that CMakeLists.txt
+  # accepts and with a recent one. It runs only in fabsig/GPBoost, since the 2-vCPU runners of private repositories have
+  # too little memory for compiling 're_model.cpp' together with the CUDA sources
+  cuda-build:
+    name: CUDA build (CUDA ${{ matrix.cuda }}, compile only)
+    if: github.repository == 'fabsig/GPBoost'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container: nvidia/cuda:${{ matrix.image }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # cuDSS is not part of the CUDA toolkit: NVIDIA's archive for the major version of the toolkit
+          - cuda: "12.0"
+            image: 12.0.1-devel-ubuntu22.04
+            cudss: libcudss-linux-x86_64-1.0.0.35_cuda12-archive
+          - cuda: "13.5"
+            image: 13.5.1-devel-ubuntu24.04
+            cudss: libcudss-linux-x86_64-1.0.0.35_cuda13-archive
+
+    env:
+      CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+
+    steps:
+      # git before the checkout, so that it is a repository; the containers run as root
+      - name: Install system dependencies and cuDSS
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git cmake ccache curl ca-certificates xz-utils
+          url=https://developer.download.nvidia.com/compute/cudss/redist/libcudss/linux-x86_64
+          curl -fsSL "$url/${{ matrix.cudss }}.tar.xz" | tar -xJ -C /opt
+          echo "CUDSS_ROOT=/opt/${{ matrix.cudss }}" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2.24
+        with:
+          key: cuda-build-${{ matrix.cuda }}
+
+      - name: Build the library with CUDA and cuDSS
+        run: |
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA_GP=ON -DUSE_CUDSS=ON
+          cmake --build build --parallel 4 --target _gpboost
+
   python-tests:
     name: Python tests
     runs-on: ubuntu-latest
