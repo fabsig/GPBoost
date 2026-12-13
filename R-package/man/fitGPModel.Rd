@@ -327,7 +327,8 @@ resources among concurrent model fits or for a specific test; it is not required
 or reproducibility. In the GPBoost algorithm, a number of threads that is specified only for the
 GPModel or only for the tree-boosting (parameter num_threads) is used for both of them}
 
-\item{GPU_use}{A \code{boolean}. If TRUE, GPU acceleration will be used if supported}
+\item{GPU_use}{A \code{boolean}. If TRUE, GPU acceleration will be used if supported, see
+\code{\link{gpb.cuda.available}}}
 
 \item{matrix_inversion_method}{A \code{string} specifying the method used for inverting covariance matrices. 
 Available options:

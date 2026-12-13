@@ -339,7 +339,8 @@
 #' resources among concurrent model fits or for a specific test; it is not required for correctness
 #' or reproducibility. In the GPBoost algorithm, a number of threads that is specified only for the
 #' GPModel or only for the tree-boosting (parameter num_threads) is used for both of them
-#' @param GPU_use A \code{boolean}. If TRUE, GPU acceleration will be used if supported 
+#' @param GPU_use A \code{boolean}. If TRUE, GPU acceleration will be used if supported, see
+#' \code{\link{gpb.cuda.available}}
 #' @param cov_fct_taper_range A \code{numeric} specifying the range parameter 
 #' of the Wendland covariance function and Wendland correlation taper function. 
 #' We follow the notation of Bevilacqua et al. (2019, AOS)

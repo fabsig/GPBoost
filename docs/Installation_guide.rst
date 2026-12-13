@@ -152,6 +152,7 @@ Build CUDA Version
 
 Use this version in Linux environments with an NVIDIA GPU.
 This version enables GPU acceleration for computationally intensive linear algebra operations and Vecchia neighbor searches in Gaussian process models.
+``gpb.cuda.available()`` (R) and ``gpboost.cuda_available()`` (Python) tell whether a model with ``GPU_use = True`` uses the GPU.
 
 Windows
 ^^^^^^^

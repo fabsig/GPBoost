@@ -140,6 +140,11 @@ def test_gp_approximations(gp_approx, kwargs):
     assert np.all(pred["var"] > 0)
 
 
+def test_cuda_available_returns_a_bool():
+    assert isinstance(gpb.cuda_available(), bool)
+
+
+@pytest.mark.skipif(not gpb.cuda_available(), reason="needs a CUDA build and a CUDA device")
 @pytest.mark.parametrize("case", ["grid", "lattice_20d", "vif_residual_correlation", "vif_copies", "space_time_gneiting",
                                   "vif_space_time_gneiting", "vif_gaussian", "vif_gaussian_ard",
                                   "vif_powered_exponential"])
@@ -149,8 +154,7 @@ def test_gpu_neighbor_search_finds_the_same_neighbors(case):
     # points on the GPU, and the likelihood and the predictions are then the same as without the GPU. The other cases
     # are searched on the CPU in both models.
     # The grid and the lattice have many equal distances, which all searches break by the index, and the absolute residual
-    # correlations of the copies of a point can exceed one by rounding errors, which all searches set to one. In builds
-    # without CUDA, both models run on the CPU
+    # correlations of the copies of a point can exceed one by rounding errors, which all searches set to one
     rng = np.random.default_rng(5)
     n, n_pred = 1500, 50
     model_args = {"gp_approx": "vecchia", "num_neighbors": 10, "vecchia_ordering": "none",

@@ -1035,6 +1035,12 @@ GPBOOST_C_EXPORT SEXP GPB_SetBLAS_R(
 GPBOOST_C_EXPORT SEXP GPB_GetBLAS_R();
 
 /*!
+* \brief Get whether a model with GPU_use = TRUE uses the GPU
+* \return R logical of length one
+*/
+GPBOOST_C_EXPORT SEXP GPB_CUDAAvailable_R();
+
+/*!
 * \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost)
 * \param handle Handle of REModel
 * \param num_data_pred Number of data points for which predictions are made

@@ -227,6 +227,14 @@ namespace GPBoost {
 
 #endif
 
+	bool CUDAAvailable() {
+#ifdef USE_CUDA_GP
+		return gpu_context_available();
+#else
+		return false;
+#endif
+	}
+
 	void matmul(const den_mat_t& A, const den_mat_t& B, den_mat_t& C, bool GPU_use) {
 		MatmulDense(A, false, B, C, GPU_use);
 	}

@@ -48,10 +48,6 @@ using LightGBM::LogLevelRE;
 #include <LightGBM/meta.h>
 using LightGBM::label_t;
 
-#ifdef USE_CUDA_GP
-#include <cuda_runtime.h>
-#endif
-
 namespace GPBoost {
 
 	/*!
@@ -139,16 +135,12 @@ namespace GPBoost {
 			double likelihood_learning_rate,
 			int num_additional_likelihood_data = 0,
 			const double* additional_likelihood_data = nullptr) {
-			// Check if cuda device is available
 			bool can_use_cuda = false;
 			if (GPU_use) {
 #ifdef USE_CUDA_GP
-				int device_count = 0;
-				cudaError_t err = cudaGetDeviceCount(&device_count);
-
-				if (err == cudaSuccess && device_count > 0) {
+				if (CUDAAvailable()) {
 					can_use_cuda = true;
-					Log::REInfo("CUDA device detected (%i device(s)). GPU acceleration will be used where supported.",device_count);
+					Log::REInfo("CUDA device detected. GPU acceleration will be used where supported.");
 				}
 				else {
 					Log::REWarning("CUDA requested but no compatible device found. Falling back to CPU.");

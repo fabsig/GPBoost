@@ -281,6 +281,25 @@ def set_blas(blas):
     _safe_call(_LIB.GPB_SetBLAS(c_str(blas)))
 
 
+def cuda_available():
+    """Check whether the GPU can be used.
+
+    A GPModel with GPU_use = True uses the GPU if the package has been built with CUDA and a CUDA device
+    can be used. Otherwise, such a model computes on the CPU.
+
+    Returns
+    -------
+    available : bool
+        True if a GPModel with GPU_use = True uses the GPU
+
+    :Authors:
+        Fabio Sigrist
+    """
+    available = ctypes.c_int(0)
+    _safe_call(_LIB.GPB_CUDAAvailable(ctypes.byref(available)))
+    return available.value == 1
+
+
 def _get_auto_num_threads():
     """Get the automatically selected number of threads.
 
@@ -5952,7 +5971,7 @@ class GPModel(object):
                 that is specified only for the GPModel or only for the tree-boosting (parameter num_threads)
                 is used for both of them
             GPU_use : bool, optional (default=False). 
-                If TRUE, GPU acceleration will be used if supported.
+                If TRUE, GPU acceleration will be used if supported, see cuda_available().
             matrix_inversion_method : string, optional (default="default")
                 Method used for inverting covariance matrices. Available options:
 

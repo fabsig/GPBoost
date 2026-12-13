@@ -616,6 +616,9 @@ namespace GPBoost {
 	*/
 	void ReleaseUnusedGPUMemory();
 
+	/*! \brief Whether a model with GPU_use = true uses the GPU: the library has been built with CUDA and a CUDA device can be used */
+	bool CUDAAvailable();
+
 	/*!
 	* \brief Matrix-multiplication A^T * diag(d) * B = C (dense) for matrices with many more rows than columns, see 'CalcAtDB()'
 	* \param A First Matrix

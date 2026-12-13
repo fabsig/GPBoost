@@ -541,6 +541,20 @@ gpb.set.blas <- function(blas) {
   return(invisible(NULL))
 }
 
+#' @title Check whether the GPU can be used
+#' @description Returns whether a \code{\link{GPModel}} with \code{GPU_use = TRUE} uses the GPU. This is
+#'              the case if the package has been built with CUDA and a CUDA device can be used.
+#'              Otherwise, such a model computes on the CPU.
+#' @return A \code{logical} of length one
+#' @author Fabio Sigrist
+#' @examples
+#' gpb.cuda.available()
+#' @rdname gpb.cuda.available
+#' @export
+gpb.cuda.available <- function() {
+  return(.Call(GPB_CUDAAvailable_R))
+}
+
 # Uses OpenBLAS or MKL if R uses it, unless the package links OpenBLAS itself, and Accelerate on macOS otherwise. On
 # Apple silicon, Accelerate is tried first, since it is faster than OpenBLAS there.
 # On Debian and Ubuntu, the BLAS library of OpenBLAS that R reports contains only the BLAS routines, and the complete

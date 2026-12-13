@@ -3043,6 +3043,12 @@ int GPB_GetBLAS(int buffer_len,
 	API_END();
 }
 
+int GPB_CUDAAvailable(int* available) {
+	API_BEGIN();
+	*available = GPBoost::CUDAAvailable() ? 1 : 0;
+	API_END();
+}
+
 int GPB_SetPredictionData(REModelHandle handle,
 	int32_t num_data_pred,
 	const int32_t* cluster_ids_data_pred,

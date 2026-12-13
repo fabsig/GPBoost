@@ -1726,6 +1726,14 @@ GPBOOST_C_EXPORT int GPB_GetBLAS(int buffer_len,
     char* out_str);
 
 /*!
+* \brief Get whether a model with GPU_use = true uses the GPU, i.e., whether the library has been built with CUDA and a
+*   CUDA device can be used
+* \param[out] available 1 if the GPU can be used and 0 otherwise
+* \return 0 when succeed, -1 when failure happens
+*/
+GPBOOST_C_EXPORT int GPB_CUDAAvailable(int* available);
+
+/*!
 * \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost).
 *        Data that is not given (nullptr) is kept if the number of data points is the same as before, and removed otherwise
 * \param handle Handle of REModel
