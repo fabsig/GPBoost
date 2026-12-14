@@ -14,7 +14,7 @@ GPBoost: Tree-Boosting, Gaussian Processes, and Mixed-Effects Models
 5. [License](#license)
 
 ## Introduction
-**GPBoost is a software library for tree-boosting, Gaussian processes, and mixed-effects models (aka latent Gaussian models).** It allows for combining tree-boosting with Gaussian process and random effects models (the [GPBoost algorithm](https://www.jmlr.org/papers/v23/20-322.html)) as well as for independently applying Gaussian processes, (generalized) linear mixed effects models (LMMs and GLMMs), and tree-boosting. The GPBoost library is predominantly written in C++, it has a C interface, and there exist both a [**Python package**](https://github.com/fabsig/GPBoost/tree/master/python-package) and an [**R package**](https://github.com/fabsig/GPBoost/tree/master/R-package). They can be installed with `pip install gpboost -U` and `install.packages("gpboost")`, and their pages describe the installation from source. With the [CUDA version](https://github.com/fabsig/GPBoost/blob/master/docs/Installation_guide.rst#build-cuda-version) of GPBoost, which is built from source on Linux, parts of the computations for Gaussian process and grouped random effects models can run on an NVIDIA GPU.
+**GPBoost is a software library for tree-boosting, Gaussian processes, and mixed-effects models (aka latent Gaussian models).** It allows for combining tree-boosting with Gaussian process and random effects models (the [GPBoost algorithm](https://www.jmlr.org/papers/v23/20-322.html)) as well as for independently applying Gaussian processes, (generalized) linear mixed effects models (LMMs and GLMMs), and tree-boosting. The GPBoost library is predominantly written in C++, it has a C interface, and there exist both a [**Python package**](https://github.com/fabsig/GPBoost/tree/master/python-package) and an [**R package**](https://github.com/fabsig/GPBoost/tree/master/R-package). They can be installed with `pip install gpboost -U` and `install.packages("gpboost")`, and their pages describe the installation from source.
 
 For more information, you may want to have a look at:
 
@@ -53,20 +53,20 @@ Compared to classical independent boosting, the GPBoost algorithm allows for
 ```
 y = F(X) + Zb + xi
 ```
-where F(X) is a sum (="ensemble") of trees, xi is an independent error term, and X are predictor variables (aka covariates or features). The random effects Zb can currently consist of:
+where F() is a sum (="ensemble") of trees, xi is an independent error term, and X are predictor variables (aka covariates or features). The random effects Zb can currently consist of:
 
 - Gaussian processes (including random coefficient processes)
 - Grouped random effects (including nested, crossed, and random coefficient effects)
 - Combinations of the above
 
-**For non-Gaussian likelihoods (LaGaBoost algorithm)**, it is assumed that the response variable y follows a distribution p(y|m) and that a (potentially multivariate) parameter m of this distribution is related to a non-linear function F(X) and random effects Zb:
+**For non-Gaussian likelihoods (LaGaBoost algorithm)**, it is assumed that the response variable y follows a distribution p(y|m) and that a (potentially multivariate) parameter m of this distribution is related to a non-linear function F() and random effects Zb:
 ```
 y ~ p(y|m)
 m = G(F(X) + Zb)
 ```
 where G() is a so-called link function. See [here for a list of currently supported likelihoods](https://github.com/fabsig/GPBoost/blob/master/docs/Main_parameters.rst#likelihood) p(y|m).
 
-**Estimating or training** the above-mentioned models means learning both the covariance parameters (aka hyperparameters) of the random effects and the predictor function F(X). Both the GPBoost and the LaGaBoost algorithms iteratively learn the covariance parameters and add a tree to the ensemble of trees F(X) using a [functional gradient and/or a Newton boosting step](https://www.sciencedirect.com/science/article/abs/pii/S0957417420308381). See [Sigrist (2022, JMLR)](https://www.jmlr.org/papers/v23/20-322.html) and [Sigrist (2023, TPAMI)](https://ieeexplore.ieee.org/document/9759834) for more details.
+**Estimating or training** the above-mentioned models means learning both the covariance parameters (aka hyperparameters) of the random effects and the predictor function F() jointly. Both the GPBoost and the LaGaBoost algorithms iteratively learn the covariance parameters and add a tree to the ensemble of trees F() using a [functional gradient and/or a Newton boosting step](https://www.sciencedirect.com/science/article/abs/pii/S0957417420308381). See [Sigrist (2022, JMLR)](https://www.jmlr.org/papers/v23/20-322.html) and [Sigrist (2023, TPAMI)](https://ieeexplore.ieee.org/document/9759834) for more details.
 
 ### Strengths and weaknesses of tree-boosting and linear mixed effects and GP models
 
