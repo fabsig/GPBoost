@@ -2379,6 +2379,47 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief The Gram matrix (D^-1 B C)^T diag(s^2) (D^-1 B C) of the Woodbury matrix of the "vifdu" preconditioner on the GPU,
+		*		if the GPU is used, from the operators of TryCGFVIFLaplaceVecGPU(), so that D^-1 B C is not uploaded
+		* \return False if the Gram matrix has not been calculated on the GPU; it then has to be calculated on the CPU
+		*/
+		bool TryVIFDUGramGPU([[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury,
+			[[maybe_unused]] const den_mat_t* cross_cov,
+			[[maybe_unused]] const vec_t& s,
+			[[maybe_unused]] den_mat_t& gram) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "vifdu") {
+				const vec_t D_inv_diag = D_inv_rm_.diagonal();
+				return VIFDUGramGPU(cg_device_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
+					vecchia_factors_version_, D_inv_diag, s, gram);
+			}
+#endif
+			return false;
+		}
+
+		/*!
+		* \brief The Woodbury matrix sigma_woodbury - (D^-1 B C)^T diag(W_D_inv_sqrt^2) (D^-1 B C) of the "vifdu" preconditioner and
+		*		its Cholesky factor, for the cross-covariance C, D^-1 B C in D_inv_B_cross_cov_, and W_D_inv_sqrt = (W + D^-1)^(-1/2)
+		*/
+		void CalcVIFDUWoodbury(const den_mat_t& sigma_woodbury,
+			const den_mat_t* cross_cov,
+			const chol_den_mat_t& chol_fact_sigma_woodbury,
+			const vec_t& W_D_inv_sqrt,
+			bool GPU_use,
+			den_mat_t& sigma_woodbury_woodbury,
+			chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			const char* caller) {
+			den_mat_t gram;
+			if (!TryVIFDUGramGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_sqrt, gram)) {
+				const den_mat_t W_D_inv_sqrt_D_inv_B_cross_cov = W_D_inv_sqrt.asDiagonal() * D_inv_B_cross_cov_;
+				GPBoost::matmul_AtDA(W_D_inv_sqrt_D_inv_B_cross_cov, nullptr, gram, GPU_use);
+			}
+			sigma_woodbury_woodbury = sigma_woodbury - gram;
+			chol_fact_sigma_woodbury_woodbury.compute(sigma_woodbury_woodbury);
+			CheckCholeskyFactorization(chol_fact_sigma_woodbury_woodbury, caller);
+		}
+
+		/*!
 		* \brief Solve (Sigma^-1 + Z^T W Z) u = rhs as CGRandomEffectsVec() with the operators SigmaI_plus_ZtWZ_rm_ and its
 		*		preconditioner on the GPU, if the GPU is used
 		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU

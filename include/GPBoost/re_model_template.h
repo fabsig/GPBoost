@@ -11696,11 +11696,15 @@ namespace GPBoost {
 			for (const auto& cluster_i : unique_clusters_) {
 				std::shared_ptr<RECompGP<den_mat_t>> re_comp_gp_clus0 = re_comps_vecchia_[cluster_i][0][0];
 				if (ReuseIndPointsForPreconditioner(cluster_i)) {
-					// the inducing points of the model are used, as after a redetermination (see 'RedetermineNearestNeighborsVecchiaInducingPointsFITC')
+					// the inducing points of the model are used, as after a redetermination (see 'RedetermineNearestNeighborsVecchiaInducingPointsFITC'),
+					//	and their matrices have been calculated with the same parameters in 'CalcSigmaComps()'
 					re_comps_ip_preconditioner_[cluster_i][0] = re_comps_ip_[cluster_i][0];
 					re_comps_cross_cov_preconditioner_[cluster_i][0] = re_comps_cross_cov_[cluster_i][0];
+					GetForCluster(chol_fact_sigma_ip_preconditioner_, cluster_i, 0) = GetForCluster(chol_fact_sigma_ip_, cluster_i, 0);
+					GetForCluster(chol_ip_cross_cov_preconditioner_, cluster_i, 0) = GetForCluster(chol_ip_cross_cov_, cluster_i, 0);
+					continue;
 				}
-				else if (clusters_with_ind_points_for_preconditioner_.find(cluster_i) == clusters_with_ind_points_for_preconditioner_.end()) {
+				if (clusters_with_ind_points_for_preconditioner_.find(cluster_i) == clusters_with_ind_points_for_preconditioner_.end()) {
 					std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_ip_cluster_i;
 					std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_cross_cov_cluster_i;
 					int num_ind_points = fitc_piv_chol_preconditioner_rank_;

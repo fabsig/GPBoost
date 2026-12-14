@@ -227,6 +227,16 @@ namespace GPBoost {
 		bool SetVIFDUPreconditioner(const double* inverse_diagonal,
 			const double* chol_M_P);
 
+		/*!
+		* \brief G = Y^T Y (k x k, column-major) for Y = diag(s) D^-1 B C with B and C of SetVIFPrecisionOperator() and the diagonals
+		*		'D_inv' and 's' (n entries each), i.e., C^T B^T D^-1 diag(s^2) D^-1 B C as in the Woodbury matrix of the "vifdu"
+		*		preconditioner. Y is formed on the device with the rounding of the CPU, and G is computed as matmul_AtDA() of
+		*		GP_utils computes it on the GPU
+		*/
+		bool VIFDUGram(const double* D_inv,
+			const double* s,
+			double* G);
+
 		/*! \brief P^-1 = diag(inverse_diagonal) (n entries) */
 		bool SetDiagonalPreconditioner(const double* inverse_diagonal);
 

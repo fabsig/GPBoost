@@ -16,6 +16,7 @@
 #ifdef USE_CUDA_GP
 #include <GPBoost/cuda_cg.h>
 #include <GPBoost/cuda_context.h>
+#include <GPBoost/cuda_matrix_kernels.h>
 
 #include <algorithm>
 #include <cmath>
@@ -188,18 +189,6 @@ namespace GPBoost {
 			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
 			if (idx < (int64_t)n * t) {
 				Y[idx] = d[idx / t] * X[idx];
-			}
-		}
-
-		/*! \brief Y = diag(d) X for n x t column-major X and Y */
-		__global__ void ScaleRowsColumnMajor(int n,
-			int t,
-			const double* d,
-			const double* X,
-			double* Y) {
-			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-			if (idx < (int64_t)n * t) {
-				Y[idx] = d[idx % n] * X[idx];
 			}
 		}
 
@@ -1212,6 +1201,37 @@ namespace GPBoost {
 		return true;
 	}
 
+	bool CGDevice::VIFDUGram(const double* D_inv,
+		const double* s,
+		double* G) {
+		Impl& d = *impl_;
+		CHECK(d.operator_kind == OperatorKind::kVIFPrecision);
+		const int n = d.n;
+		const int k = d.vif_rank;
+		const int64_t size = (int64_t)n * k;
+		DeviceBuffer D_inv_copy(d.stream), s_copy(d.stream), Y(d.stream), G_copy(d.stream);
+		if (!D_inv_copy.Allocate(sizeof(double) * n) || !s_copy.Allocate(sizeof(double) * n) || !Y.Allocate(sizeof(double) * size) ||
+			!G_copy.Allocate(sizeof(double) * k * k)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(D_inv_copy.Get<double>(), D_inv, sizeof(double) * n, cudaMemcpyHostToDevice, d.stream));
+		CUDA_CHECK(cudaMemcpyAsync(s_copy.Get<double>(), s, sizeof(double) * n, cudaMemcpyHostToDevice, d.stream));
+		// D^-1 (B C) as by VecchiaCrossCovProductsGPU() and on the CPU, then scaled by s
+		if (!CsrTimesDenseOnDevice(n, k, n, d.B.row_ptr.Get<int>(), d.B.col_idx.Get<int>(), d.B.values.Get<double>(),
+			d.vif_cross_cov.Get<double>(), Y.Get<double>(), d.stream) ||
+			!ScaleRowsColumnMajorOnDevice(n, size, D_inv_copy.Get<double>(), Y.Get<double>(), Y.Get<double>(), d.stream) ||
+			!ScaleRowsColumnMajorOnDevice(n, size, s_copy.Get<double>(), Y.Get<double>(), Y.Get<double>(), d.stream)) {
+			return false;
+		}
+		const double one = 1.;
+		const double zero = 0.;
+		CUBLAS_CHECK(cublasDgemm(d.cublas, CUBLAS_OP_T, CUBLAS_OP_N, k, k, n, &one, Y.Get<double>(), n, Y.Get<double>(), n, &zero,
+			G_copy.Get<double>(), k));
+		CUDA_CHECK(cudaMemcpyAsync(G, G_copy.Get<double>(), sizeof(double) * k * k, cudaMemcpyDeviceToHost, d.stream));
+		CUDA_CHECK(cudaStreamSynchronize(d.stream));
+		return true;
+	}
+
 	bool CGDevice::SetDiagW(const double* diag_W) {
 		Impl& d = *impl_;
 		CUDA_CHECK(cudaMemcpyAsync(d.diag_W.Get<double>(), diag_W, sizeof(double) * d.n, cudaMemcpyHostToDevice, d.stream));
@@ -1419,9 +1439,10 @@ namespace GPBoost {
 			return false;
 		}
 		CUDA_CHECK(cudaMemcpyAsync(d_copy.Get<double>(), d, sizeof(double) * n, cudaMemcpyHostToDevice, dev.stream));
-		ScaleRowsColumnMajor<<<(unsigned int)((size_A + kThreadsPerBlock - 1) / kThreadsPerBlock), kThreadsPerBlock, 0, dev.stream>>>(
-			n, k, d_copy.Get<double>(), dev.fitc_cross_cov.Get<double>(), D_A.Get<double>());
-		CUDA_CHECK(cudaGetLastError());
+		if (!ScaleRowsColumnMajorOnDevice(n, (int64_t)size_A, d_copy.Get<double>(), dev.fitc_cross_cov.Get<double>(), D_A.Get<double>(),
+			dev.stream)) {
+			return false;
+		}
 		const double* X_device = dev.fitc_cross_cov.Get<double>();
 		if (X != nullptr) {
 			if (!X_copy.Allocate(sizeof(double) * n * m)) {

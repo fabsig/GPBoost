@@ -1057,7 +1057,6 @@ namespace GPBoost {
 		den_mat_t sigma_woodbury_2;
 		chol_den_mat_t chol_fact_sigma_woodbury_2;
 		den_mat_t sigma_resid_plus_W_inv_cross_cov;
-		den_mat_t B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov(dim_mode_, num_ip);
 		D_inv_B_cross_cov_ = D_inv_B_cross_cov;
 		den_mat_t chol_fact_SigmaI_plus_ZtWZ_vecchia_cross_cov;
 		vec_t diagonal_approx_preconditioner_vecchia(dim_mode_);
@@ -1089,12 +1088,8 @@ namespace GPBoost {
 						W_D_inv_inv = W_D_inv.cwiseInverse();
 						W_D_inv_sqrt = W_D_inv_inv.cwiseSqrt();
 						if (cg_preconditioner_type_ == "vifdu") {
-							B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov = W_D_inv_sqrt.asDiagonal() * D_inv_B_cross_cov_;
-							den_mat_t B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov_dot;
-							GPBoost::matmul_AtDA(B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov, nullptr, B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov_dot, GPU_use);
-							sigma_woodbury_woodbury = sigma_woodbury - B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov_dot;
-							chol_fact_sigma_woodbury_woodbury.compute(sigma_woodbury_woodbury);
-							CheckCholeskyFactorization(chol_fact_sigma_woodbury_woodbury, "FindModePostRandEffCalcMLLFSVA iterative VIF preconditioner");
+							CalcVIFDUWoodbury(sigma_woodbury, cross_cov, chol_fact_sigma_woodbury, W_D_inv_sqrt, GPU_use, sigma_woodbury_woodbury,
+								chol_fact_sigma_woodbury_woodbury, "FindModePostRandEffCalcMLLFSVA iterative VIF preconditioner");
 						}
 					}
 					if ((information_ll_.array() > 1e10).any()) {
@@ -1416,12 +1411,8 @@ namespace GPBoost {
 						W_D_inv_inv = W_D_inv.cwiseInverse();
 						W_D_inv_sqrt = W_D_inv_inv.cwiseSqrt();
 						if (cg_preconditioner_type_ == "vifdu") {
-							B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov = W_D_inv_sqrt.asDiagonal() * D_inv_B_cross_cov_;
-							den_mat_t B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov_dot;
-							GPBoost::matmul_AtDA(B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov, nullptr, B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov_dot, GPU_use);
-							sigma_woodbury_woodbury_ = sigma_woodbury - B_t_D_inv_W_D_inv_inv_D_inv_B_cross_cov_dot;
-							chol_fact_sigma_woodbury_woodbury_.compute(sigma_woodbury_woodbury_);
-							CheckCholeskyFactorization(chol_fact_sigma_woodbury_woodbury_, "FindModePostRandEffCalcMLLFSVA iterative determinant preconditioner");
+							CalcVIFDUWoodbury(sigma_woodbury, cross_cov, chol_fact_sigma_woodbury, W_D_inv_sqrt, GPU_use, sigma_woodbury_woodbury_,
+								chol_fact_sigma_woodbury_woodbury_, "FindModePostRandEffCalcMLLFSVA iterative determinant preconditioner");
 						}
 					}
 					else if (cg_preconditioner_type_ == "vifdu") {
@@ -3776,9 +3767,15 @@ namespace GPBoost {
 								double stoch_tr = sample_Sigma.mean();
 								d_log_det_Sigma_W_plus_I_d_cov_pars = stoch_tr;
 
-								std::shared_ptr<den_mat_t>  cross_cov_preconditioner_grad = re_comps_cross_cov_preconditioner_cluster_i[j]->GetZSigmaZtGrad(ipar, true, 0.);
-								den_mat_t sigma_ip_preconditioner_grad = *(re_comps_ip_preconditioner_cluster_i[j]->GetZSigmaZtGrad(ipar, true, 0.));
-								JitterInducingPointsGrad(*(re_comps_ip_preconditioner_cluster_i[j]->GetZSigmaZt()), false, sigma_ip_preconditioner_grad);// the factorization has the jitter of 'JitterMultInducingPoints()'
+								// the derivatives of the model are used if the preconditioner has the inducing points of the model
+								std::shared_ptr<den_mat_t> cross_cov_preconditioner_grad = cross_cov_grad;
+								den_mat_t sigma_ip_preconditioner_grad = sigma_ip_grad;
+								if (re_comps_cross_cov_preconditioner_cluster_i[j] != re_comps_cross_cov_cluster_i[j] ||
+									re_comps_ip_preconditioner_cluster_i[j] != re_comps_ip_cluster_i[j]) {
+									cross_cov_preconditioner_grad = re_comps_cross_cov_preconditioner_cluster_i[j]->GetZSigmaZtGrad(ipar, true, 0.);
+									sigma_ip_preconditioner_grad = *(re_comps_ip_preconditioner_cluster_i[j]->GetZSigmaZtGrad(ipar, true, 0.));
+									JitterInducingPointsGrad(*(re_comps_ip_preconditioner_cluster_i[j]->GetZSigmaZt()), false, sigma_ip_preconditioner_grad);// the factorization has the jitter of 'JitterMultInducingPoints()'
+								}
 								// Variance reduction
 								den_mat_t P_grad_PI_Z;
 								CalcLowRankDerivativeTimes(*cross_cov_preconditioner_grad, sigma_ip_inv_sigma_cross_cov_preconditioner, sigma_ip_preconditioner_grad,

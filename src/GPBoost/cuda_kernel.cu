@@ -20,6 +20,7 @@
 #include <GPBoost/cov_fcts_scalar.h>
 #include <GPBoost/kd_tree.h>
 #include <GPBoost/cuda_context.h>
+#include <GPBoost/cuda_matrix_kernels.h>
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cusparse.h>
@@ -859,7 +860,6 @@ namespace GPBoost {
 
     namespace {
 
-        /*! \brief Y = diag(d) X for an n x k column-major matrix X (Y = X is allowed) */
         __global__ void ScaleRowsColumnMajor(int64_t n,
             int64_t size,
             const double* d,
@@ -870,6 +870,22 @@ namespace GPBoost {
                 Y[idx] = d[idx % n] * X[idx];
             }
         }
+
+    }  // namespace
+
+    bool ScaleRowsColumnMajorOnDevice(int64_t n,
+        int64_t size,
+        const double* d,
+        const double* X,
+        double* Y,
+        cudaStream_t stream) {
+        const int threads = 256;
+        ScaleRowsColumnMajor<<<(unsigned int)((size + threads - 1) / threads), threads, 0, stream>>>(n, size, d, X, Y);
+        CUDA_CHECK(cudaGetLastError());
+        return true;
+    }
+
+    namespace {
 
         /*! \brief Copy on the GPU of a matrix with a version from NewMatrixVersion() */
         struct KeptMatrix {
@@ -1022,10 +1038,9 @@ namespace GPBoost {
                     return false;
                 }
                 CUDA_CHECK(cudaMemcpyAsync(d_copy.Get<double>(), d->data(), sizeof(double) * n, cudaMemcpyHostToDevice, stream));
-                const int threads = 256;
-                ScaleRowsColumnMajor<<<(unsigned int)((size_B + threads - 1) / threads), threads, 0, stream>>>(n, size_B,
-                    d_copy.Get<double>(), B_copy.Get<double>(), B_copy.Get<double>());
-                CUDA_CHECK(cudaGetLastError());
+                if (!ScaleRowsColumnMajorOnDevice(n, size_B, d_copy.Get<double>(), B_copy.Get<double>(), B_copy.Get<double>(), stream)) {
+                    return false;
+                }
             }
             d_B = B_copy.Get<double>();
         }
@@ -1218,9 +1233,9 @@ namespace GPBoost {
             CUDA_CHECK(cudaGetLastError());
         }
         // Sigma_mn diag(d) (derivative of Sigma_nm), with the copy of the derivative scaled in place
-        ScaleRowsColumnMajor<<<(unsigned int)((size + threads - 1) / threads), threads, 0, stream>>>(n, size, d_d.Get<double>(),
-            d_cross_cov_grad.Get<double>(), d_cross_cov_grad.Get<double>());
-        CUDA_CHECK(cudaGetLastError());
+        if (!ScaleRowsColumnMajorOnDevice(n, size, d_d.Get<double>(), d_cross_cov_grad.Get<double>(), d_cross_cov_grad.Get<double>(), stream)) {
+            return false;
+        }
         CUBLAS_CHECK(cublasDgemm(context.Cublas(), CUBLAS_OP_T, CUBLAS_OP_N, k, k, n, &one, d_cross_cov, n, d_cross_cov_grad.Get<double>(), n,
             &zero, d_product.Get<double>(), k));
         diag_terms.resize(n);
@@ -1261,11 +1276,6 @@ namespace GPBoost {
             DeviceBuffer values;
         };
 
-        /*!
-        * \brief Y = A X for a CSR matrix A and column-major matrices X and Y with 'num_cols' columns and A.num_cols and A.num_rows
-        *       rows. Every entry of Y is summed in the order of the entries of its row of A and without fused multiply-adds, as by
-        *       Eigen for a row-major sparse matrix times a vector, which gives the same results as on the CPU in every run
-        */
         __global__ void CsrTimesDense(int num_rows,
             int num_cols,
             int num_rows_X,
@@ -1287,17 +1297,34 @@ namespace GPBoost {
             Y[idx] = sum;
         }
 
+    }  // namespace
+
+    bool CsrTimesDenseOnDevice(int num_rows,
+        int num_cols,
+        int num_rows_X,
+        const int* row_ptr,
+        const int* col_idx,
+        const double* values,
+        const double* X,
+        double* Y,
+        cudaStream_t stream) {
+        const int64_t size = (int64_t)num_rows * num_cols;
+        const int threads = 256;
+        CsrTimesDense<<<(unsigned int)((size + threads - 1) / threads), threads, 0, stream>>>(num_rows, num_cols, num_rows_X,
+            row_ptr, col_idx, values, X, Y);
+        CUDA_CHECK(cudaGetLastError());
+        return true;
+    }
+
+    namespace {
+
         bool MultiplySparseDense(const DeviceCsr& A,
             const double* X,
             double* Y,
             int num_cols,
             cudaStream_t stream) {
-            const int64_t size = (int64_t)A.num_rows * num_cols;
-            const int threads = 256;
-            CsrTimesDense<<<(unsigned int)((size + threads - 1) / threads), threads, 0, stream>>>(A.num_rows, num_cols, A.num_cols,
-                A.row_ptr.Get<int>(), A.col_idx.Get<int>(), A.values.Get<double>(), X, Y);
-            CUDA_CHECK(cudaGetLastError());
-            return true;
+            return CsrTimesDenseOnDevice(A.num_rows, num_cols, A.num_cols, A.row_ptr.Get<int>(), A.col_idx.Get<int>(),
+                A.values.Get<double>(), X, Y, stream);
         }
 
     }  // namespace
@@ -1336,7 +1363,6 @@ namespace GPBoost {
         Bt_D_inv_B_cross_cov.resize(n, k);
         const double one = 1.0;
         const double zero = 0.0;
-        const int threads = 256;
         for (int first_col = 0; first_col < k; first_col += width) {
             const int num_cols = std::min(width, k - first_col);
             const int64_t block_size = (int64_t)n * num_cols;
@@ -1351,9 +1377,9 @@ namespace GPBoost {
             // the columns of the block of Sigma_nm^T (B^T D^-1 B Sigma_nm)
             CUBLAS_CHECK(cublasDgemm(context.Cublas(), CUBLAS_OP_T, CUBLAS_OP_N, k, num_cols, n, &one, d_cross_cov, n, d_Z.Get<double>(), n,
                 &zero, d_gram.Get<double>() + (size_t)k * first_col, k));
-            ScaleRowsColumnMajor<<<(unsigned int)((block_size + threads - 1) / threads), threads, 0, stream>>>(n, block_size,
-                d_D_inv.Get<double>(), d_X.Get<double>(), d_X.Get<double>());
-            CUDA_CHECK(cudaGetLastError());
+            if (!ScaleRowsColumnMajorOnDevice(n, block_size, d_D_inv.Get<double>(), d_X.Get<double>(), d_X.Get<double>(), stream)) {
+                return false;
+            }
             CUDA_CHECK(cudaMemcpyAsync(D_inv_B_cross_cov.data() + offset, d_X.Get<double>(), sizeof(double) * block_size,
                 cudaMemcpyDeviceToHost, stream));
         }

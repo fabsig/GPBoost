@@ -118,6 +118,25 @@ namespace GPBoost {
 		den_mat_t& C);
 
 	/*!
+	* \brief G = (D^-1 B C)^T diag(s^2) (D^-1 B C) of the Woodbury matrix of the "vifdu" preconditioner on the GPU, from the
+	*		operators of CGFVIFLaplaceVecGPU(), which are uploaded as there, see CGDevice::VIFDUGram()
+	* \param D_inv Diagonal of D^-1 (n entries)
+	* \param s Scaling of the rows of D^-1 B C (n entries)
+	* \param[out] G k x k matrix
+	* \return False if the GPU cannot be used; the caller then computes G on the CPU
+	*/
+	bool VIFDUGramGPU(CGDevice& device,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& D_inv,
+		const vec_t& s,
+		den_mat_t& G);
+
+	/*!
 	* \brief CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc" preconditioner on the GPU. B_rm, D_inv_B_rm, and
 	*		chol_ip_cross_cov are uploaded only if 'operator_version' differs from the version of the copies on the device,
 	*		cross_cov_preconditioner only if 'cross_cov_preconditioner_version' differs, and FITC_W_inv and the factor of

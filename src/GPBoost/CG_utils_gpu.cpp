@@ -109,7 +109,29 @@ namespace GPBoost {
 
 		/*!
 		* \brief Uploads B, B^T D^-1, D^-1 B, the cross-covariance, and the Cholesky factor of the Woodbury matrix of the VIF-Laplace
-		*		matrix Sigma^-1 + W if their version has changed, the diagonal of W, and the "vifdu" preconditioner or none
+		*		matrix Sigma^-1 + W if their version has changed
+		*/
+		bool UploadVIFPrecisionOperator(CGDevice& device,
+			const sp_mat_rm_t& B_rm,
+			const sp_mat_rm_t& B_t_D_inv_rm,
+			const sp_mat_rm_t& D_inv_B_rm,
+			const den_mat_t& cross_cov,
+			const chol_den_mat_t& chol_fact_sigma_woodbury,
+			int64_t operator_version) {
+			CHECK(B_rm.isCompressed() && B_t_D_inv_rm.isCompressed() && D_inv_B_rm.isCompressed());
+			// D^-1 B is a scaling of the rows of B, the device uses the row pointers and column indices of B for it
+			CHECK(D_inv_B_rm.nonZeros() == B_rm.nonZeros());
+			const int n = (int)B_rm.rows();
+			// the Cholesky factor of the Woodbury matrix is in the lower triangle
+			const den_mat_t& chol_woodbury = chol_fact_sigma_woodbury.matrixLLT();
+			CHECK(cross_cov.rows() == n && chol_woodbury.rows() == cross_cov.cols());
+			return device.SetVIFPrecisionOperator(n, B_rm.outerIndexPtr(), B_rm.innerIndexPtr(), B_rm.valuePtr(), (int)B_rm.nonZeros(),
+				B_t_D_inv_rm.outerIndexPtr(), B_t_D_inv_rm.innerIndexPtr(), B_t_D_inv_rm.valuePtr(), (int)B_t_D_inv_rm.nonZeros(),
+				D_inv_B_rm.valuePtr(), cross_cov.data(), (int)cross_cov.cols(), chol_woodbury.data(), operator_version);
+		}
+
+		/*!
+		* \brief UploadVIFPrecisionOperator(), the diagonal of W, and the "vifdu" preconditioner or none
 		*/
 		bool UploadVIFPrecisionOperators(CGDevice& device,
 			const vec_t& diag_W,
@@ -122,20 +144,14 @@ namespace GPBoost {
 			const vec_t& W_D_inv_inv,
 			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
 			const string_t& cg_preconditioner_type) {
-			CHECK(B_rm.isCompressed() && B_t_D_inv_rm.isCompressed() && D_inv_B_rm.isCompressed());
-			// D^-1 B is a scaling of the rows of B, the device uses the row pointers and column indices of B for it
-			CHECK(D_inv_B_rm.nonZeros() == B_rm.nonZeros());
 			const int n = (int)B_rm.rows();
-			// the Cholesky factors of the Woodbury matrices are in the lower triangles
-			const den_mat_t& chol_woodbury = chol_fact_sigma_woodbury.matrixLLT();
-			CHECK(cross_cov.rows() == n && chol_woodbury.rows() == cross_cov.cols() && diag_W.size() == n);
-			if (!device.SetVIFPrecisionOperator(n, B_rm.outerIndexPtr(), B_rm.innerIndexPtr(), B_rm.valuePtr(), (int)B_rm.nonZeros(),
-				B_t_D_inv_rm.outerIndexPtr(), B_t_D_inv_rm.innerIndexPtr(), B_t_D_inv_rm.valuePtr(), (int)B_t_D_inv_rm.nonZeros(),
-				D_inv_B_rm.valuePtr(), cross_cov.data(), (int)cross_cov.cols(), chol_woodbury.data(), operator_version) ||
+			CHECK(diag_W.size() == n);
+			if (!UploadVIFPrecisionOperator(device, B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, chol_fact_sigma_woodbury, operator_version) ||
 				!device.SetDiagW(diag_W.data())) {
 				return false;
 			}
 			if (cg_preconditioner_type == "vifdu") {
+				// the Cholesky factor of the Woodbury matrix is in the lower triangle
 				const den_mat_t& chol_woodbury_preconditioner = chol_fact_sigma_woodbury_woodbury.matrixLLT();
 				CHECK(W_D_inv_inv.size() == n && chol_woodbury_preconditioner.rows() == cross_cov.cols());
 				return device.SetVIFDUPreconditioner(W_D_inv_inv.data(), chol_woodbury_preconditioner.data());
@@ -696,6 +712,29 @@ namespace GPBoost {
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		return device.FITCProduct(n, A.data(), k, A_version, d.data(), X_data, m, C.data()) && attempt.Completed();
 	} // end FITCProductGPU
+
+	bool VIFDUGramGPU(CGDevice& device,
+		const sp_mat_rm_t& B_rm,
+		const sp_mat_rm_t& B_t_D_inv_rm,
+		const sp_mat_rm_t& D_inv_B_rm,
+		const den_mat_t& cross_cov,
+		const chol_den_mat_t& chol_fact_sigma_woodbury,
+		int64_t operator_version,
+		const vec_t& D_inv,
+		const vec_t& s,
+		den_mat_t& G) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_vifdu_gram");
+		CHECK(D_inv.size() == B_rm.rows() && s.size() == B_rm.rows());
+		const int k = (int)cross_cov.cols();
+		G.resize(k, k);
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		return UploadVIFPrecisionOperator(device, B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, chol_fact_sigma_woodbury, operator_version) &&
+			device.VIFDUGram(D_inv.data(), s.data(), G.data()) && attempt.Completed();
+	} // end VIFDUGramGPU
 
 	bool CGVIFLaplaceSigmaPlusWinvVecGPU(CGDevice& device,
 		const vec_t& diag_W_inv,
