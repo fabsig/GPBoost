@@ -283,6 +283,7 @@ def test_predict_for_a_cluster_without_observed_data(gp_approx, kwargs, determin
 
 @pytest.mark.parametrize("cov_function,kwargs,cov_pars", [
     ("space_time_gneiting", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 1.5, 0.9, 0.1]),
+    ("space_time_gneiting_powexp", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 0.7, 0.9, 0.1]),
     ("matern", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05]),
     ("matern_ard", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05, 0.1, 0.15]),
 ])
@@ -291,7 +292,7 @@ def test_vif_residual_correlation_neighbors_of_many_and_few_prediction_points(co
     # with brute force for fewer than 128 points. With neighbors among the observed points only, the predictions do not
     # depend on the other prediction points
     rng = np.random.default_rng(3)
-    if cov_function == "space_time_gneiting":
+    if cov_function.startswith("space_time_gneiting"):
         locations = rng.uniform(size=(150, 2))
         coords = np.column_stack([np.repeat(np.arange(1., 21.), 150), np.tile(locations, (20, 1))])
         coords_pred = np.column_stack([rng.integers(1, 22, size=500), rng.uniform(size=(500, 2))])
