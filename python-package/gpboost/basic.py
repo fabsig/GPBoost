@@ -5851,6 +5851,14 @@ class GPModel(object):
                     You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the 'params' argument in either 
                     the 'fit' function of a 'gp_model' object or the 'set_optim_params' function prior to estimation.
 
+                - "space_time_gneiting_powexp":
+
+                    Same as "space_time_gneiting", but with the powered exponential spatial correlation exp(-x^(2 * gamma)),
+                    0 < gamma <= 1, in place of the Matern correlation: C(h, u) = sigma2 / psi(u)^(delta + beta * d / 2) *
+                    exp(-x^(2 * gamma)) with x = c * |h| / psi(u)^(beta / 2), psi(u) = a * |u|^(2 * alpha) + 1, and the spatial
+                    dimension d. gamma = 1/2 gives "space_time_gneiting" with nu = 1/2, and gamma = 1 a Gaussian spatial
+                    correlation. The seven parameters are, in this order, sigma2, a, c, alpha, gamma, beta, delta.
+
                 - "matern_ard":
 
                     Anisotropic Matern covariance function with Automatic Relevance Determination (ARD), i.e., with a
@@ -5968,10 +5976,10 @@ class GPModel(object):
 
                         Vecchia approximation; see Sigrist (2022, JMLR) for more details.
                         For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard",
-                        "matern_ard_estimate_shape", "space_time_gneiting", and "ar1_mf_<base>", neighbors are the points
-                        with the largest absolute correlations and are redetermined during parameter estimation. For
-                        "space_time_gneiting" and "ar1_mf_<base>", gp_approx = "vecchia_euclidean" selects the nearest
-                        neighbors in Euclidean distance instead.
+                        "matern_ard_estimate_shape", "space_time_gneiting", "space_time_gneiting_powexp", and "ar1_mf_<base>",
+                        neighbors are the points with the largest absolute correlations and are redetermined during parameter
+                        estimation. For "space_time_gneiting", "space_time_gneiting_powexp", and "ar1_mf_<base>",
+                        gp_approx = "vecchia_euclidean" selects the nearest neighbors in Euclidean distance instead.
 
                     - "full_scale_vecchia": 
                     
@@ -6612,6 +6620,8 @@ class GPModel(object):
                 )
             elif self.cov_function == "space_time_gneiting":
                 self.cov_par_names.extend(["sigma2", "a", "c", "alpha", "nu", "beta", "delta"])
+            elif self.cov_function == "space_time_gneiting_powexp":
+                self.cov_par_names.extend(["sigma2", "a", "c", "alpha", "gamma", "beta", "delta"])
             elif self.cov_function == "matern_space_time" or self.cov_function == "exponential_space_time":
                 self.cov_par_names.extend(["GP_var", "GP_range_time", "GP_range_space"])
             elif self.cov_function == "matern_space_time_estimate_shape":
@@ -6647,8 +6657,8 @@ class GPModel(object):
                     raise ValueError("Incorrect number of data points in gp_rand_coef_data")
                 self.num_gp_rand_coef = self.gp_rand_coef_data.shape[1]
                 gp_rand_coef_data_c, _, _ = c_float_array(self.gp_rand_coef_data.flatten(order='F'))
-                if self.cov_function == "space_time_gneiting":
-                    raise ValueError("The 'space_time_gneiting' covariance function does currently not support random coefficients")
+                if self.cov_function in ("space_time_gneiting", "space_time_gneiting_powexp"):
+                    raise ValueError("The '%s' covariance function does currently not support random coefficients" % self.cov_function)
                 # The covariance parameters of a random coefficient GP have the name of the random
                 #   coefficient followed by the same suffixes as the ones of the corresponding intercept GP
                 if self.cov_function == "matern_space_time" or self.cov_function == "exponential_space_time":
@@ -6838,7 +6848,7 @@ class GPModel(object):
             else:
                 num_par_base = 2
             num_par_per_GP = 2 * num_par_base + 1
-        elif self.cov_function == "space_time_gneiting":
+        elif self.cov_function in ("space_time_gneiting", "space_time_gneiting_powexp"):
             num_par_per_GP = 7
         elif self.cov_function == "matern_space_time" or self.cov_function == "exponential_space_time" or \
             self.cov_function == "matern_estimate_shape":

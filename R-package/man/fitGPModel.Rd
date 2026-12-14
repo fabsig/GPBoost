@@ -242,6 +242,10 @@ Note that the first column in \code{gp_coords} must correspond to the time dimen
 This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. 
 You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the \code{params} argument in either 
 the \code{fit} function of a \code{gp_model} object or the \code{set_optim_params} function prior to estimation. }
+\item{ "space_time_gneiting_powexp": same as "space_time_gneiting", but with the powered exponential spatial correlation exp(-x^(2 * gamma)),
+0 < gamma <= 1, in place of the Matern correlation: C(h, u) = sigma2 / psi(u)^(delta + beta * d / 2) * exp(-x^(2 * gamma)) with
+x = c * |h| / psi(u)^(beta / 2), psi(u) = a * |u|^(2 * alpha) + 1, and the spatial dimension d. gamma = 1/2 gives "space_time_gneiting"
+with nu = 1/2, and gamma = 1 a Gaussian spatial correlation. The seven parameters are, in this order, sigma2, a, c, alpha, gamma, beta, delta. }
 \item{ "matern_ard": anisotropic Matern covariance function with Automatic Relevance Determination (ARD), 
 i.e., with a different range parameter for every coordinate of \code{gp_coords} }
 \item{ "matern_ard_estimate_shape": same as "matern_ard" but the smoothness parameter is also estimated }
@@ -289,9 +293,9 @@ for Gaussian processes. Available options:
 \item{"none": No approximation }
 \item{"vecchia": Vecchia approximation; see Sigrist (2022, JMLR) for more details.
 For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard", "matern_ard_estimate_shape",
-"space_time_gneiting", and "ar1_mf_<base>", neighbors are the points with the largest absolute correlations and are
-redetermined during parameter estimation. For "space_time_gneiting" and "ar1_mf_<base>", gp_approx = "vecchia_euclidean"
-selects the nearest neighbors in Euclidean distance instead. }
+"space_time_gneiting", "space_time_gneiting_powexp", and "ar1_mf_<base>", neighbors are the points with the largest absolute
+correlations and are redetermined during parameter estimation. For "space_time_gneiting", "space_time_gneiting_powexp", and
+"ar1_mf_<base>", gp_approx = "vecchia_euclidean" selects the nearest neighbors in Euclidean distance instead. }
 \item{"full_scale_vecchia": Vecchia-inducing points full-scale (VIF) approximation; 
 see Gyger, Furrer, and Sigrist (2026, JMLR) for more details. gp_approx = "vif" is an alias.
 By default, the neighbors of the Vecchia part are the nearest points in Euclidean distance, except for "matern_space_time",

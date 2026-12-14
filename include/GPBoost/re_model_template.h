@@ -221,7 +221,7 @@ namespace GPBoost {
 						vecchia_neighbor_selection_ = "correlation";
 					}
 				}
-				if (cov_fct_strg == "space_time_gneiting" || cov_fct_strg.rfind("ar1_mf_", 0) == 0) {
+				if (cov_fct_strg == "space_time_gneiting" || cov_fct_strg == "space_time_gneiting_powexp" || cov_fct_strg.rfind("ar1_mf_", 0) == 0) {
 					if (gp_approx_ == "vecchia") {
 						vecchia_neighbor_selection_ = "correlation";//default is correlation-based neighbor search
 					}
