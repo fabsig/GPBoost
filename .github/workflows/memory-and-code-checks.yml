@@ -52,6 +52,13 @@ name: Memory and code checks
 # every push. It is meant to be started on its own, for a release or after a change to the memory
 # handling, not next to the ASan checks.
 #
+# The shards do not fail the run themselves: the job 'verdict' at the end forms the verdict from them
+# (.github/scripts/judge_jobs.py). A shard with a finding fails the run. A shard that GitHub's
+# infrastructure lost, i.e., whose runner "lost communication with the server" or that failed while
+# setting up R or starting the check, is only a warning, and its test files are checked once more in
+# a new run that the verdict starts (input 'retry_of'), in which a second loss counts as a finding.
+# A shard that runs into the time limit is cancelled, as before, and does not fail the run either.
+#
 # Note that every test file of the package is gated on 'GPBOOST_ALL_TESTS'. With 'all_tests' off,
 # not a single test runs and only the examples of the help pages exercise the library, which is what
 # CRAN sees; this is useful as a quick first run, not as a check of the library.
@@ -102,6 +109,11 @@ on:
       # to trade the origins for speed
       valgrind_opts:
         description: "VALGRIND_OPTS. Empty keeps the container default '--track-origins=yes --leak-check=full'; a value replaces that default, it is not added to it"
+        type: string
+        default: ""
+      # set by the job 'verdict' when it repeats the shards that the runner infrastructure lost
+      retry_of:
+        description: "only for repetitions started by the job 'verdict': the run whose lost shards this run repeats"
         type: string
         default: ""
 
@@ -310,6 +322,8 @@ jobs:
     if: needs.select.outputs.any == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
+    # the job 'verdict' decides whether a failed shard fails the run, see the top of this file
+    continue-on-error: true
 
     strategy:
       fail-fast: false
@@ -318,6 +332,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Repair the apt sources of the runner
+        uses: ./.github/actions/repair-apt-sources
 
       - name: Set up R
         uses: r-lib/actions/setup-r@v2
@@ -357,6 +374,7 @@ jobs:
       # threads is still covered by the ASan runs, which keep two threads, and the tests that set
       # the number of threads explicitly use two threads under valgrind as well
       - name: Run the check in the ${{ matrix.name }} container
+        id: check
         env:
           NAME: ${{ matrix.id }}
           IMAGE: ${{ matrix.image }}
@@ -421,13 +439,20 @@ jobs:
             docker run "${opts[@]}" "${IMAGE}" r-check && status=0 || status=$?
           done
           echo "r-check exited with ${status}"
+          # a check that never started says nothing about the code (the dependencies could not be
+          # installed or the container did not start): this step then fails, which the job 'verdict'
+          # counts as a loss of the runner infrastructure, and the steps that examine the check are skipped
+          if [ ! -f gpboost.Rcheck/00check.log ]; then
+            echo "::error::the check did not start"
+            exit 1
+          fi
 
       # The sanitizers write nothing when they find nothing, so "Status: OK" only means that the
       # code is clean if the tests really ran. A suite that skipped itself reports
       # '[ FAIL 0 | WARN 0 | SKIP 20 | PASS 1 ]' and would otherwise pass as a silent no-op, which
       # is what is turned into a failure here
       - name: Check that the tests really ran
-        if: always()
+        if: always() && steps.check.outcome == 'success'
         env:
           ALL_TESTS: ${{ matrix.all_tests }}
         run: |
@@ -461,7 +486,7 @@ jobs:
       # run can report leaks without a single access to uninitialized or foreign memory. They are
       # listed but they do not fail the job on their own.
       - name: Summarize what was reported
-        if: always()
+        if: always() && steps.check.outcome == 'success'
         env:
           NAME: ${{ matrix.name }}
         run: |
@@ -540,6 +565,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Repair the apt sources of the runner
+        uses: ./.github/actions/repair-apt-sources
 
       - name: Set up R
         uses: r-lib/actions/setup-r@v2
@@ -641,3 +669,27 @@ jobs:
             apt-get update -qq &&
             apt-get install -y -qq "libomp-${clang_major}-dev" > /dev/null &&
             CXX=clang++ sh helpers/check_compiler_warnings.sh'
+
+  # The verdict of the shards, see the top of this file and .github/scripts/judge_jobs.py. It does not
+  # run when the run is cancelled, so that a cancelled run is not repeated
+  verdict:
+    name: Verdict of the shards
+    needs: [select, r-check]
+    if: ${{ !cancelled() && needs.select.outputs.any == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # to read the jobs of this run and to start a run that repeats the lost shards
+      actions: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Judge the shards and repeat the lost ones
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.select.outputs.matrix }}
+          RETRY_OF: ${{ inputs.retry_of }}
+        run: python3 .github/scripts/judge_jobs.py memory-checks

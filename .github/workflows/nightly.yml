@@ -6,11 +6,26 @@ name: Nightly
 # every minute of a runner is taken from the minutes included in the plan of the account, those of
 # Windows twice and those of macOS ten times. One night costs about 155 of them without the R job
 # on macOS, which adds ten times its duration, so there they run on request only. The condition is
-# repeated in every job, since a workflow as a whole cannot be skipped by one
+# repeated in every job, since a workflow as a whole cannot be skipped by one.
+# The jobs do not fail the run themselves: the job 'verdict' at the end forms the verdict from them
+# (.github/scripts/judge_jobs.py). A job with a finding fails the run. A job that GitHub's
+# infrastructure lost, i.e., whose runner "lost communication with the server" or that failed while
+# installing R, Python, or their packages, is only a warning and is run once more in a new run that the
+# verdict starts (inputs 'jobs' and 'retry_of'), in which a second loss counts as a finding
 on:
   schedule:
     - cron: "0 22 * * *"
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "the jobs to run, separated by commas, e.g. 'r-tests-slow,cran-check' (empty: all)"
+        type: string
+        default: ""
+      # set by the job 'verdict' when it repeats the jobs that the runner infrastructure lost
+      retry_of:
+        description: "only for repetitions started by the job 'verdict': the run whose lost jobs this run repeats"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -23,7 +38,8 @@ jobs:
 
   python-tests-other-platforms:
     name: Python tests (${{ matrix.os }})
-    if: github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost'
+    if: (github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost') && (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',python-tests-other-platforms,'))
+    continue-on-error: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
 
@@ -99,7 +115,8 @@ jobs:
 
   r-tests-slow:
     name: R tests including the slow extras, without OpenBLAS
-    if: github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost'
+    if: (github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost') && (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',r-tests-slow,'))
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
@@ -113,6 +130,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Repair the apt sources of the runner
+        uses: ./.github/actions/repair-apt-sources
 
       - name: Set up R
         uses: r-lib/actions/setup-r@v2
@@ -165,7 +185,8 @@ jobs:
 
   cran-check:
     name: R CMD check --as-cran (no manual)
-    if: github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost'
+    if: (github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost') && (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',cran-check,'))
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
@@ -179,6 +200,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Repair the apt sources of the runner
+        uses: ./.github/actions/repair-apt-sources
 
       - name: Set up R
         uses: r-lib/actions/setup-r@v2
@@ -227,7 +251,8 @@ jobs:
 
   r-check-macos:
     name: R CMD check and R tests on macOS, with Apple's Accelerate
-    if: github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost'
+    if: (github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost') && (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',r-check-macos,'))
+    continue-on-error: true
     runs-on: macos-latest
     timeout-minutes: 180
 
@@ -303,3 +328,26 @@ jobs:
           path: ~/Library/Logs/DiagnosticReports
           if-no-files-found: ignore
           retention-days: 7
+
+  # The verdict of the jobs, see the top of this file and .github/scripts/judge_jobs.py. It does not
+  # run when the run is cancelled, so that a cancelled run is not repeated
+  verdict:
+    name: Verdict of the jobs
+    needs: [python-tests-other-platforms, r-tests-slow, cran-check, r-check-macos]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || github.repository == 'fabsig/GPBoost') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # to read the jobs of this run and to start a run that repeats the lost jobs
+      actions: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Judge the jobs and repeat the lost ones
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RETRY_OF: ${{ inputs.retry_of }}
+        run: python3 .github/scripts/judge_jobs.py nightly

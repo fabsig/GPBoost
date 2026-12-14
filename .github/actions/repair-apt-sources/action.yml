@@ -1,0 +1,48 @@
+name: Repair the apt sources of the runner
+description: >
+  Makes 'apt-get update' work on Ubuntu runners whose image comes with broken apt sources, before 'setup-r',
+  'setup-r-dependencies' or 'apt-get install' need it. Does nothing on other systems.
+
+# Two defects of GitHub's runner images have made jobs fail before any code of the repository ran:
+# * the repository of packages.microsoft.com, which the images carry and from which these workflows install
+#   nothing, answered '403 Forbidden' and was "no longer signed" (2026-12-13), so that 'apt-get update' failed;
+# * some images came with an empty Ubuntu source list (actions/runner-images#15501, 2026-12-10), so that no
+#   Ubuntu package could be found.
+# Both are repaired here, and 'apt-get update' is repeated after a pause when a mirror fails for a moment. A
+# failure that remains fails this step, which the verdicts of the long workflows count as a loss of the
+# runner infrastructure and not as a finding (see .github/scripts/judge_jobs.py).
+runs:
+  using: composite
+  steps:
+    - name: Repair the apt sources and update the package lists
+      shell: bash
+      run: |
+        if [ "${RUNNER_OS}" != "Linux" ] || ! command -v apt-get > /dev/null; then
+          exit 0
+        fi
+        for file in /etc/apt/sources.list.d/*; do
+          if [ -f "${file}" ] && grep -q "packages\.microsoft\.com" "${file}"; then
+            echo "removing ${file}, the apt source of packages.microsoft.com"
+            sudo rm -f "${file}"
+          fi
+        done
+        ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+        if [ ! -s "${ubuntu_sources}" ] && ! grep -qs "^deb .*ubuntu" /etc/apt/sources.list; then
+          . /etc/os-release
+          uris=http://archive.ubuntu.com/ubuntu
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            uris=mirror+file:/etc/apt/apt-mirrors.txt
+          fi
+          echo "::warning::the Ubuntu source list of the runner image is empty, it is written to ${ubuntu_sources}"
+          printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-backports %s-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            "${uris}" "${VERSION_CODENAME}" "${VERSION_CODENAME}" "${VERSION_CODENAME}" "${VERSION_CODENAME}" |
+            sudo tee "${ubuntu_sources}" > /dev/null
+        fi
+        for pause in 30 90; do
+          if sudo apt-get update -qq; then
+            exit 0
+          fi
+          echo "::warning::apt-get update failed, it is repeated in ${pause} seconds"
+          sleep "${pause}"
+        done
+        sudo apt-get update -qq
