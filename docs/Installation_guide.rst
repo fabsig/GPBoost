@@ -154,7 +154,7 @@ The CUDA version computes parts of the calculations for Gaussian process and gro
 For which models this helps is described in `Comments on computational efficiency`_.
 It requires Linux, an NVIDIA GPU with compute capability 7.5 or higher, and CUDA 12.0 or higher.
 The instructions below build the command line version and the library with CMake.
-For the R package, use ``Rscript build_r.R --use-cudagp`` (see `R-package`_), and for the Python package the environment variable ``GPBOOST_CUDAGP=1`` (see `Python-package`_).
+For the R package, use ``Rscript build_r.R --use-cudagp`` (see `R-package <https://github.com/fabsig/GPBoost/blob/master/R-package/README.md#build-cuda-version>`__), and for the Python package the environment variable ``GPBOOST_CUDAGP=1`` (see `Python-package <https://github.com/fabsig/GPBoost/blob/master/python-package/README.md#build-cuda-version>`__).
 A model uses the GPU if it is created with ``GPU_use = TRUE`` (R) or ``GPU_use = True`` (Python).
 GPBoost uses one GPU, the first one that is visible (see the environment variable ``CUDA_VISIBLE_DEVICES``).
 ``gpb.cuda.available()`` (R) and ``gpboost.cuda_available()`` (Python) tell whether a model with ``GPU_use = True`` uses the GPU.
