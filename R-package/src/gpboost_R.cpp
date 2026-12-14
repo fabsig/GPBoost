@@ -1264,6 +1264,26 @@ SEXP GPB_CUDAAvailable_R() {
 	return Rf_ScalarLogical(available);
 }
 
+SEXP GPB_GetGPUOperationCounts_R() {
+	std::vector<char> description(1024);
+	int length = 0;
+	R_API_BEGIN();
+	CHECK_CALL(GPB_GetGPUOperationCounts((int)description.size(), &length, description.data()));
+	if (length > (int)description.size()) {
+		description.resize(length);
+		CHECK_CALL(GPB_GetGPUOperationCounts((int)description.size(), &length, description.data()));
+	}
+	R_API_END();
+	return Rf_mkString(description.data());
+}
+
+SEXP GPB_ResetGPUOperationCounts_R() {
+	R_API_BEGIN();
+	CHECK_CALL(GPB_ResetGPUOperationCounts());
+	R_API_END();
+	return R_NilValue;
+}
+
 SEXP GPB_SetPredictionData_R(SEXP handle,
 	SEXP num_data_pred,
 	SEXP cluster_ids_data_pred,
@@ -1676,6 +1696,8 @@ static const R_CallMethodDef CallEntries[] = {
   {"GPB_SetBLAS_R"                    , (DL_FUNC)&GPB_SetBLAS_R                    , 1},
   {"GPB_GetBLAS_R"                    , (DL_FUNC)&GPB_GetBLAS_R                    , 0},
   {"GPB_CUDAAvailable_R"              , (DL_FUNC)&GPB_CUDAAvailable_R              , 0},
+  {"GPB_GetGPUOperationCounts_R"      , (DL_FUNC)&GPB_GetGPUOperationCounts_R      , 0},
+  {"GPB_ResetGPUOperationCounts_R"    , (DL_FUNC)&GPB_ResetGPUOperationCounts_R    , 0},
   {"GPB_SetPredictionData_R"          , (DL_FUNC)&GPB_SetPredictionData_R          , 16},
   {"GPB_PredictREModel_R"             , (DL_FUNC)&GPB_PredictREModel_R             , 21},
   {"GPB_CheckNumSimulatedVectorsPred_R", (DL_FUNC)&GPB_CheckNumSimulatedVectorsPred_R, 9},

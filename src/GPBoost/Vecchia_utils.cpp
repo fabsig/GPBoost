@@ -13,6 +13,7 @@
 #include <GPBoost/GP_utils.h>
 #include <GPBoost/CG_utils.h>
 #include <GPBoost/kd_tree.h>
+#include <GPBoost/gpu_operation_counts.h>
 #include <cmath>
 #include <algorithm> // copy
 #include <numeric> // std::iota
@@ -1477,17 +1478,21 @@ namespace GPBoost {
 							chol_ip_cross_cov_GPU = &chol_ip_cross_cov_copy;
 						}
 					}
-					if (!find_nearest_neighbors_bruteforce_GPU(*coords_GPU, num_data, first_i_GPU, num_candidates, num_neighbors, score_type,
+					GPUOperationAttempt attempt(GPUOperation::kNeighborSearch);
+					if (find_nearest_neighbors_bruteforce_GPU(*coords_GPU, num_data, first_i_GPU, num_candidates, num_neighbors, score_type,
 						cov_pars_GPU, half_integer_order, corr_diag, *chol_ip_cross_cov_GPU, start_at, neighbors)) {
+						attempt.Completed();
+						if (save_distances || check_has_duplicates) {
+#pragma omp parallel for schedule(static)
+							for (int i = first_i_GPU; i < num_data; ++i) {
+								SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
+									check_has_duplicates, has_duplicates);
+							}
+						}
+					}
+					else {
 						Log::REDebug("The neighbor search on the GPU failed, the neighbors are searched on the CPU");
 						first_i_GPU = num_data;
-					}
-					else if (save_distances || check_has_duplicates) {
-#pragma omp parallel for schedule(static)
-						for (int i = first_i_GPU; i < num_data; ++i) {
-							SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
-								check_has_duplicates, has_duplicates);
-						}
 					}
 				}
 #endif
@@ -1704,17 +1709,21 @@ namespace GPBoost {
 #ifdef USE_CUDA_GP
 				// the CPU searches the neighbors of the first points, which have few candidates
 				first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
-				if (!find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0, vec_t(), 0,
+				GPUOperationAttempt attempt(GPUOperation::kNeighborSearch);
+				if (find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0, vec_t(), 0,
 					vec_t(), den_mat_t(), start_at, neighbors)) {
+					attempt.Completed();
+					if (save_distances || check_has_duplicates) {
+#pragma omp parallel for schedule(static)
+						for (int i = first_i_GPU; i < num_data; ++i) {
+							SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
+								check_has_duplicates, has_duplicates);
+						}
+					}
+				}
+				else {
 					Log::REDebug("The neighbor search on the GPU failed, the neighbors are searched on the CPU");
 					first_i_GPU = num_data;
-				}
-				else if (save_distances || check_has_duplicates) {
-#pragma omp parallel for schedule(static)
-					for (int i = first_i_GPU; i < num_data; ++i) {
-						SaveDistancesToNeighbors(coords, i, start_at, neighbors, num_neighbors, save_distances, dist_obs_neighbors,
-							check_has_duplicates, has_duplicates);
-					}
 				}
 #endif
 			}

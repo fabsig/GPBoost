@@ -12,6 +12,7 @@
 //	(cuda_cg.cu).
 #ifdef USE_CUDA_GP
 #include <GPBoost/CG_utils_gpu.h>
+#include <GPBoost/gpu_operation_counts.h>
 #include <GPBoost/phase_timer.h>
 #include <LightGBM/utils/log.h>
 
@@ -87,6 +88,7 @@ namespace GPBoost {
 			int64_t operator_version,
 			const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 			const den_mat_t& cross_cov_preconditioner,
+			int64_t cross_cov_preconditioner_version,
 			const vec_t& FITC_W_inv,
 			int64_t preconditioner_version) {
 			CHECK(B_rm.isCompressed() && D_inv_B_rm.isCompressed());
@@ -102,7 +104,7 @@ namespace GPBoost {
 				D_inv_B_rm.valuePtr(), chol_ip_cross_cov.data(), (int)chol_ip_cross_cov.rows(), operator_version) &&
 				device.SetDiagW(diag_W_inv.data()) &&
 				device.SetFITCPreconditioner(FITC_W_inv.data(), cross_cov_preconditioner.data(), (int)cross_cov_preconditioner.cols(),
-					chol_woodbury.data(), preconditioner_version);
+					cross_cov_preconditioner_version, chol_woodbury.data(), preconditioner_version);
 		}
 
 		/*!
@@ -551,6 +553,7 @@ namespace GPBoost {
 			ReportSteps(0, true, num_cg_steps, cg_converged);
 			return true;
 		}
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		int num_steps = 0;
@@ -567,7 +570,7 @@ namespace GPBoost {
 			Log::REDebug("CGVecchiaLaplaceVecGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large in a line search phase. Otherwise you might increase 'cg_max_num_it' ", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGVecchiaLaplaceVecGPU
 
 	bool CGVecchiaLaplaceVecsGPU(CGDevice& device,
@@ -599,6 +602,7 @@ namespace GPBoost {
 		std::vector<bool> NA_or_Inf(num_columns, false);
 		std::vector<bool> converged(num_columns, true);
 		std::vector<int> steps(num_columns, 0);
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		if (!UploadVecchiaOperators(device, diag_W, B_rm, B_t_D_inv_rm, factors_version, D_inv_plus_W_B_rm, preconditioner_version) ||
@@ -612,7 +616,7 @@ namespace GPBoost {
 			Log::REDebug("CGVecchiaLaplaceVecsGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i) "
 				"for some right-hand sides. You might increase 'cg_max_num_it' ", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGVecchiaLaplaceVecsGPU
 
 	bool CGTridiagVecchiaLaplaceGPU(CGDevice& device,
@@ -634,7 +638,11 @@ namespace GPBoost {
 		const CGConvergenceParams& convergence_params,
 		int* num_cg_steps,
 		bool* cg_converged) {
-		if (omp_in_parallel() || t > CGDevice::MaxColumns() || !CGDevice::Available()) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kSLQ);
+		if (t > CGDevice::MaxColumns()) {
 			return false;
 		}
 		GPB_PHASE_TIMER("gpu_cg_tridiag");
@@ -660,8 +668,34 @@ namespace GPBoost {
 			Log::REDebug("CGTridiagVecchiaLaplaceGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise you might increase 'cg_max_num_it_tridiag' ", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGTridiagVecchiaLaplaceGPU
+
+	bool FITCProductGPU(CGDevice& device,
+		const den_mat_t& A,
+		int64_t A_version,
+		const vec_t& d,
+		const den_mat_t* X,
+		den_mat_t& C) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPB_PHASE_TIMER("gpu_fitc_products");
+		const int n = (int)A.rows();
+		const int k = (int)A.cols();
+		CHECK(d.size() == n);
+		int m = k;
+		const double* X_data = nullptr;
+		if (X != nullptr) {
+			CHECK(X->rows() == n);
+			m = (int)X->cols();
+			X_data = X->data();
+		}
+		C.resize(m, k);
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		std::unique_lock<std::mutex> lock = CGDevice::Lock();
+		return device.FITCProduct(n, A.data(), k, A_version, d.data(), X_data, m, C.data()) && attempt.Completed();
+	} // end FITCProductGPU
 
 	bool CGVIFLaplaceSigmaPlusWinvVecGPU(CGDevice& device,
 		const vec_t& diag_W_inv,
@@ -671,6 +705,7 @@ namespace GPBoost {
 		int64_t operator_version,
 		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 		const den_mat_t& cross_cov_preconditioner,
+		int64_t cross_cov_preconditioner_version,
 		const vec_t& FITC_W_inv,
 		int64_t preconditioner_version,
 		const vec_t& rhs,
@@ -694,12 +729,14 @@ namespace GPBoost {
 			u.setZero();
 			return true;
 		}
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		int num_steps = 0;
 		CGEnd end = CGEnd::kConverged;
 		if (!UploadVIFOperators(device, diag_W_inv, D_inv_B_rm, B_rm, chol_ip_cross_cov, operator_version,
-			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, FITC_W_inv, preconditioner_version) ||
+			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, cross_cov_preconditioner_version, FITC_W_inv,
+			preconditioner_version) ||
 			!RunOneRHS(device, rhs, rhs_norm, u, initialize_to_zero, p, conv_params, num_steps, end)) {
 			return false;
 		}
@@ -710,7 +747,7 @@ namespace GPBoost {
 			Log::REDebug("CGVIFLaplaceSigmaPlusWinvVecGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGVIFLaplaceSigmaPlusWinvVecGPU
 
 	bool CGVIFLaplaceSigmaPlusWinvVecsGPU(CGDevice& device,
@@ -721,6 +758,7 @@ namespace GPBoost {
 		int64_t operator_version,
 		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 		const den_mat_t& cross_cov_preconditioner,
+		int64_t cross_cov_preconditioner_version,
 		const vec_t& FITC_W_inv,
 		int64_t preconditioner_version,
 		const den_mat_t& rhs,
@@ -744,10 +782,12 @@ namespace GPBoost {
 		std::vector<bool> NA_or_Inf(num_columns, false);
 		std::vector<bool> converged(num_columns, true);
 		std::vector<int> steps(num_columns, 0);
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		if (!UploadVIFOperators(device, diag_W_inv, D_inv_B_rm, B_rm, chol_ip_cross_cov, operator_version,
-			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, FITC_W_inv, preconditioner_version) ||
+			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, cross_cov_preconditioner_version, FITC_W_inv,
+			preconditioner_version) ||
 			!RunSeveralRHS(device, rhs, num_columns, U, p, conv_params, THRESHOLD_ZERO_RHS_CG, NA_or_Inf, converged, steps)) {
 			return false;
 		}
@@ -756,7 +796,7 @@ namespace GPBoost {
 			Log::REDebug("CGVIFLaplaceSigmaPlusWinvVecsGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i) "
 				"for some right-hand sides. This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGVIFLaplaceSigmaPlusWinvVecsGPU
 
 	bool CGTridiagVIFLaplaceSigmaPlusWinvGPU(CGDevice& device,
@@ -767,6 +807,7 @@ namespace GPBoost {
 		int64_t operator_version,
 		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 		const den_mat_t& cross_cov_preconditioner,
+		int64_t cross_cov_preconditioner_version,
 		const vec_t& FITC_W_inv,
 		int64_t preconditioner_version,
 		const den_mat_t& rhs,
@@ -779,7 +820,11 @@ namespace GPBoost {
 		int p,
 		const double delta_conv,
 		const CGConvergenceParams& convergence_params) {
-		if (omp_in_parallel() || t > CGDevice::MaxColumns() || !CGDevice::Available()) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kSLQ);
+		if (t > CGDevice::MaxColumns()) {
 			return false;
 		}
 		GPB_PHASE_TIMER("gpu_cg_tridiag");
@@ -793,7 +838,8 @@ namespace GPBoost {
 		int num_steps = 0;
 		CGEnd end = CGEnd::kConverged;
 		if (!UploadVIFOperators(device, diag_W_inv, D_inv_B_rm, B_rm, chol_ip_cross_cov, operator_version,
-			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, FITC_W_inv, preconditioner_version) ||
+			chol_fact_sigma_woodbury_preconditioner, cross_cov_preconditioner, cross_cov_preconditioner_version, FITC_W_inv,
+			preconditioner_version) ||
 			!RunTridiag(device, rhs, conv, Tdiags, Tsubdiags, U, p, "CGTridiagVIFLaplaceSigmaPlusWinvGPU", num_steps, end)) {
 			return false;
 		}
@@ -804,7 +850,7 @@ namespace GPBoost {
 			Log::REDebug("CGTridiagVIFLaplaceSigmaPlusWinvGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it_tridiag'.", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGTridiagVIFLaplaceSigmaPlusWinvGPU
 
 	bool CGFVIFLaplaceVecGPU(CGDevice& device,
@@ -839,6 +885,7 @@ namespace GPBoost {
 			u.setZero();
 			return true;
 		}
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		int num_steps = 0;
@@ -855,7 +902,7 @@ namespace GPBoost {
 			Log::REDebug("CGFVIFLaplaceVecGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGFVIFLaplaceVecGPU
 
 	bool CGFVIFLaplaceVecsGPU(CGDevice& device,
@@ -890,6 +937,7 @@ namespace GPBoost {
 		std::vector<bool> NA_or_Inf(num_columns, false);
 		std::vector<bool> converged(num_columns, true);
 		std::vector<int> steps(num_columns, 0);
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		if (!UploadVIFPrecisionOperators(device, diag_W, B_rm, B_t_D_inv_rm, D_inv_B_rm, cross_cov, chol_fact_sigma_woodbury, operator_version,
@@ -902,7 +950,7 @@ namespace GPBoost {
 			Log::REDebug("CGFVIFLaplaceVecsGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i) "
 				"for some right-hand sides. This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it'.", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGFVIFLaplaceVecsGPU
 
 	bool CGTridiagVIFLaplaceGPU(CGDevice& device,
@@ -926,7 +974,11 @@ namespace GPBoost {
 		const double delta_conv,
 		const string_t& cg_preconditioner_type,
 		const CGConvergenceParams& convergence_params) {
-		if (omp_in_parallel() || t > CGDevice::MaxColumns() || !CGDevice::Available()) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kSLQ);
+		if (t > CGDevice::MaxColumns()) {
 			return false;
 		}
 		GPB_PHASE_TIMER("gpu_cg_tridiag");
@@ -951,7 +1003,7 @@ namespace GPBoost {
 			Log::REDebug("CGTridiagVIFLaplaceGPU: Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise increase 'cg_max_num_it_tridiag'.", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGTridiagVIFLaplaceGPU
 
 	bool CGRandomEffectsVecGPU(CGDevice& device,
@@ -984,6 +1036,7 @@ namespace GPBoost {
 			num_cg_steps = 0;
 			return true;
 		}
+		GPUOperationAttempt attempt(GPUOperation::kCG);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		DeviceSolveScope solve_scope(device);
 		int num_steps = 0;
@@ -1001,7 +1054,7 @@ namespace GPBoost {
 			Log::REDebug("Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise you might increase 'cg_max_num_it' ", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGRandomEffectsVecGPU
 
 	bool CGTridiagRandomEffectsGPU(CGDevice& device,
@@ -1022,7 +1075,11 @@ namespace GPBoost {
 		const vec_t& SigmaI_plus_ZtWZ_inv_diag,
 		int& num_cg_steps,
 		const CGConvergenceParams& convergence_params) {
-		if (omp_in_parallel() || t > CGDevice::MaxColumns() || !CGDevice::Available()) {
+		if (omp_in_parallel() || !CGDevice::Available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kSLQ);
+		if (t > CGDevice::MaxColumns()) {
 			return false;
 		}
 		GPB_PHASE_TIMER("gpu_cg_tridiag");
@@ -1049,7 +1106,7 @@ namespace GPBoost {
 			Log::REDebug("Conjugate gradient algorithm has not converged after the maximal number of iterations (%i). "
 				"This could happen if the initial learning rate is too large. Otherwise you might increase 'cg_max_num_it_tridiag' ", p);
 		}
-		return true;
+		return attempt.Completed();
 	} // end CGTridiagRandomEffectsGPU
 
 }  // namespace GPBoost

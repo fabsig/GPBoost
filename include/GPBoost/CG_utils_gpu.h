@@ -101,13 +101,32 @@ namespace GPBoost {
 		bool* cg_converged);
 
 	/*!
+	* \brief C = X^T diag(d) A on the GPU for the cross-covariance A of the "fitc" preconditioner of the VIF-Laplace matrix, with
+	*		the copy of A that CGVIFLaplaceSigmaPlusWinvVecGPU() and the related functions use, see CGDevice::FITCProduct()
+	* \param A Cross-covariance of the preconditioner (n x k)
+	* \param A_version Version of A, see RECompGP::SigmaVersion()
+	* \param d Diagonal (n entries)
+	* \param X n x m matrix, or nullptr for X = A
+	* \param[out] C m x k matrix
+	* \return False if the GPU cannot be used; the caller then computes C on the CPU
+	*/
+	bool FITCProductGPU(CGDevice& device,
+		const den_mat_t& A,
+		int64_t A_version,
+		const vec_t& d,
+		const den_mat_t* X,
+		den_mat_t& C);
+
+	/*!
 	* \brief CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc" preconditioner on the GPU. B_rm, D_inv_B_rm, and
-	*		chol_ip_cross_cov are uploaded only if 'operator_version' differs from the version of the copies on the device, and
-	*		FITC_W_inv, cross_cov_preconditioner, and the factor of chol_fact_sigma_woodbury_preconditioner only if
-	*		'preconditioner_version' differs. The other parameters are those of CGVIFLaplace_Version_SigmaPlusWinvVec()
+	*		chol_ip_cross_cov are uploaded only if 'operator_version' differs from the version of the copies on the device,
+	*		cross_cov_preconditioner only if 'cross_cov_preconditioner_version' differs, and FITC_W_inv and the factor of
+	*		chol_fact_sigma_woodbury_preconditioner only if 'preconditioner_version' differs. The other parameters are those of
+	*		CGVIFLaplace_Version_SigmaPlusWinvVec()
 	* \param device Copies of the operators on the GPU and work space
 	* \param operator_version Version of B_rm, D_inv_B_rm, and chol_ip_cross_cov
-	* \param preconditioner_version Version of FITC_W_inv, cross_cov_preconditioner, and chol_fact_sigma_woodbury_preconditioner
+	* \param cross_cov_preconditioner_version Version of cross_cov_preconditioner, see RECompGP::SigmaVersion()
+	* \param preconditioner_version Version of FITC_W_inv and chol_fact_sigma_woodbury_preconditioner
 	* \return False if the GPU cannot be used; the outputs are then unchanged and the caller computes on the CPU
 	*/
 	bool CGVIFLaplaceSigmaPlusWinvVecGPU(CGDevice& device,
@@ -118,6 +137,7 @@ namespace GPBoost {
 		int64_t operator_version,
 		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 		const den_mat_t& cross_cov_preconditioner,
+		int64_t cross_cov_preconditioner_version,
 		const vec_t& FITC_W_inv,
 		int64_t preconditioner_version,
 		const vec_t& rhs,
@@ -147,6 +167,7 @@ namespace GPBoost {
 		int64_t operator_version,
 		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 		const den_mat_t& cross_cov_preconditioner,
+		int64_t cross_cov_preconditioner_version,
 		const vec_t& FITC_W_inv,
 		int64_t preconditioner_version,
 		const den_mat_t& rhs,
@@ -258,6 +279,7 @@ namespace GPBoost {
 		int64_t operator_version,
 		const chol_den_mat_t& chol_fact_sigma_woodbury_preconditioner,
 		const den_mat_t& cross_cov_preconditioner,
+		int64_t cross_cov_preconditioner_version,
 		const vec_t& FITC_W_inv,
 		int64_t preconditioner_version,
 		const den_mat_t& rhs,

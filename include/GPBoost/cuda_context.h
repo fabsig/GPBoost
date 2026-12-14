@@ -11,6 +11,8 @@
 // Only included by the CUDA sources (src/GPBoost/*.cu)
 #ifdef USE_CUDA_GP
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <cuda_runtime.h>
@@ -170,11 +172,17 @@ namespace GPBoost {
         std::mutex mutex_;
     };
 
-    /*! \brief Allocates 'bytes' bytes on 'stream' from the pool of the GPU context; false if this fails */
+    /*!
+    * \brief Allocates 'bytes' bytes on 'stream' from the pool of the GPU context; false if this fails. With the environment
+    *       variable GPBOOST_TEST_GPU_FALLBACK=1, every allocation fails, so that tests can check the computations on the CPU
+    *       that replace failed computations on the GPU
+    */
     inline bool AllocateFromPool(void** ptr,
         size_t bytes,
         cudaStream_t stream) {
-        if (cudaMallocFromPoolAsync(ptr, bytes, GPUContext::Get().Pool(), stream) != cudaSuccess) {
+        const char* test_fallback = std::getenv("GPBOOST_TEST_GPU_FALLBACK");
+        if ((test_fallback != nullptr && std::strcmp(test_fallback, "1") == 0) ||
+            cudaMallocFromPoolAsync(ptr, bytes, GPUContext::Get().Pool(), stream) != cudaSuccess) {
             *ptr = nullptr;
             // clears the error, which would otherwise be reported by the next check after a kernel launch
             cudaGetLastError();

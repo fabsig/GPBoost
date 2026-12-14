@@ -5,6 +5,15 @@ test_that("gpb.cuda.available() returns TRUE or FALSE", {
   expect_true(isTRUE(available) || isFALSE(available))
 })
 
+test_that("gpb.gpu.operation.counts() returns the counts of all kinds of operations and resets them", {
+  counts <- gpb.gpu.operation.counts(reset = TRUE)
+  expect_identical(counts$operation, c("neighbor_search", "matrix_products", "triangular_solves", "sparse_cholesky",
+                                       "sparse_operator_assembly", "cg", "slq"))
+  expect_true(all(counts$completed >= 0 & counts$completed <= counts$attempted))
+  expect_true(all(gpb.gpu.operation.counts()$attempted == 0))
+  expect_error(gpb.gpu.operation.counts(reset = NA))
+})
+
 # Avoid that long tests get executed on CRAN
 if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   
@@ -45,7 +54,18 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     for(i in 2:n) sim[i] <- (22695477 * sim[i-1] + 1) %% mod_lcg
     return(sim / mod_lcg)
   }
-  
+
+  # No operation since the last reset of gpb.gpu.operation.counts() has fallen back to the CPU, and the operations in
+  # 'gpu_operations' have been computed on the GPU
+  expect_gpu_operations <- function(gpu_operations) {
+    counts <- gpb.gpu.operation.counts()
+    expect_equal(setNames(counts$completed, counts$operation), setNames(counts$attempted, counts$operation),
+                 label = "operations completed on the GPU", expected.label = "operations attempted on the GPU")
+    for (operation in gpu_operations) {
+      expect_gt(counts$completed[counts$operation == operation], 0, label = paste("completed", operation))
+    }
+  }
+
   # Create data
   n <- 100 # number of samples
   # Simulate locations / features of GP
@@ -108,6 +128,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     pred_var_without_GPU <- as.vector(pred$var)
     
     # VIF with GPU
+    invisible(gpb.gpu.operation.counts(reset = TRUE))
     capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "exponential", GPU_use = TRUE,
                                            gp_approx = "vif_correlation_based",num_ind_points = 50,num_neighbors = 20,
                                            y = y, X = X,  matrix_inversion_method = "cholesky",
@@ -122,7 +143,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                     X_pred = X_test, predict_var = TRUE, cov_pars = cov_pars_pred)
     expect_lt(sum(abs(pred$mu - pred_mu_without_GPU)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$var) - pred_var_without_GPU)),TOLERANCE_STRICT)
-    
+    expect_gpu_operations(c("neighbor_search", "matrix_products"))
   })
 
   test_that("CUDA GPU with Vecchia approximation, duplicate locations, and multiple clusters ", {
@@ -134,6 +155,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     y_bin <- as.numeric(eps_multiple > 0)
     cov_pars <- c(1, 10, 10, 0.5, 1.5, 0.5, 1)
     nll <- rep(NA, 2)
+    invisible(gpb.gpu.operation.counts(reset = TRUE))
     for (i in 1:2) {
       capture.output( gp_model <- GPModel(gp_coords = coords_ST_dup, cov_function = "space_time_gneiting",
                                           cluster_ids = cluster_ids_dup, likelihood = "bernoulli_probit",
@@ -142,6 +164,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       nll[i] <- gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y_bin)
     }
     expect_lt(abs(nll[2] - nll[1]), TOLERANCE_STRICT)
+    expect_gpu_operations(character(0))
   })
 
   test_that("Neighbor searches on the GPU find the same neighbors as on the CPU", {
@@ -163,24 +186,24 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     coords_copies <- coords_unif
     coords_copies[1201:1205, ] <- rep(coords_unif[1200, ], each = 5)
     cases <- list(
-      list(coords = coords_grid, cov_pars = c(0.1, 1, 0.2),
+      list(coords = coords_grid, cov_pars = c(0.1, 1, 0.2), on_gpu = FALSE,
            args = list(gp_approx = "vecchia", cov_function = "matern", cov_fct_shape = 1.5)),
-      list(coords = coords_lattice, cov_pars = c(0.1, 1, 2),
+      list(coords = coords_lattice, cov_pars = c(0.1, 1, 2), on_gpu = TRUE,
            args = list(gp_approx = "vecchia", cov_function = "exponential")),
-      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2), on_gpu = TRUE,
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "matern", cov_fct_shape = 1.5)),
-      list(coords = coords_copies, cov_pars = c(0.1, 1, 0.2),
+      list(coords = coords_copies, cov_pars = c(0.1, 1, 0.2), on_gpu = TRUE,
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "matern", cov_fct_shape = 1.5)),
       # error variance, sigma2, a, c, alpha, nu, beta, delta
-      list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
+      list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5), on_gpu = FALSE,
            args = list(gp_approx = "vecchia", cov_function = "space_time_gneiting")),
-      list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5),
+      list(coords = coords_space_time, cov_pars = c(0.1, 1, 1, 0.5, 0.5, 1.5, 0.5, 0.5), on_gpu = TRUE,
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "space_time_gneiting")),
-      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2), on_gpu = TRUE,
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "gaussian")),
-      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2, 0.3),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2, 0.3), on_gpu = TRUE,
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "gaussian_ard")),
-      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2),
+      list(coords = coords_unif, cov_pars = c(0.1, 1, 0.2), on_gpu = TRUE,
            args = list(gp_approx = "vif_correlation_based", num_ind_points = 30, cov_function = "powered_exponential",
                        cov_fct_shape = 1.2))
     )
@@ -188,6 +211,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       y_nb <- sin(4 * case$coords[, ncol(case$coords)]) + 0.3 * qnorm(sim_rand_unif(n = n_all, init_c = 0.47))
       results <- list()
       for (GPU_use in c(FALSE, TRUE)) {
+        invisible(gpb.gpu.operation.counts(reset = TRUE))
         invisible(capture.output(gp_model <- do.call(GPModel, c(list(gp_coords = case$coords[1:n_nb, ], likelihood = "gaussian",
                                                                      num_neighbors = 10, vecchia_ordering = "none",
                                                                      GPU_use = GPU_use), case$args))))
@@ -197,6 +221,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
         results[[length(results) + 1]] <- c(nll, pred$mu, pred$var)
       }
       expect_equal(results[[2]], results[[1]], tolerance = 1e-8)
+      expect_gpu_operations(character(0))
+      counts <- gpb.gpu.operation.counts()
+      expect_identical(counts$completed[counts$operation == "neighbor_search"] > 0, case$on_gpu)
     }
   })
 
@@ -226,11 +253,12 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   # parameters 'cov_pars', the estimates of a fit, and the predictive means and variances of the latent variables after
   # the fit (all blocks for likelihoods with several of them). The GPU rounds differently from the CPU, which also
   # changes the numbers of iterations of the conjugate gradient algorithms and of the optimizer, so its results are only
-  # close to those of the CPU. Two runs on the GPU give the same results. With gpu_differs = TRUE, the results of the
-  # GPU must not all be identical to those of the CPU, which shows that the GPU has been used
-  expect_gpu_close_to_cpu <- function(model_args, y, X, cov_pars, params, pred_args, tolerance, gpu_differs = TRUE) {
+  # close to those of the CPU. Two runs on the GPU give the same results. In the runs on the GPU, no operation falls back
+  # to the CPU, and the operations in 'gpu_operations' (see gpb.gpu.operation.counts()) are computed on the GPU
+  expect_gpu_close_to_cpu <- function(model_args, y, X, cov_pars, params, pred_args, tolerance, gpu_operations) {
     results <- list()
     for (GPU_use in c(FALSE, TRUE, TRUE)) {
+      invisible(gpb.gpu.operation.counts(reset = TRUE))
       capture.output(gp_model <- do.call(GPModel, c(model_args, list(GPU_use = GPU_use))), file = 'NUL')
       gp_model$set_optim_params(params = params)
       nll <- gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y)
@@ -239,6 +267,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       results[[length(results) + 1]] <- c(list(nll = nll, cov_pars = as.vector(gp_model$get_cov_pars(std_err = FALSE)),
                                                coef = as.vector(gp_model$get_coef(std_err = FALSE))),
                                           pred[grepl("^(mu|var)", names(pred))])
+      if (GPU_use) {
+        expect_gpu_operations(gpu_operations)
+      }
     }
     for (name in names(results[[1]])) {
       # 'mu_scale' and 'var_scale' of a second block have the tolerances of 'mu' and 'var'
@@ -246,9 +277,6 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_lt(rel_diff(results[[2]][[name]], results[[1]][[name]]), tolerance[[tolerance_name]], label = name)
     }
     expect_identical(results[[3]], results[[2]])
-    if (gpu_differs) {
-      expect_false(identical(results[[2]], results[[1]]))
-    }
   }
 
   test_that("Vecchia-Laplace approximations with iterative methods on the GPU", {
@@ -261,7 +289,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_gpu_close_to_cpu(model_args, y = y_bernoulli_gpu[idx_train], X = X_gpu[idx_train, ], cov_pars = c(1, 0.1),
                             params = list(cg_preconditioner_type = "vadu", cg_delta_conv = 1e-6),
                             pred_args = pred_args_gpu,
-                            tolerance = TOLERANCE_GPU_ITERATIVE)
+                            tolerance = TOLERANCE_GPU_ITERATIVE, gpu_operations = c("cg", "slq"))
   })
 
   test_that("Vecchia-Laplace approximations with Cholesky factorizations on the GPU", {
@@ -273,8 +301,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                        vecchia_ordering = "none", matrix_inversion_method = "cholesky")
     expect_gpu_close_to_cpu(model_args, y = y_bernoulli_gpu[idx_train], X = X_gpu[idx_train, ], cov_pars = c(1, 0.1),
                             params = list(), pred_args = pred_args_gpu,
-                            tolerance = TOLERANCE_GPU_CHOLESKY,
-                            gpu_differs = FALSE)
+                            tolerance = TOLERANCE_GPU_CHOLESKY, gpu_operations = character(0))
   })
 
   test_that("Sparse Cholesky factorizations on the GPU of matrices that are not positive definite", {
@@ -333,7 +360,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_gpu_close_to_cpu(model_args, y = y_het[idx_train], X = X_gpu[idx_train, ], cov_pars = c(1, 0.1, 0.5, 0.2),
                             params = list(cg_preconditioner_type = "vadu", cg_delta_conv = 1e-6),
                             pred_args = pred_args_gpu,
-                            tolerance = TOLERANCE_GPU_ITERATIVE)
+                            tolerance = TOLERANCE_GPU_ITERATIVE, gpu_operations = c("cg", "slq"))
   })
 
   test_that("Grouped random effects with the Laplace approximation and iterative methods on the GPU", {
@@ -346,13 +373,14 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     b_group <- 0.7 * qnorm(sim_rand_unif(n = 150, init_c = 0.29))
     eta_group <- b_group[group_gpu[, 1] + 1] + b_group[101 + group_gpu[, 2]] + X_gpu[, 2] - 0.5
     y_group <- as.numeric(sim_rand_unif(n = n_all, init_c = 0.67) < plogis(eta_group))
-    for (cg_preconditioner_type in c("ssor", "incomplete_cholesky")) {
+    gpu_operations <- list(ssor = c("sparse_operator_assembly", "cg", "slq"), incomplete_cholesky = c("cg", "slq"))
+    for (cg_preconditioner_type in names(gpu_operations)) {
       expect_gpu_close_to_cpu(list(group_data = group_gpu[idx_train, ], likelihood = "bernoulli_logit",
                                    matrix_inversion_method = "iterative"),
                               y = y_group[idx_train], X = X_gpu[idx_train, ], cov_pars = c(0.5, 0.5),
                               params = list(cg_preconditioner_type = cg_preconditioner_type, cg_delta_conv = 1e-6),
                               pred_args = list(group_data_pred = group_gpu[idx_pred, ], X_pred = X_gpu[idx_pred, ]),
-                              tolerance = TOLERANCE_GPU_ITERATIVE)
+                              tolerance = TOLERANCE_GPU_ITERATIVE, gpu_operations = gpu_operations[[cg_preconditioner_type]])
     }
   })
 
@@ -367,7 +395,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_gpu_close_to_cpu(model_args, y = y_bernoulli_gpu[idx_train], X = X_gpu[idx_train, ], cov_pars = c(1, 0.1),
                               params = list(cg_preconditioner_type = cg_preconditioner_type, cg_delta_conv = 1e-6),
                               pred_args = pred_args_gpu,
-                              tolerance = TOLERANCE_GPU_ITERATIVE)
+                              tolerance = TOLERANCE_GPU_ITERATIVE, gpu_operations = c("matrix_products", "cg", "slq"))
     }
   })
 
@@ -380,7 +408,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                        likelihood = "gaussian", gp_approx = "fitc", num_ind_points = 50)
     expect_gpu_close_to_cpu(model_args, y = y_gauss[idx_train], X = X_gpu[idx_train, ], cov_pars = c(0.25, 1, 0.1),
                             params = list(), pred_args = pred_args_gpu,
-                            tolerance = TOLERANCE_GPU_CHOLESKY)
+                            tolerance = TOLERANCE_GPU_CHOLESKY, gpu_operations = c("matrix_products", "triangular_solves"))
   })
 
   test_that("GPBoost algorithm with a Vecchia-Laplace approximation on the GPU", {
@@ -388,6 +416,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     # The covariance parameters and the mode, and thus the operators on the GPU, change in every boosting iteration
     results <- list()
     for (GPU_use in c(FALSE, TRUE, TRUE)) {
+      invisible(gpb.gpu.operation.counts(reset = TRUE))
       capture.output(gp_model <- GPModel(gp_coords = coords_gpu[idx_train, ], cov_function = "matern",
                                          cov_fct_shape = 1.5, likelihood = "bernoulli_logit", gp_approx = "vecchia",
                                          num_neighbors = 10, vecchia_ordering = "none",
@@ -399,6 +428,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       pred <- predict(bst, data = X_gpu[idx_pred, 2, drop = FALSE], gp_coords_pred = coords_gpu[idx_pred, ],
                       predict_var = FALSE, pred_latent = TRUE)
       results[[length(results) + 1]] <- c(pred$fixed_effect, pred$random_effect_mean)
+      if (GPU_use) {
+        expect_gpu_operations(c("cg", "slq"))
+      }
     }
     expect_lt(rel_diff(results[[2]], results[[1]]), 1e-6)
     expect_identical(results[[3]], results[[2]])
@@ -416,6 +448,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                             GPU_use = TRUE), file = 'NUL')
       gp_model
     }
+    invisible(gpb.gpu.operation.counts(reset = TRUE))
     gp_model_1 <- fit_model()
     gp_model_2 <- fit_model()
     predict_2 <- function() {
@@ -425,6 +458,59 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     rm(gp_model_1)
     invisible(gc())
     expect_identical(predict_2(), pred_before)
+    expect_gpu_operations(c("cg", "slq"))
+  })
+
+  test_that("Operations that fail on the GPU are computed on the CPU", {
+    skip_if_not(gpb.cuda.available())
+    # With the environment variable GPBOOST_TEST_GPU_FALLBACK=1, every allocation of GPU memory fails, so that every
+    # operation that is attempted on the GPU is computed on the CPU, and the results are those of GPU_use = FALSE. The
+    # predictive variances of the Vecchia-Laplace approximation are sums of simulated values, which are added in another
+    # order when the simulations are solved in blocks for the GPU
+    on.exit(Sys.unsetenv("GPBOOST_TEST_GPU_FALLBACK"), add = TRUE)
+    n_all <- n_gpu + n_pred_gpu
+    y_gauss <- eta_gpu + 0.5 * qnorm(sim_rand_unif(n = n_all, init_c = 0.19))
+    group_gpu <- cbind(floor(100 * sim_rand_unif(n = n_all, init_c = 0.41)), floor(50 * sim_rand_unif(n = n_all, init_c = 0.83)))
+    model_args_vecchia <- list(gp_coords = coords_gpu[idx_train, ], cov_function = "matern", cov_fct_shape = 1.5,
+                               gp_approx = "vecchia", num_neighbors = 10, vecchia_ordering = "none")
+    model_args_vif <- list(gp_coords = coords_gpu[idx_train, ], cov_function = "matern", cov_fct_shape = 1.5,
+                           gp_approx = "vif", num_ind_points = 30, num_neighbors = 10, vecchia_ordering = "none")
+    settings <- list(
+      list(model_args = c(model_args_vecchia, likelihood = "bernoulli_logit", matrix_inversion_method = "iterative"),
+           y = y_bernoulli_gpu, cov_pars = c(1, 0.1), params = list(cg_preconditioner_type = "vadu"), pred_args = pred_args_gpu),
+      list(model_args = c(model_args_vif, likelihood = "bernoulli_logit", matrix_inversion_method = "iterative"),
+           y = y_bernoulli_gpu, cov_pars = c(1, 0.1), params = list(cg_preconditioner_type = "fitc"), pred_args = pred_args_gpu),
+      list(model_args = c(model_args_vif, likelihood = "bernoulli_logit", matrix_inversion_method = "iterative"),
+           y = y_bernoulli_gpu, cov_pars = c(1, 0.1), params = list(cg_preconditioner_type = "vifdu"), pred_args = pred_args_gpu),
+      list(model_args = list(group_data = group_gpu[idx_train, ], likelihood = "bernoulli_logit", matrix_inversion_method = "iterative"),
+           y = y_bernoulli_gpu, cov_pars = c(0.5, 0.5), params = list(cg_preconditioner_type = "ssor"),
+           pred_args = list(group_data_pred = group_gpu[idx_pred, ], X_pred = X_gpu[idx_pred, ])),
+      list(model_args = list(gp_coords = coords_gpu[idx_train, ], cov_function = "matern", cov_fct_shape = 1.5,
+                             likelihood = "gaussian", gp_approx = "fitc", num_ind_points = 50),
+           y = y_gauss, cov_pars = c(0.25, 1, 0.1), params = list(), pred_args = pred_args_gpu)
+    )
+    for (setting in settings) {
+      results <- list()
+      for (GPU_use in c(FALSE, TRUE)) {
+        if (GPU_use) {
+          Sys.setenv(GPBOOST_TEST_GPU_FALLBACK = "1")
+        }
+        invisible(gpb.gpu.operation.counts(reset = TRUE))
+        capture.output(gp_model <- do.call(GPModel, c(setting$model_args, list(GPU_use = GPU_use))), file = 'NUL')
+        gp_model$set_optim_params(params = c(setting$params, list(maxit = 5)))
+        capture.output(nll <- gp_model$neg_log_likelihood(cov_pars = setting$cov_pars, y = setting$y[idx_train]), file = 'NUL')
+        capture.output(fit(gp_model, y = setting$y[idx_train], X = X_gpu[idx_train, ]), file = 'NUL')
+        capture.output(pred <- do.call(predict, c(list(gp_model, predict_var = TRUE, predict_response = FALSE), setting$pred_args)),
+                       file = 'NUL')
+        results[[length(results) + 1]] <- list(nll = nll, cov_pars = gp_model$get_cov_pars(std_err = FALSE),
+                                               coef = gp_model$get_coef(std_err = FALSE), mu = pred$mu, var = pred$var)
+        counts <- gpb.gpu.operation.counts()
+        Sys.unsetenv("GPBOOST_TEST_GPU_FALLBACK")
+      }
+      expect_gt(sum(counts$attempted), 0)
+      expect_equal(sum(counts$completed), 0)
+      expect_equal(results[[2]], results[[1]], tolerance = 1e-12)
+    }
   })
    
 }

@@ -211,6 +211,13 @@ jobs:
               "z_GPBoost_algorithm_large_data",
               "z_GPBoost_algorithm_non_Gaussian_data_large_data",
           }
+          # Files whose tests need a GPU, which none of the containers has. Without one, only the
+          # short tests of the R interface in them run, which the CI workflow runs as well, and a
+          # shard with only such a file would look like a suite that skipped itself (see 'Check that
+          # the tests really ran')
+          WITHOUT_GPU = {
+              "GPModel_gaussian_process_cuda",
+          }
 
           def filter_of(chosen_names, shard, num_shards, complete):
               if num_shards == 1 and complete:
@@ -233,7 +240,7 @@ jobs:
               if shards == "off":
                   continue
               chosen_names = [n for n in names
-                              if not (name == "valgrind" and n in WITHOUT_VALGRIND)]
+                              if n not in WITHOUT_GPU and not (name == "valgrind" and n in WITHOUT_VALGRIND)]
               if not chosen_names:
                   raise SystemExit(f"no test file is left for {name}")
               complete = len(chosen_names) == len(names)

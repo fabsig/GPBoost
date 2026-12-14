@@ -480,7 +480,7 @@ namespace GPBoost {
 	}//end UpdatePatternSSORPreconditioner
 
 	template <typename T_mat, typename T_chol>
-	bool Likelihood<T_mat, T_chol>::CalcSigmaIPlusZtWZAndSSORPreconditionerGPU(const sp_mat_t& SigmaI) {
+	bool Likelihood<T_mat, T_chol>::CalcSigmaIPlusZtWZAndSSORPreconditionerGPU([[maybe_unused]] const sp_mat_t& SigmaI) {
 #ifdef USE_CUDA_GP
 		// the values of Sigma^-1 and the positions of the contributions refer to the value arrays of compressed matrices
 		if (!use_gpu_ || cg_preconditioner_type_ != "ssor" || !SigmaI.isCompressed() || !(*Zt_).isCompressed() ||
@@ -497,6 +497,7 @@ namespace GPBoost {
 		const sp_mat_t& Zt = *Zt_;
 		const int num_rows = (int)SigmaI_plus_ZtWZ_rm_.rows();
 		P_SSOR_D_inv_.resize(num_rows);
+		GPUOperationAttempt attempt(GPUOperation::kSparseOperatorAssembly);
 		std::unique_lock<std::mutex> lock = CGDevice::Lock();
 		// the row-major storage exchanges the two factors of a contribution, see SumContributionsSigmaIPlusZtWZ()
 		return cg_device_.SetSparseOperatorAssembly(num_rows, SigmaI_plus_ZtWZ_rm_.outerIndexPtr(), SigmaI_plus_ZtWZ_rm_.innerIndexPtr(),
@@ -506,7 +507,8 @@ namespace GPBoost {
 			Zt.valuePtr(), (int)Zt.nonZeros(), (int)information_ll_.size(), SigmaI_pos_in_pattern_rm_.data(), (int)SigmaI.nonZeros(),
 			SigmaI_plus_ZtWZ_pattern_version_) &&
 			cg_device_.AssembleSparseOperatorSSOR(information_ll_.data(), SigmaI.valuePtr(), re_system_version_,
-				SigmaI_plus_ZtWZ_rm_.valuePtr(), P_SSOR_L_D_sqrt_inv_rm_.valuePtr(), P_SSOR_D_inv_.data());
+				SigmaI_plus_ZtWZ_rm_.valuePtr(), P_SSOR_L_D_sqrt_inv_rm_.valuePtr(), P_SSOR_D_inv_.data()) &&
+			attempt.Completed();
 #else
 		return false;
 #endif
@@ -1107,6 +1109,7 @@ namespace GPBoost {
 				}
 				else if (cg_preconditioner_type_ == "fitc") {
 					const den_mat_t* cross_cov_preconditioner = re_comps_cross_cov_preconditioner_cluster_i[0]->GetSigmaPtr();
+					const int64_t cross_cov_preconditioner_version = re_comps_cross_cov_preconditioner_cluster_i[0]->SigmaVersion();
 					if (it == 0 || information_changes_during_mode_finding_) {
 						if (HasNegativeValueInformationLogLik()) {
 							LogFatalWithPotentialFisherLaplaceHint(__func__, "Negative values found in W (the diagonal Hessian or Fisher "
@@ -1124,7 +1127,10 @@ namespace GPBoost {
 						}
 						diagonal_approx_inv_preconditioner_ = diagonal_approx_preconditioner_.cwiseInverse();
 						den_mat_t sigma_woodbury_preconditioner;
-						GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diagonal_approx_inv_preconditioner_, sigma_woodbury_preconditioner, GPU_use);
+						if (!TryFITCPreconditionerProductGPU(*cross_cov_preconditioner, cross_cov_preconditioner_version,
+							diagonal_approx_inv_preconditioner_, nullptr, sigma_woodbury_preconditioner)) {
+							GPBoost::matmul_AtDA(*cross_cov_preconditioner, &diagonal_approx_inv_preconditioner_, sigma_woodbury_preconditioner, GPU_use);
+						}
 						sigma_woodbury_preconditioner += (sigma_ip_preconditioner);
 						chol_fact_woodbury_preconditioner_.compute(sigma_woodbury_preconditioner);
 						CheckCholeskyFactorization(chol_fact_woodbury_preconditioner_, "FindModePostRandEffCalcMLLFSVA iterative FITC preconditioner");
@@ -1134,8 +1140,8 @@ namespace GPBoost {
 					rhs_part = D_inv_B_rm_.triangularView<Eigen::UpLoType::Lower>().solve(rhs_part1);
 					rhs_part2 = (*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * rhs));
 					rhs = rhs_part + rhs_part2;
-					if (!TryCGVIFLaplaceSigmaPlusWinvVecGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, rhs,
-						mode_update_part, has_NA_or_Inf, cg_max_num_it, it == 0)) {
+					if (!TryCGVIFLaplaceSigmaPlusWinvVecGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner,
+						cross_cov_preconditioner_version, rhs, mode_update_part, has_NA_or_Inf, cg_max_num_it, it == 0)) {
 						CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
 							chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rhs, mode_update_part, has_NA_or_Inf,
 							cg_max_num_it, it == 0, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
@@ -3670,6 +3676,7 @@ namespace GPBoost {
 			bool some_cov_par_estimated = std::any_of(estimate_cov_par_index.begin(), estimate_cov_par_index.end(), [](int x) { return x > 0; });
 			if (cg_preconditioner_type_ == "fitc") {
 				const den_mat_t* cross_cov_preconditioner = re_comps_cross_cov_preconditioner_cluster_i[0]->GetSigmaPtr();
+				const int64_t cross_cov_preconditioner_version = re_comps_cross_cov_preconditioner_cluster_i[0]->SigmaVersion();
 				den_mat_t cross_cov_preconditioner_t;
 				CalcTranspose(*cross_cov_preconditioner, cross_cov_preconditioner_t);
 				// P^-1 rand_vec
@@ -3711,8 +3718,8 @@ namespace GPBoost {
 						(*cross_cov) * (chol_fact_sigma_ip.solve((*cross_cov).transpose() * d_mll_d_mode));
 					vec_t W_SigmaI_plus_W_inv_d_mll_d_mode(dim_mode_);
 					const vec_t information_ll_inv = information_ll_.cwiseInverse();
-					if (!TryCGVIFLaplaceSigmaPlusWinvVecGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, Sigma_d_mll_d_mode,
-						W_SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf, cg_max_num_it_, true)) {
+					if (!TryCGVIFLaplaceSigmaPlusWinvVecGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, cross_cov_preconditioner_version,
+						Sigma_d_mll_d_mode, W_SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf, cg_max_num_it_, true)) {
 						CGVIFLaplace_Version_SigmaPlusWinvVec(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
 							chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, Sigma_d_mll_d_mode, W_SigmaI_plus_W_inv_d_mll_d_mode, has_NA_or_Inf,
 							cg_max_num_it_, true, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, cg_preconditioner_type_, false,
@@ -3801,11 +3808,17 @@ namespace GPBoost {
 								// Derivative of Woodbury matrix
 								den_mat_t sigma_woodbury_grad_preconditioner = sigma_ip_preconditioner_grad;
 								den_mat_t cross_cov_grad_D_inv_cross_cov;
-								GPBoost::matmul_AtDB(*cross_cov_preconditioner_grad, diagonal_approx_inv_preconditioner_, *cross_cov_preconditioner, cross_cov_grad_D_inv_cross_cov, GPU_use);
+								if (!TryFITCPreconditionerProductGPU(*cross_cov_preconditioner, cross_cov_preconditioner_version,
+									diagonal_approx_inv_preconditioner_, cross_cov_preconditioner_grad.get(), cross_cov_grad_D_inv_cross_cov)) {
+									GPBoost::matmul_AtDB(*cross_cov_preconditioner_grad, diagonal_approx_inv_preconditioner_, *cross_cov_preconditioner, cross_cov_grad_D_inv_cross_cov, GPU_use);
+								}
 								sigma_woodbury_grad_preconditioner += cross_cov_grad_D_inv_cross_cov + cross_cov_grad_D_inv_cross_cov.transpose();
 								const vec_t D_inv_D_grad_D_inv_preconditioner = diagonal_approx_inv_preconditioner_.cwiseProduct(diagonal_approx_preconditioner_grad_).cwiseProduct(diagonal_approx_inv_preconditioner_);
 								den_mat_t cross_cov_D_inv_cross_cov;
-								GPBoost::matmul_AtDA(*cross_cov_preconditioner, &D_inv_D_grad_D_inv_preconditioner, cross_cov_D_inv_cross_cov, GPU_use);
+								if (!TryFITCPreconditionerProductGPU(*cross_cov_preconditioner, cross_cov_preconditioner_version,
+									D_inv_D_grad_D_inv_preconditioner, nullptr, cross_cov_D_inv_cross_cov)) {
+									GPBoost::matmul_AtDA(*cross_cov_preconditioner, &D_inv_D_grad_D_inv_preconditioner, cross_cov_D_inv_cross_cov, GPU_use);
+								}
 								sigma_woodbury_grad_preconditioner -= cross_cov_D_inv_cross_cov;
 								tr_PI_P_grad += (chol_fact_woodbury_preconditioner_.solve(sigma_woodbury_grad_preconditioner)).trace();
 								vec_t sample_P = (PI_Z.cwiseProduct(P_grad_PI_Z)).colwise().sum();
@@ -3853,8 +3866,8 @@ namespace GPBoost {
 					}
 					den_mat_t W_SigmaI_plus_W_inv_RV_I(dim_mode_, num_rand_vec_trace_);
 					bool has_NA_or_Inf_stoch_diag = false;
-					if (!TryCGVIFLaplaceSigmaPlusWinvVecsGPU(diag_WI, chol_ip_cross_cov, cross_cov_preconditioner, Sigma_RV, num_rand_vec_trace_,
-						W_SigmaI_plus_W_inv_RV_I, has_NA_or_Inf_stoch_diag, cg_delta_conv_, false, cg_convergence_params_)) {
+					if (!TryCGVIFLaplaceSigmaPlusWinvVecsGPU(diag_WI, chol_ip_cross_cov, cross_cov_preconditioner, cross_cov_preconditioner_version,
+						Sigma_RV, num_rand_vec_trace_, W_SigmaI_plus_W_inv_RV_I, has_NA_or_Inf_stoch_diag, cg_delta_conv_, false, cg_convergence_params_)) {
 						for (int k = 0; k < num_rand_vec_trace_; ++k) {
 							vec_t W_result(dim_mode_);
 							bool has_NA_or_Inf_k = false;
@@ -6054,11 +6067,13 @@ namespace GPBoost {
 						"Predictive variance calculations with the '%s' preconditioner require W to be invertible. Try using the 'vifdu' preconditioner ", cg_preconditioner_type_.c_str());
 				}
 				const den_mat_t* cross_cov_preconditioner;
+				int64_t cross_cov_preconditioner_version = -1;
 				vec_t information_ll_inv;
 				information_ll_inv.resize(dim_mode_);
 				information_ll_inv.array() = information_ll_.array().inverse();
 				if (cg_preconditioner_type_ == "fitc") {
 					cross_cov_preconditioner = re_comps_cross_cov_preconditioner_cluster_i[0]->GetSigmaPtr();
+					cross_cov_preconditioner_version = re_comps_cross_cov_preconditioner_cluster_i[0]->SigmaVersion();
 				}
 				else {
 					cross_cov_preconditioner = nullptr;
@@ -6414,7 +6429,8 @@ namespace GPBoost {
 						if (try_gpu) {
 							if (solve_Sigma_plus_W_inv) {
 								solved_on_gpu = TryCGVIFLaplaceSigmaPlusWinvVecsGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner,
-									rhs_batch, num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true, cg_convergence_params_pred_);
+									cross_cov_preconditioner_version, rhs_batch, num_columns, solutions_batch, has_NA_or_Inf, cg_delta_conv_pred_, true,
+									cg_convergence_params_pred_);
 							}
 							else {
 								solved_on_gpu = TryCGFVIFLaplaceVecsGPU(chol_fact_sigma_woodbury, cross_cov, W_D_inv_inv, chol_fact_sigma_woodbury_woodbury_,
@@ -7860,6 +7876,7 @@ namespace GPBoost {
 		std::vector<vec_t> Tsubdiags_W_SigmaI(num_rand_vec_trace_, vec_t(cg_max_num_it_tridiag - 1));
 		if (cg_preconditioner_type_ == "fitc") {
 			const den_mat_t* cross_cov_preconditioner = re_comps_cross_cov_preconditioner_cluster_i[0]->GetSigmaPtr();
+			const int64_t cross_cov_preconditioner_version = re_comps_cross_cov_preconditioner_cluster_i[0]->SigmaVersion();
 			if (HasNegativeValueInformationLogLik()) {
 				Log::REFatal("CalcLogDetStochFSVA: Negative values found in W (the diagonal Hessian or Fisher information of the negative log-likelihood). "
 					"Stochastic evaluation of the Laplace determinant with the 'fitc' preconditioner requires log(W) ");
@@ -7869,8 +7886,8 @@ namespace GPBoost {
 					"This is not permitted for the VIF approximation and iterative methods with the '%s' preconditioner. Try using the 'vifdu' preconditioner or the Cholesky decomposition ", cg_preconditioner_type_.c_str());
 			}
 			const vec_t information_ll_inv = information_ll_.cwiseInverse();
-			if (!TryCGTridiagVIFLaplaceSigmaPlusWinvGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, Tdiags_W_SigmaI,
-				Tsubdiags_W_SigmaI, has_NA_or_Inf, num_data, cg_max_num_it_tridiag)) {
+			if (!TryCGTridiagVIFLaplaceSigmaPlusWinvGPU(information_ll_inv, chol_ip_cross_cov, cross_cov_preconditioner, cross_cov_preconditioner_version,
+				Tdiags_W_SigmaI, Tsubdiags_W_SigmaI, has_NA_or_Inf, num_data, cg_max_num_it_tridiag)) {
 				CGTridiagVIFLaplace_Version_SigmaPlusWinv(information_ll_inv, D_inv_B_rm_, B_rm_, chol_fact_woodbury_preconditioner_,
 					chol_ip_cross_cov, cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, rand_vec_trace_I_, Tdiags_W_SigmaI, Tsubdiags_W_SigmaI, SigmaI_plus_W_inv_Z_,
 					has_NA_or_Inf, num_data, num_rand_vec_trace_, cg_max_num_it_tridiag, cg_delta_conv_, cg_preconditioner_type_,

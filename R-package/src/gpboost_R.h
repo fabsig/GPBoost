@@ -1041,6 +1041,18 @@ GPBOOST_C_EXPORT SEXP GPB_GetBLAS_R();
 GPBOOST_C_EXPORT SEXP GPB_CUDAAvailable_R();
 
 /*!
+* \brief Get the numbers of operations that models with GPU_use = TRUE have attempted on the GPU and completed there
+* \return R character vector of length one with one line "<operation> <attempted> <completed>" per kind of operation
+*/
+GPBOOST_C_EXPORT SEXP GPB_GetGPUOperationCounts_R();
+
+/*!
+* \brief Set the counts of GPB_GetGPUOperationCounts_R() to zero
+* \return R NULL value
+*/
+GPBOOST_C_EXPORT SEXP GPB_ResetGPUOperationCounts_R();
+
+/*!
 * \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost)
 * \param handle Handle of REModel
 * \param num_data_pred Number of data points for which predictions are made

@@ -193,15 +193,31 @@ namespace GPBoost {
 
 		/*!
 		* \brief P = diag(d) + A M^-1 A^T, applied with the Woodbury identity as P^-1 = diag(d)^-1 - diag(d)^-1 A M_W^-1 A^T diag(d)^-1
-		*		with M_W = M + A^T diag(d)^-1 A: uploads diag(d)^-1 (n entries), the n x k matrix A (column-major), and the
-		*		Cholesky factor of M_W (k x k, column-major, the lower triangle is used) unless 'version' is the version on the
-		*		device
+		*		with M_W = M + A^T diag(d)^-1 A: uploads diag(d)^-1 (n entries) and the Cholesky factor of M_W (k x k, column-major,
+		*		the lower triangle is used) unless 'version' is the version on the device, and the n x k matrix A (column-major)
+		*		unless 'A_version' is the version of its copy on the device (see FITCProduct())
 		*/
 		bool SetFITCPreconditioner(const double* inverse_diagonal,
 			const double* A,
 			int k,
+			int64_t A_version,
 			const double* chol_M_W,
 			int64_t version);
+
+		/*!
+		* \brief C = X^T diag(d) A (m x k, column-major) for the n x k matrix A of the FITC preconditioner (column-major) and an n x m
+		*		matrix X (column-major), or X = A and m = k if 'X' is nullptr. A is uploaded unless 'A_version' is the version of its
+		*		copy on the device, which SetFITCPreconditioner() also uses. The product is computed as matmul_AtDB() of GP_utils
+		*		computes it on the GPU, i.e., with the same rounding
+		*/
+		bool FITCProduct(int n,
+			const double* A,
+			int k,
+			int64_t A_version,
+			const double* d,
+			const double* X,
+			int m,
+			double* C);
 
 		/*!
 		* \brief The "vifdu" preconditioner of the operator of SetVIFPrecisionOperator(), applied as

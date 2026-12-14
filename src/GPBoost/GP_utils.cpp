@@ -11,6 +11,7 @@
 #include <GPBoost/utils.h>
 #include <GPBoost/phase_timer.h>
 #include <GPBoost/sparse_matrix_utils.h>
+#include <GPBoost/gpu_operation_counts.h>
 #include <cmath>
 #include <algorithm> // std::set_difference, std::lower_bound
 #include <iterator> // std::inserter, std::begin, std::end
@@ -136,7 +137,11 @@ namespace GPBoost {
 			return;
 		}
 
-		if (!try_matmul_gpu(A, transpose_A, B, C)) {
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		if (try_matmul_gpu(A, transpose_A, B, C)) {
+			attempt.Completed();
+		}
+		else {
 			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for matrix-multiplication.");
 			MatmulDenseCPU(A, transpose_A, B, C);
 		}
@@ -153,7 +158,11 @@ namespace GPBoost {
 			MatmulAtDBCPU(A, d, B, C);
 			return;
 		}
-		if (!try_matmul_AtDB_gpu(A, A_version, d, B, C)) {
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		if (try_matmul_AtDB_gpu(A, A_version, d, B, C)) {
+			attempt.Completed();
+		}
+		else {
 			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for matrix-multiplication.");
 			MatmulAtDBCPU(A, d, B, C);
 		}
@@ -174,7 +183,11 @@ namespace GPBoost {
 			return;
 		}
 
-		if (!try_spmatmul_gpu(A, B, C)) {
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		if (try_spmatmul_gpu(A, B, C)) {
+			attempt.Completed();
+		}
+		else {
 			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for matrix-multiplication.");
 			C = A * B;
 		}
@@ -197,7 +210,11 @@ namespace GPBoost {
 			return;
 		}
 
-		if (!try_solve_lower_triangular_gpu(chol, R_host, X_host)) {
+		GPUOperationAttempt attempt(GPUOperation::kTriangularSolves);
+		if (try_solve_lower_triangular_gpu(chol, R_host, X_host)) {
+			attempt.Completed();
+		}
+		else {
 			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for triangular solve.");
 			TriangularSolveGivenCholesky<chol_den_mat_t, den_mat_t, den_mat_t, den_mat_t>(chol,
 				R_host, X_host, false);
@@ -219,7 +236,11 @@ namespace GPBoost {
 			return;
 		}
 
-		if (!try_solve_cholesky_gpu(chol, R_host, X_host)) {
+		GPUOperationAttempt attempt(GPUOperation::kTriangularSolves);
+		if (try_solve_cholesky_gpu(chol, R_host, X_host)) {
+			attempt.Completed();
+		}
+		else {
 			Log::REInfo("[Fallback] Error in computation on GPU. Using Eigen for linear solve.");
 			X_host = chol.solve(R_host);
 		}
@@ -279,8 +300,12 @@ namespace GPBoost {
 		den_mat_t& Bt_D_inv_B_cross_cov,
 		den_mat_t& gram) {
 		GPB_PHASE_TIMER("gpu_vecchia_cross_cov_products");
-		return gpu_context_available() && try_vecchia_cross_cov_products_gpu(B, D_inv_diag, Bt_D_inv, cross_cov, cross_cov_version,
-			D_inv_B_cross_cov, Bt_D_inv_B_cross_cov, gram);
+		if (!gpu_context_available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		return try_vecchia_cross_cov_products_gpu(B, D_inv_diag, Bt_D_inv, cross_cov, cross_cov_version, D_inv_B_cross_cov,
+			Bt_D_inv_B_cross_cov, gram) && attempt.Completed();
 	}
 
 	bool try_predictive_process_variance_gpu(const chol_den_mat_t& chol, const den_mat_t& cross_cov, int64_t cross_cov_version,
@@ -291,7 +316,11 @@ namespace GPBoost {
 		int64_t cross_cov_version,
 		vec_t& variance) {
 		GPB_PHASE_TIMER("gpu_predictive_process_variance");
-		return gpu_context_available() && try_predictive_process_variance_gpu(chol, cross_cov, cross_cov_version, variance);
+		if (!gpu_context_available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		return try_predictive_process_variance_gpu(chol, cross_cov, cross_cov_version, variance) && attempt.Completed();
 	}
 
 	bool try_fitc_grad_terms_gpu(const chol_den_mat_t& chol, const den_mat_t& cross_cov, int64_t cross_cov_version,
@@ -308,8 +337,12 @@ namespace GPBoost {
 		vec_t& diag_terms,
 		den_mat_t& cross_cov_d_cross_cov_grad) {
 		GPB_PHASE_TIMER("gpu_fitc_grad_terms");
-		return gpu_context_available() && try_fitc_grad_terms_gpu(chol, cross_cov, cross_cov_version, cross_cov_sigma_ip_inv_version,
-			sigma_ip_grad, cross_cov_grad, d, diag_terms, cross_cov_d_cross_cov_grad);
+		if (!gpu_context_available()) {
+			return false;
+		}
+		GPUOperationAttempt attempt(GPUOperation::kMatrixProducts);
+		return try_fitc_grad_terms_gpu(chol, cross_cov, cross_cov_version, cross_cov_sigma_ip_inv_version, sigma_ip_grad,
+			cross_cov_grad, d, diag_terms, cross_cov_d_cross_cov_grad) && attempt.Completed();
 	}
 #else
 	bool VecchiaCrossCovProductsGPU(const sp_mat_rm_t&, const vec_t&, const sp_mat_rm_t&, const den_mat_t&, int64_t, den_mat_t&,

@@ -1734,6 +1734,26 @@ GPBOOST_C_EXPORT int GPB_GetBLAS(int buffer_len,
 GPBOOST_C_EXPORT int GPB_CUDAAvailable(int* available);
 
 /*!
+* \brief Get the numbers of operations that models with GPU_use = true have attempted on the GPU and completed there, per kind
+*   of operation, since the library has been loaded or the counts have been reset. An operation that has been attempted but
+*   not completed has been computed on the CPU
+* \param buffer_len String buffer length, if ``buffer_len < out_len``, you should re-allocate buffer
+* \param[out] out_len Length of the description including the terminating null character
+* \param[out] out_str One line "<operation> <attempted> <completed>" per kind of operation. It is only written if
+*   buffer_len >= out_len
+* \return 0 when succeed, -1 when failure happens
+*/
+GPBOOST_C_EXPORT int GPB_GetGPUOperationCounts(int buffer_len,
+    int* out_len,
+    char* out_str);
+
+/*!
+* \brief Set the counts of GPB_GetGPUOperationCounts() to zero
+* \return 0 when succeed, -1 when failure happens
+*/
+GPBOOST_C_EXPORT int GPB_ResetGPUOperationCounts();
+
+/*!
 * \brief Set the data used for making predictions (useful if the same data is used repeatedly, e.g., in validation of GPBoost).
 *        Data that is not given (nullptr) is kept if the number of data points is the same as before, and removed otherwise
 * \param handle Handle of REModel

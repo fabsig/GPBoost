@@ -158,6 +158,7 @@ For the R package, use ``Rscript build_r.R --use-cudagp`` (see `R-package`_), an
 A model uses the GPU if it is created with ``GPU_use = TRUE`` (R) or ``GPU_use = True`` (Python).
 GPBoost uses one GPU, the first one that is visible (see the environment variable ``CUDA_VISIBLE_DEVICES``).
 ``gpb.cuda.available()`` (R) and ``gpboost.cuda_available()`` (Python) tell whether a model with ``GPU_use = True`` uses the GPU.
+``gpb.gpu.operation.counts()`` (R) and ``gpboost.gpu_operation_counts()`` (Python) count, per kind of operation, how many operations have been attempted on the GPU and how many have been completed there. The others have been computed on the CPU, e.g., because the GPU did not have enough free memory.
 
 Windows
 ^^^^^^^

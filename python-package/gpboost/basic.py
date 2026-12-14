@@ -300,6 +300,53 @@ def cuda_available():
     return available.value == 1
 
 
+def gpu_operation_counts(reset=False):
+    """Get the numbers of operations on the GPU.
+
+    Returns how many operations the models with GPU_use = True have attempted on the GPU and how many of them
+    they have completed there, per kind of operation, since the package has been loaded or the counts have been
+    reset. An operation that has been attempted but not completed has been computed on the CPU instead, e.g.,
+    because the GPU did not have enough free memory. If the GPU cannot be used (see cuda_available()), all
+    counts are zero. The kinds of operations are
+
+    - "neighbor_search": searches of the neighbors of Vecchia approximations
+    - "matrix_products": products of dense and sparse matrices
+    - "triangular_solves": triangular solves with dense Cholesky factors
+    - "sparse_cholesky": sparse Cholesky factorizations and solves and log-determinants with their factors
+    - "sparse_operator_assembly": assembly of the sparse linear systems of grouped random effects
+    - "cg": conjugate gradient algorithms
+    - "slq": stochastic Lanczos quadrature for log-determinants
+
+    Parameters
+    ----------
+    reset : bool, optional (default=False)
+        If True, the counts are set to zero after they have been read
+
+    Returns
+    -------
+    counts : dict
+        For every kind of operation, a dict with the numbers "attempted" and "completed"
+
+    :Authors:
+        Fabio Sigrist
+    """
+    buffer_len = 1024
+    out_len = ctypes.c_int(0)
+    string_buffer = ctypes.create_string_buffer(buffer_len)
+    _safe_call(_LIB.GPB_GetGPUOperationCounts(ctypes.c_int(buffer_len), ctypes.byref(out_len), string_buffer))
+    if out_len.value > buffer_len:
+        buffer_len = out_len.value
+        string_buffer = ctypes.create_string_buffer(buffer_len)
+        _safe_call(_LIB.GPB_GetGPUOperationCounts(ctypes.c_int(buffer_len), ctypes.byref(out_len), string_buffer))
+    if reset:
+        _safe_call(_LIB.GPB_ResetGPUOperationCounts())
+    counts = {}
+    for line in string_buffer.value.decode("utf-8").splitlines():
+        operation, attempted, completed = line.split()
+        counts[operation] = {"attempted": int(attempted), "completed": int(completed)}
+    return counts
+
+
 def _get_auto_num_threads():
     """Get the automatically selected number of threads.
 

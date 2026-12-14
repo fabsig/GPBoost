@@ -555,6 +555,43 @@ gpb.cuda.available <- function() {
   return(.Call(GPB_CUDAAvailable_R))
 }
 
+#' @title Numbers of operations on the GPU
+#' @description Returns how many operations the models with \code{GPU_use = TRUE} have attempted on the GPU and
+#'              how many of them they have completed there, per kind of operation, since the package has been loaded
+#'              or the counts have been reset. An operation that has been attempted but not completed has been
+#'              computed on the CPU instead, e.g., because the GPU did not have enough free memory. If the GPU cannot
+#'              be used (see \code{\link{gpb.cuda.available}}), all counts are zero. The kinds of operations are
+#'              \itemize{
+#'                \item \code{"neighbor_search"}: searches of the neighbors of Vecchia approximations
+#'                \item \code{"matrix_products"}: products of dense and sparse matrices
+#'                \item \code{"triangular_solves"}: triangular solves with dense Cholesky factors
+#'                \item \code{"sparse_cholesky"}: sparse Cholesky factorizations and solves and log-determinants with their factors
+#'                \item \code{"sparse_operator_assembly"}: assembly of the sparse linear systems of grouped random effects
+#'                \item \code{"cg"}: conjugate gradient algorithms
+#'                \item \code{"slq"}: stochastic Lanczos quadrature for log-determinants
+#'              }
+#' @param reset If \code{TRUE}, the counts are set to zero after they have been read
+#' @return A \code{data.frame} with the columns \code{operation}, \code{attempted}, and \code{completed}
+#' @author Fabio Sigrist
+#' @examples
+#' gpb.gpu.operation.counts()
+#' @rdname gpb.gpu.operation.counts
+#' @export
+gpb.gpu.operation.counts <- function(reset = FALSE) {
+  if (!isTRUE(reset) && !isFALSE(reset)) {
+    stop("gpb.gpu.operation.counts: ", sQuote("reset"), " needs to be TRUE or FALSE")
+  }
+  description <- .Call(GPB_GetGPUOperationCounts_R)
+  if (reset) {
+    .Call(GPB_ResetGPUOperationCounts_R)
+  }
+  fields <- strsplit(strsplit(trimws(description), "\n", fixed = TRUE)[[1L]], " ", fixed = TRUE)
+  return(data.frame(operation = vapply(fields, `[`, "", 1L),
+                    attempted = as.numeric(vapply(fields, `[`, "", 2L)),
+                    completed = as.numeric(vapply(fields, `[`, "", 3L)),
+                    stringsAsFactors = FALSE))
+}
+
 # Uses OpenBLAS or MKL if R uses it, unless the package links OpenBLAS itself, and Accelerate on macOS otherwise. On
 # Apple silicon, Accelerate is tried first, since it is faster than OpenBLAS there.
 # On Debian and Ubuntu, the BLAS library of OpenBLAS that R reports contains only the BLAS routines, and the complete

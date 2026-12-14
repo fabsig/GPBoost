@@ -200,6 +200,7 @@
 #include <GPBoost/utils.h>
 #include <GPBoost/CG_utils.h>
 #include <GPBoost/CG_utils_gpu.h>
+#include <GPBoost/gpu_operation_counts.h>
 #include <GPBoost/cuda_sparse_cholesky.h>
 #include <GPBoost/phase_timer.h>
 #include <GPBoost/operator_export.h>
@@ -2008,12 +2009,14 @@ namespace GPBoost {
 		}
 
 		/*! \brief (Sigma^-1 + W)^-1 rhs with the factor of the last call of 'FactorizeSigmaIPlusWVecchia()' for SigmaI_plus_W */
-		vec_t SolveSigmaIPlusWVecchia(const sp_mat_t& SigmaI_plus_W,
+		vec_t SolveSigmaIPlusWVecchia([[maybe_unused]] const sp_mat_t& SigmaI_plus_W,
 			const vec_t& rhs) {
 #ifdef USE_CUDSS
 			if (chol_fact_vecchia_on_gpu_only_) {
+				GPUOperationAttempt attempt(GPUOperation::kSparseCholesky);
 				vec_t solution(rhs.size());
 				if (chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.Solve(rhs.data(), solution.data())) {
+					attempt.Completed();
 					return solution;
 				}
 				FactorizeSigmaIPlusWVecchiaCPUAfterGPUFailure(SigmaI_plus_W);
@@ -2026,11 +2029,13 @@ namespace GPBoost {
 		* \brief Logarithm of the determinant of the Cholesky factor of the last call of 'FactorizeSigmaIPlusWVecchia()' for
 		*		SigmaI_plus_W, i.e., half the log-determinant of Sigma^-1 + W
 		*/
-		double LogDetCholFactSigmaIPlusWVecchia(const sp_mat_t& SigmaI_plus_W) {
+		double LogDetCholFactSigmaIPlusWVecchia([[maybe_unused]] const sp_mat_t& SigmaI_plus_W) {
 #ifdef USE_CUDSS
 			if (chol_fact_vecchia_on_gpu_only_) {
+				GPUOperationAttempt attempt(GPUOperation::kSparseCholesky);
 				double log_det_L;
 				if (chol_fact_SigmaI_plus_ZtWZ_vecchia_gpu_.LogDeterminantL(log_det_L)) {
+					attempt.Completed();
 					return log_det_L;
 				}
 				FactorizeSigmaIPlusWVecchiaCPUAfterGPUFailure(SigmaI_plus_W);
@@ -2064,6 +2069,7 @@ namespace GPBoost {
 			if (!use_gpu_ || chol_vecchia_gpu_failed_ || omp_in_parallel() || !SparseCholeskyDevice::Available()) {
 				return false;
 			}
+			GPUOperationAttempt attempt(GPUOperation::kSparseCholesky);
 			// The lower triangle in CSR format consists of the entries of each column of the symmetric matrix up to the diagonal
 			const int n = (int)SigmaI_plus_W.rows();
 			const int* outer = SigmaI_plus_W.outerIndexPtr();
@@ -2098,6 +2104,7 @@ namespace GPBoost {
 				DisableGPUCholFactVecchia();
 				return false;
 			}
+			attempt.Completed();
 			return positive_definite;
 		}
 
@@ -2122,15 +2129,15 @@ namespace GPBoost {
 		*		and W = information_ll_ on the GPU, if the GPU is used and supports the preconditioner
 		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
 		*/
-		bool TryCGVecchiaLaplaceVecGPU(const vec_t& rhs,
-			vec_t& u,
-			bool& has_NA_or_Inf,
-			int cg_max_num_it,
-			bool initialize_to_zero,
-			double delta_conv,
-			const CGConvergenceParams& conv_params,
-			int& num_cg_steps,
-			bool& cg_converged) {
+		bool TryCGVecchiaLaplaceVecGPU([[maybe_unused]] const vec_t& rhs,
+			[[maybe_unused]] vec_t& u,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] int cg_max_num_it,
+			[[maybe_unused]] bool initialize_to_zero,
+			[[maybe_unused]] double delta_conv,
+			[[maybe_unused]] const CGConvergenceParams& conv_params,
+			[[maybe_unused]] int& num_cg_steps,
+			[[maybe_unused]] bool& cg_converged) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
 				return CGVecchiaLaplaceVecGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, vecchia_factors_version_,
@@ -2146,13 +2153,13 @@ namespace GPBoost {
 		*		on the GPU, if the GPU is used and supports the preconditioner; the solutions are written to SigmaI_plus_W_inv_Z_
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
 		*/
-		bool TryCGTridiagVecchiaLaplaceGPU(std::vector<vec_t>& Tdiags,
-			std::vector<vec_t>& Tsubdiags,
-			bool& has_NA_or_Inf,
-			data_size_t num_data,
-			int cg_max_num_it_tridiag,
-			int& num_cg_steps,
-			bool& cg_converged) {
+		bool TryCGTridiagVecchiaLaplaceGPU([[maybe_unused]] std::vector<vec_t>& Tdiags,
+			[[maybe_unused]] std::vector<vec_t>& Tsubdiags,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] data_size_t num_data,
+			[[maybe_unused]] int cg_max_num_it_tridiag,
+			[[maybe_unused]] int& num_cg_steps,
+			[[maybe_unused]] bool& cg_converged) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && cg_preconditioner_type_ == "vadu") {
 				return CGTridiagVecchiaLaplaceGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, vecchia_factors_version_,
@@ -2164,24 +2171,44 @@ namespace GPBoost {
 		}
 
 		/*!
+		* \brief C = X^T diag(d) A for the cross-covariance A of the "fitc" preconditioner of the VIF approximation (X = A if 'X' is
+		*		nullptr) on the GPU, if the GPU is used, with the copy of A that the conjugate gradient algorithms use
+		* \return False if C has not been computed on the GPU; it then has to be computed on the CPU
+		*/
+		bool TryFITCPreconditionerProductGPU([[maybe_unused]] const den_mat_t& cross_cov_preconditioner,
+			[[maybe_unused]] int64_t cross_cov_preconditioner_version,
+			[[maybe_unused]] const vec_t& d,
+			[[maybe_unused]] const den_mat_t* X,
+			[[maybe_unused]] den_mat_t& C) {
+#ifdef USE_CUDA_GP
+			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
+				return FITCProductGPU(cg_device_, cross_cov_preconditioner, cross_cov_preconditioner_version, d, X, C);
+			}
+#endif
+			return false;
+		}
+
+		/*!
 		* \brief Solve (Sigma + W^-1) u = rhs of the VIF approximation as CGVIFLaplace_Version_SigmaPlusWinvVec() with the "fitc"
 		*		preconditioner on the GPU, if the GPU is used. The operators are B_rm_, D_inv_B_rm_, and chol_ip_cross_cov, and the
-		*		preconditioner consists of diagonal_approx_inv_preconditioner_, cross_cov_preconditioner, and
-		*		chol_fact_woodbury_preconditioner_
+		*		preconditioner consists of diagonal_approx_inv_preconditioner_, cross_cov_preconditioner (with the version
+		*		'cross_cov_preconditioner_version', see RECompGP::SigmaVersion()), and chol_fact_woodbury_preconditioner_
 		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
 		*/
-		bool TryCGVIFLaplaceSigmaPlusWinvVecGPU(const vec_t& diag_W_inv,
-			const den_mat_t& chol_ip_cross_cov,
-			const den_mat_t* cross_cov_preconditioner,
-			const vec_t& rhs,
-			vec_t& u,
-			bool& has_NA_or_Inf,
-			int cg_max_num_it,
-			bool initialize_to_zero) {
+		bool TryCGVIFLaplaceSigmaPlusWinvVecGPU([[maybe_unused]] const vec_t& diag_W_inv,
+			[[maybe_unused]] const den_mat_t& chol_ip_cross_cov,
+			[[maybe_unused]] const den_mat_t* cross_cov_preconditioner,
+			[[maybe_unused]] int64_t cross_cov_preconditioner_version,
+			[[maybe_unused]] const vec_t& rhs,
+			[[maybe_unused]] vec_t& u,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] int cg_max_num_it,
+			[[maybe_unused]] bool initialize_to_zero) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
 				return CGVIFLaplaceSigmaPlusWinvVecGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
-					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
+					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, cross_cov_preconditioner_version,
+					diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
 					rhs, u, has_NA_or_Inf, cg_max_num_it, initialize_to_zero, cg_delta_conv_, ZERO_RHS_CG_THRESHOLD, false, cg_convergence_params_);
 			}
 #endif
@@ -2210,21 +2237,23 @@ namespace GPBoost {
 		* \param[out] has_NA_or_Inf True if NA or Inf has occurred in a system
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
 		*/
-		bool TryCGVIFLaplaceSigmaPlusWinvVecsGPU(const vec_t& diag_W_inv,
-			const den_mat_t& chol_ip_cross_cov,
-			const den_mat_t* cross_cov_preconditioner,
-			const den_mat_t& rhs,
-			int num_columns,
-			den_mat_t& solutions,
-			bool& has_NA_or_Inf,
-			double delta_conv,
-			bool run_in_parallel_do_not_report_non_convergence,
-			const CGConvergenceParams& convergence_params) {
+		bool TryCGVIFLaplaceSigmaPlusWinvVecsGPU([[maybe_unused]] const vec_t& diag_W_inv,
+			[[maybe_unused]] const den_mat_t& chol_ip_cross_cov,
+			[[maybe_unused]] const den_mat_t* cross_cov_preconditioner,
+			[[maybe_unused]] int64_t cross_cov_preconditioner_version,
+			[[maybe_unused]] const den_mat_t& rhs,
+			[[maybe_unused]] int num_columns,
+			[[maybe_unused]] den_mat_t& solutions,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] double delta_conv,
+			[[maybe_unused]] bool run_in_parallel_do_not_report_non_convergence,
+			[[maybe_unused]] const CGConvergenceParams& convergence_params) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
 				std::vector<bool> NA_or_Inf;
 				if (CGVIFLaplaceSigmaPlusWinvVecsGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
-					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
+					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, cross_cov_preconditioner_version,
+					diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
 					rhs, num_columns, solutions, NA_or_Inf, cg_max_num_it_, delta_conv, ZERO_RHS_CG_THRESHOLD,
 					run_in_parallel_do_not_report_non_convergence, convergence_params)) {
 					has_NA_or_Inf = std::find(NA_or_Inf.begin(), NA_or_Inf.end(), true) != NA_or_Inf.end();
@@ -2240,18 +2269,20 @@ namespace GPBoost {
 		*		TryCGVIFLaplaceSigmaPlusWinvVecGPU() on the GPU, if the GPU is used; the solutions are written to SigmaI_plus_W_inv_Z_
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
 		*/
-		bool TryCGTridiagVIFLaplaceSigmaPlusWinvGPU(const vec_t& diag_W_inv,
-			const den_mat_t& chol_ip_cross_cov,
-			const den_mat_t* cross_cov_preconditioner,
-			std::vector<vec_t>& Tdiags,
-			std::vector<vec_t>& Tsubdiags,
-			bool& has_NA_or_Inf,
-			data_size_t num_data,
-			int cg_max_num_it_tridiag) {
+		bool TryCGTridiagVIFLaplaceSigmaPlusWinvGPU([[maybe_unused]] const vec_t& diag_W_inv,
+			[[maybe_unused]] const den_mat_t& chol_ip_cross_cov,
+			[[maybe_unused]] const den_mat_t* cross_cov_preconditioner,
+			[[maybe_unused]] int64_t cross_cov_preconditioner_version,
+			[[maybe_unused]] std::vector<vec_t>& Tdiags,
+			[[maybe_unused]] std::vector<vec_t>& Tsubdiags,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] data_size_t num_data,
+			[[maybe_unused]] int cg_max_num_it_tridiag) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && cg_preconditioner_type_ == "fitc") {
 				return CGTridiagVIFLaplaceSigmaPlusWinvGPU(cg_device_, diag_W_inv, D_inv_B_rm_, B_rm_, chol_ip_cross_cov, vecchia_factors_version_,
-					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
+					chol_fact_woodbury_preconditioner_, *cross_cov_preconditioner, cross_cov_preconditioner_version,
+					diagonal_approx_inv_preconditioner_, fitc_preconditioner_version_,
 					rand_vec_trace_I_, Tdiags, Tsubdiags, SigmaI_plus_W_inv_Z_, has_NA_or_Inf, num_data, num_rand_vec_trace_,
 					cg_max_num_it_tridiag, cg_delta_conv_, cg_convergence_params_);
 			}
@@ -2266,18 +2297,18 @@ namespace GPBoost {
 		*		chol_fact_sigma_woodbury_woodbury. The other parameters are those of CGFVIFLaplaceVec()
 		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
 		*/
-		bool TryCGFVIFLaplaceVecGPU(const chol_den_mat_t& chol_fact_sigma_woodbury,
-			const den_mat_t* cross_cov,
-			const vec_t& W_D_inv_inv,
-			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
-			const vec_t& rhs,
-			vec_t& u,
-			bool& has_NA_or_Inf,
-			int cg_max_num_it,
-			bool initialize_to_zero,
-			double delta_conv,
-			bool run_in_parallel_do_not_report_non_convergence,
-			const CGConvergenceParams& convergence_params) {
+		bool TryCGFVIFLaplaceVecGPU([[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury,
+			[[maybe_unused]] const den_mat_t* cross_cov,
+			[[maybe_unused]] const vec_t& W_D_inv_inv,
+			[[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			[[maybe_unused]] const vec_t& rhs,
+			[[maybe_unused]] vec_t& u,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] int cg_max_num_it,
+			[[maybe_unused]] bool initialize_to_zero,
+			[[maybe_unused]] double delta_conv,
+			[[maybe_unused]] bool run_in_parallel_do_not_report_non_convergence,
+			[[maybe_unused]] const CGConvergenceParams& convergence_params) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
 				return CGFVIFLaplaceVecGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
@@ -2296,17 +2327,17 @@ namespace GPBoost {
 		* \param[out] has_NA_or_Inf True if NA or Inf has occurred in a system
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
 		*/
-		bool TryCGFVIFLaplaceVecsGPU(const chol_den_mat_t& chol_fact_sigma_woodbury,
-			const den_mat_t* cross_cov,
-			const vec_t& W_D_inv_inv,
-			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
-			const den_mat_t& rhs,
-			int num_columns,
-			den_mat_t& solutions,
-			bool& has_NA_or_Inf,
-			double delta_conv,
-			bool run_in_parallel_do_not_report_non_convergence,
-			const CGConvergenceParams& convergence_params) {
+		bool TryCGFVIFLaplaceVecsGPU([[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury,
+			[[maybe_unused]] const den_mat_t* cross_cov,
+			[[maybe_unused]] const vec_t& W_D_inv_inv,
+			[[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			[[maybe_unused]] const den_mat_t& rhs,
+			[[maybe_unused]] int num_columns,
+			[[maybe_unused]] den_mat_t& solutions,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] double delta_conv,
+			[[maybe_unused]] bool run_in_parallel_do_not_report_non_convergence,
+			[[maybe_unused]] const CGConvergenceParams& convergence_params) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
 				std::vector<bool> NA_or_Inf;
@@ -2327,15 +2358,15 @@ namespace GPBoost {
 		*		GPU, if the GPU is used; the solutions are written to SigmaI_plus_W_inv_Z_
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
 		*/
-		bool TryCGTridiagVIFLaplaceGPU(const chol_den_mat_t& chol_fact_sigma_woodbury,
-			const den_mat_t* cross_cov,
-			const vec_t& W_D_inv_inv,
-			const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
-			std::vector<vec_t>& Tdiags,
-			std::vector<vec_t>& Tsubdiags,
-			bool& has_NA_or_Inf,
-			data_size_t num_data,
-			int cg_max_num_it_tridiag) {
+		bool TryCGTridiagVIFLaplaceGPU([[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury,
+			[[maybe_unused]] const den_mat_t* cross_cov,
+			[[maybe_unused]] const vec_t& W_D_inv_inv,
+			[[maybe_unused]] const chol_den_mat_t& chol_fact_sigma_woodbury_woodbury,
+			[[maybe_unused]] std::vector<vec_t>& Tdiags,
+			[[maybe_unused]] std::vector<vec_t>& Tsubdiags,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] data_size_t num_data,
+			[[maybe_unused]] int cg_max_num_it_tridiag) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_ && (cg_preconditioner_type_ == "vifdu" || cg_preconditioner_type_ == "none")) {
 				return CGTridiagVIFLaplaceGPU(cg_device_, information_ll_, B_rm_, B_t_D_inv_rm_, D_inv_B_rm_, *cross_cov, chol_fact_sigma_woodbury,
@@ -2352,15 +2383,15 @@ namespace GPBoost {
 		*		preconditioner on the GPU, if the GPU is used
 		* \return False if the system has not been solved on the GPU; it then has to be solved on the CPU
 		*/
-		bool TryCGRandomEffectsVecGPU(const vec_t& rhs,
-			vec_t& u,
-			bool& has_NA_or_Inf,
-			int cg_max_num_it,
-			double delta_conv,
-			bool initialize_to_zero,
-			bool run_in_parallel_do_not_report_non_convergence,
-			int& num_cg_steps,
-			const CGConvergenceParams& conv_params) {
+		bool TryCGRandomEffectsVecGPU([[maybe_unused]] const vec_t& rhs,
+			[[maybe_unused]] vec_t& u,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] int cg_max_num_it,
+			[[maybe_unused]] double delta_conv,
+			[[maybe_unused]] bool initialize_to_zero,
+			[[maybe_unused]] bool run_in_parallel_do_not_report_non_convergence,
+			[[maybe_unused]] int& num_cg_steps,
+			[[maybe_unused]] const CGConvergenceParams& conv_params) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_) {
 				return CGRandomEffectsVecGPU(cg_device_, SigmaI_plus_ZtWZ_rm_, re_system_version_, rhs, u, has_NA_or_Inf, cg_max_num_it,
@@ -2377,11 +2408,11 @@ namespace GPBoost {
 		*		on the GPU, if the GPU is used; the solutions are written to SigmaI_plus_ZtWZ_inv_RV_
 		* \return False if the systems have not been solved on the GPU; they then have to be solved on the CPU
 		*/
-		bool TryCGTridiagRandomEffectsGPU(std::vector<vec_t>& Tdiags,
-			std::vector<vec_t>& Tsubdiags,
-			bool& has_NA_or_Inf,
-			int cg_max_num_it_tridiag,
-			int& num_cg_steps) {
+		bool TryCGTridiagRandomEffectsGPU([[maybe_unused]] std::vector<vec_t>& Tdiags,
+			[[maybe_unused]] std::vector<vec_t>& Tsubdiags,
+			[[maybe_unused]] bool& has_NA_or_Inf,
+			[[maybe_unused]] int cg_max_num_it_tridiag,
+			[[maybe_unused]] int& num_cg_steps) {
 #ifdef USE_CUDA_GP
 			if (use_gpu_) {
 				return CGTridiagRandomEffectsGPU(cg_device_, SigmaI_plus_ZtWZ_rm_, re_system_version_, rand_vec_trace_P_, Tdiags, Tsubdiags,

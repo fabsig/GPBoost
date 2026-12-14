@@ -11,6 +11,7 @@
 
 #include <GPBoost/re_model.h>
 #include <GPBoost/blas_backend.h>
+#include <GPBoost/gpu_operation_counts.h>
 
 #include <LightGBM/boosting.h>
 #include <LightGBM/config.h>
@@ -3046,6 +3047,24 @@ int GPB_GetBLAS(int buffer_len,
 int GPB_CUDAAvailable(int* available) {
 	API_BEGIN();
 	*available = GPBoost::CUDAAvailable() ? 1 : 0;
+	API_END();
+}
+
+int GPB_GetGPUOperationCounts(int buffer_len,
+	int* out_len,
+	char* out_str) {
+	API_BEGIN();
+	const std::string description = GPBoost::GPUOperationCountsDescription();
+	*out_len = (int)description.size() + 1;
+	if (buffer_len >= *out_len) {
+		std::memcpy(out_str, description.c_str(), description.size() + 1);
+	}
+	API_END();
+}
+
+int GPB_ResetGPUOperationCounts() {
+	API_BEGIN();
+	GPBoost::ResetGPUOperationCounts();
 	API_END();
 }
 

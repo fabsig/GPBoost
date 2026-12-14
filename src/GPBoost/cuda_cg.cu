@@ -191,6 +191,18 @@ namespace GPBoost {
 			}
 		}
 
+		/*! \brief Y = diag(d) X for n x t column-major X and Y */
+		__global__ void ScaleRowsColumnMajor(int n,
+			int t,
+			const double* d,
+			const double* X,
+			double* Y) {
+			const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+			if (idx < (int64_t)n * t) {
+				Y[idx] = d[idx % n] * X[idx];
+			}
+		}
+
 		/*!
 		* \brief values[p] = sum over the contributions k of entry p, in their order, of (Zt[first[k]] W[obs[k]]) Zt[second[k]] without
 		*		fused multiply-adds, so that the sums are those of SumContributionsSigmaIPlusZtWZ() on the CPU
@@ -736,7 +748,8 @@ namespace GPBoost {
 		int vif_rank = 0;
 		// the preconditioner: (D^-1 + W) B, which has the row pointers and column indices of B, L and L^T, the inverse diagonal,
 		//	for FITC also the n x k matrix A and the Cholesky factor of its k x k Woodbury matrix (column-major), and for 'vifdu'
-		//	the Cholesky factor of its k x k Woodbury matrix with the cross-covariance of the operator
+		//	the Cholesky factor of its k x k Woodbury matrix with the cross-covariance of the operator. A has a version of its own
+		//	since it changes only with the covariance parameters, the Woodbury matrix also with W
 		PreconditionerKind preconditioner_kind = PreconditionerKind::kNone;
 		int64_t preconditioner_version = -1;
 		DeviceBuffer D_inv_plus_W_B_values;
@@ -744,6 +757,7 @@ namespace GPBoost {
 		DeviceCsr L_t;
 		DeviceBuffer inverse_diagonal;
 		DeviceBuffer fitc_cross_cov;
+		int64_t fitc_cross_cov_version = -1;
 		DeviceBuffer fitc_chol_woodbury;
 		int fitc_rank = 0;
 		DeviceBuffer vifdu_chol_woodbury;
@@ -1017,6 +1031,24 @@ namespace GPBoost {
 				preconditioner_version = -1;
 				n = size;
 			}
+		}
+
+		/*! \brief Uploads the n_A x k matrix A of the FITC preconditioner unless 'A_version' is the version of its copy */
+		bool UploadFITCCrossCov(int n_A,
+			const double* A,
+			int k,
+			int64_t A_version) {
+			if (A_version >= 0 && A_version == fitc_cross_cov_version) {
+				return true;
+			}
+			fitc_cross_cov_version = -1;
+			const size_t bytes = sizeof(double) * n_A * k;
+			if (!fitc_cross_cov.Allocate(bytes)) {
+				return false;
+			}
+			CUDA_CHECK(cudaMemcpyAsync(fitc_cross_cov.Get<double>(), A, bytes, cudaMemcpyHostToDevice, stream));
+			fitc_cross_cov_version = A_version;
+			return true;
 		}
 	};
 
@@ -1343,24 +1375,67 @@ namespace GPBoost {
 	bool CGDevice::SetFITCPreconditioner(const double* inverse_diagonal,
 		const double* A,
 		int k,
+		int64_t A_version,
 		const double* chol_M_W,
 		int64_t version) {
 		Impl& d = *impl_;
-		if (d.preconditioner_kind == PreconditionerKind::kFITC && version == d.preconditioner_version) {
+		if (d.preconditioner_kind == PreconditionerKind::kFITC && version == d.preconditioner_version &&
+			A_version == d.fitc_cross_cov_version) {
 			return true;
 		}
 		d.preconditioner_kind = PreconditionerKind::kFITC;
 		d.preconditioner_version = -1;
 		d.fitc_rank = k;
 		const size_t n = (size_t)d.n;
-		if (!d.inverse_diagonal.Allocate(sizeof(double) * n) || !d.fitc_cross_cov.Allocate(sizeof(double) * n * k) ||
+		if (!d.UploadFITCCrossCov(d.n, A, k, A_version) || !d.inverse_diagonal.Allocate(sizeof(double) * n) ||
 			!d.fitc_chol_woodbury.Allocate(sizeof(double) * k * k)) {
 			return false;
 		}
 		CUDA_CHECK(cudaMemcpyAsync(d.inverse_diagonal.Get<double>(), inverse_diagonal, sizeof(double) * n, cudaMemcpyHostToDevice, d.stream));
-		CUDA_CHECK(cudaMemcpyAsync(d.fitc_cross_cov.Get<double>(), A, sizeof(double) * n * k, cudaMemcpyHostToDevice, d.stream));
 		CUDA_CHECK(cudaMemcpyAsync(d.fitc_chol_woodbury.Get<double>(), chol_M_W, sizeof(double) * k * k, cudaMemcpyHostToDevice, d.stream));
 		d.preconditioner_version = version;
+		return true;
+	}
+
+	bool CGDevice::FITCProduct(int n,
+		const double* A,
+		int k,
+		int64_t A_version,
+		const double* d,
+		const double* X,
+		int m,
+		double* C) {
+		if (!impl_) {
+			impl_.reset(new Impl(GPUContext::Get()));
+		}
+		Impl& dev = *impl_;
+		if (!dev.UploadFITCCrossCov(n, A, k, A_version)) {
+			return false;
+		}
+		const size_t size_A = (size_t)n * k;
+		DeviceBuffer d_copy(dev.stream), D_A(dev.stream), X_copy(dev.stream), C_copy(dev.stream);
+		if (!d_copy.Allocate(sizeof(double) * n) || !D_A.Allocate(sizeof(double) * size_A) ||
+			!C_copy.Allocate(sizeof(double) * m * k)) {
+			return false;
+		}
+		CUDA_CHECK(cudaMemcpyAsync(d_copy.Get<double>(), d, sizeof(double) * n, cudaMemcpyHostToDevice, dev.stream));
+		ScaleRowsColumnMajor<<<(unsigned int)((size_A + kThreadsPerBlock - 1) / kThreadsPerBlock), kThreadsPerBlock, 0, dev.stream>>>(
+			n, k, d_copy.Get<double>(), dev.fitc_cross_cov.Get<double>(), D_A.Get<double>());
+		CUDA_CHECK(cudaGetLastError());
+		const double* X_device = dev.fitc_cross_cov.Get<double>();
+		if (X != nullptr) {
+			if (!X_copy.Allocate(sizeof(double) * n * m)) {
+				return false;
+			}
+			CUDA_CHECK(cudaMemcpyAsync(X_copy.Get<double>(), X, sizeof(double) * n * m, cudaMemcpyHostToDevice, dev.stream));
+			X_device = X_copy.Get<double>();
+		}
+		const double one = 1.;
+		const double zero = 0.;
+		CUBLAS_CHECK(cublasDgemm(dev.cublas, CUBLAS_OP_T, CUBLAS_OP_N, m, k, n, &one, X_device, n, D_A.Get<double>(), n, &zero,
+			C_copy.Get<double>(), m));
+		CUDA_CHECK(cudaMemcpyAsync(C, C_copy.Get<double>(), sizeof(double) * m * k, cudaMemcpyDeviceToHost, dev.stream));
+		CUDA_CHECK(cudaStreamSynchronize(dev.stream));
 		return true;
 	}
 

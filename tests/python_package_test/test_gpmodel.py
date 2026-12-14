@@ -144,6 +144,14 @@ def test_cuda_available_returns_a_bool():
     assert isinstance(gpb.cuda_available(), bool)
 
 
+def test_gpu_operation_counts_returns_the_counts_of_all_kinds_of_operations_and_resets_them():
+    counts = gpb.gpu_operation_counts(reset=True)
+    assert list(counts) == ["neighbor_search", "matrix_products", "triangular_solves", "sparse_cholesky",
+                            "sparse_operator_assembly", "cg", "slq"]
+    assert all(0 <= count["completed"] <= count["attempted"] for count in counts.values())
+    assert all(count["attempted"] == 0 for count in gpb.gpu_operation_counts().values())
+
+
 @pytest.mark.skipif(not gpb.cuda_available(), reason="needs a CUDA build and a CUDA device")
 @pytest.mark.parametrize("case", ["grid", "lattice_20d", "vif_residual_correlation", "vif_copies", "space_time_gneiting",
                                   "vif_space_time_gneiting", "vif_gaussian", "vif_gaussian_ard",
@@ -192,12 +200,16 @@ def test_gpu_neighbor_search_finds_the_same_neighbors(case):
         cov_pars = np.array([0.1, 1., 1., 0.5, 0.5, 1.5, 0.5, 0.5])
     y = np.sin(4 * coords[:, -1]) + rng.normal(scale=0.3, size=n + n_pred)
     results = []
+    gpb.gpu_operation_counts(reset=True)
     for GPU_use in (False, True):
         gp_model = gpb.GPModel(gp_coords=coords[:n], likelihood="gaussian", GPU_use=GPU_use, **model_args)
         nll = gp_model.neg_log_likelihood(cov_pars=cov_pars, y=y[:n])
         pred = gp_model.predict(y=y[:n], gp_coords_pred=coords[n:], cov_pars=cov_pars, predict_var=True)
         results.append(np.concatenate([[nll], pred["mu"], pred["var"]]))
     np.testing.assert_allclose(results[1], results[0], rtol=1e-8, atol=1e-10)
+    searches = gpb.gpu_operation_counts()["neighbor_search"]
+    assert searches["completed"] == searches["attempted"]
+    assert (searches["completed"] > 0) == (case not in ("grid", "space_time_gneiting"))
 
 
 @pytest.mark.parametrize("gp_approx", ["none", "fitc", "full_scale_vecchia", "vecchia"])
