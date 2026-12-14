@@ -143,7 +143,10 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                     X_pred = X_test, predict_var = TRUE, cov_pars = cov_pars_pred)
     expect_lt(sum(abs(pred$mu - pred_mu_without_GPU)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$var) - pred_var_without_GPU)),TOLERANCE_STRICT)
-    expect_gpu_operations(c("neighbor_search", "matrix_products"))
+    expect_gpu_operations("matrix_products")
+    # the CPU searches the neighbors of the first 1000 points, i.e., of all training and prediction points
+    counts <- gpb.gpu.operation.counts()
+    expect_equal(counts$attempted[counts$operation == "neighbor_search"], 0)
   })
 
   test_that("CUDA GPU with Vecchia approximation, duplicate locations, and multiple clusters ", {
@@ -225,6 +228,13 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       counts <- gpb.gpu.operation.counts()
       expect_identical(counts$completed[counts$operation == "neighbor_search"] > 0, case$on_gpu)
     }
+    # the CPU searches the neighbors of the first 1000 points, so the GPU is not used for 1000 points
+    invisible(gpb.gpu.operation.counts(reset = TRUE))
+    invisible(capture.output(gp_model <- GPModel(gp_coords = coords_lattice[1:1000, ], cov_function = "exponential",
+                                                 gp_approx = "vecchia", num_neighbors = 10, vecchia_ordering = "none",
+                                                 GPU_use = TRUE)))
+    counts <- gpb.gpu.operation.counts()
+    expect_equal(counts$attempted[counts$operation == "neighbor_search"], 0)
   })
 
   # Data for the comparisons of the GPU with the CPU: a smooth latent field and a covariate effect at n_gpu training

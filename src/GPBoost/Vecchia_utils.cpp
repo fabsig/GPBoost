@@ -1444,7 +1444,10 @@ namespace GPBoost {
 			//	faster (the k-d trees of the correlations are faster than the GPU). The GPU searches the neighbors of the points from
 			//	'first_i_GPU' on, the CPU those of the points before
 			int first_i_GPU = num_data;
-			if (GPU_use && !use_kd_tree) {
+			// the CPU searches the neighbors of the first 1000 points, which have few candidates, and the GPU is not used if there are
+			//	no later points
+			const int first_i_GPU_search = std::max(first_i, 1000);
+			if (GPU_use && !use_kd_tree && first_i_GPU_search < num_data) {
 #ifdef USE_CUDA_GP
 				vec_t cov_pars_GPU;
 				int half_integer_order = 0;
@@ -1461,8 +1464,7 @@ namespace GPBoost {
 						neighbors, dist_obs_neighbors, check_has_duplicates, has_duplicates);
 				}
 				if (score_type > 0 && !found_with_tree) {
-					// the CPU searches the neighbors of the first points, which have few candidates
-					first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
+					first_i_GPU = first_i_GPU_search;
 					const den_mat_t* coords_GPU = &coords;
 					if (coords_scaled.size() > 0) {
 						coords_GPU = &coords_scaled;
@@ -1702,13 +1704,15 @@ namespace GPBoost {
 			const int first_i = (start_at <= num_neighbors) ? (num_neighbors + 1) : start_at;//The first point (first_i) for which the search is done is the point with index (num_neighbors + 1) or start_at
 			// The GPU searches the neighbors of the points from 'first_i_GPU' on, the CPU those of the points before
 			int first_i_GPU = num_data;
+			// the CPU searches the neighbors of the first 1000 points, which have few candidates, and the GPU is not used if there are
+			//	no later points
+			const int first_i_GPU_search = std::max(first_i, 1000);
 			// The GPU compares all pairs of points, which is faster than the searches on the CPU from this number of coordinates
 			//	on (n = 10^6, RTX 4090 against 16 threads of an EPYC 9554)
 			const int min_dim_GPU_search = 12;
-			if (GPU_use && neighbor_selection == "nearest" && dim_coords >= min_dim_GPU_search) {
+			if (GPU_use && neighbor_selection == "nearest" && dim_coords >= min_dim_GPU_search && first_i_GPU_search < num_data) {
 #ifdef USE_CUDA_GP
-				// the CPU searches the neighbors of the first points, which have few candidates
-				first_i_GPU = std::max(first_i, std::min(num_data, std::max(1000, num_neighbors)));
+				first_i_GPU = first_i_GPU_search;
 				GPUOperationAttempt attempt(GPUOperation::kNeighborSearch);
 				if (find_nearest_neighbors_bruteforce_GPU(coords, num_data, first_i_GPU, end_search_at + 1, num_neighbors, 0, vec_t(), 0,
 					vec_t(), den_mat_t(), start_at, neighbors)) {
