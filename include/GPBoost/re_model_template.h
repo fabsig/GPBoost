@@ -9222,15 +9222,16 @@ namespace GPBoost {
 		*		determining separate ones. This is the case if the requested rank of the preconditioner equals the requested number of
 		*		inducing points. The numbers of inducing points of the clusters are not compared since they can be smaller than the
 		*		requested number (e.g., for a cluster with few locations) and can change when the inducing points are redetermined.
-		*		The cover tree algorithm determines the number of inducing points itself, its number is thus compared for every cluster
+		*		The cover tree algorithm determines the number of inducing points itself, its number is thus compared for every cluster.
+		*		A Vecchia approximation has no inducing points of its own, so that its preconditioner always determines separate ones
 		* \param cluster_i Index / label of the independent realization of the GP
 		*/
 		bool ReuseIndPointsForPreconditioner(data_size_t cluster_i) const {
-			if (gp_approx_ == "full_scale_tapering" || ind_points_selection_ == "space_time_kmeans++") {
-				return(true);
-			}
 			if (gp_approx_ == "vecchia") {
 				return(false);
+			}
+			if (gp_approx_ == "full_scale_tapering" || ind_points_selection_ == "space_time_kmeans++") {
+				return(true);
 			}
 			if (ind_points_selection_ == "cover_tree") {
 				return(fitc_piv_chol_preconditioner_rank_ == GetNumIndPointsForCluster(cluster_i));

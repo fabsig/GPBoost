@@ -815,4 +815,24 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(abs(nll_hurst("iterative", 8) - nll_hurst("cholesky")), TOLERANCE_ITERATIVE)
   })
 
+  test_that("Vecchia-Laplace approximation with the 'fitc' preconditioner and 'space_time_kmeans++' ", {
+    # 'space_time_kmeans++' was taken to mean that the preconditioner uses the inducing points of the model, which a Vecchia
+    # approximation does not have, and the calculation crashed. The preconditioner selects its inducing points with
+    # kmeans++, as for ind_points_selection = 'kmeans++'
+    n_st <- 100
+    coords_st <- cbind(rep(1:10, each = 10) / 10, sim_rand_unif(n = n_st, init_c = 0.2875))
+    y_st <- as.numeric(sim_rand_unif(n = n_st, init_c = 0.5193) < 0.5)
+    nll_st <- function(ind_points_selection) {
+      capture.output( gp_model <- GPModel(gp_coords = coords_st, cov_function = "matern", cov_fct_shape = 1.5,
+                                          likelihood = "bernoulli_logit", gp_approx = "vecchia", num_neighbors = 10,
+                                          vecchia_ordering = "none", matrix_inversion_method = "iterative",
+                                          ind_points_selection = ind_points_selection), file='NUL')
+      gp_model$set_optim_params(params = list(cg_preconditioner_type = "fitc", fitc_piv_chol_preconditioner_rank = 20))
+      gp_model$neg_log_likelihood(cov_pars = c(1, 0.2), y = y_st)
+    }
+    nll_space_time <- nll_st("space_time_kmeans++")
+    expect_true(is.finite(nll_space_time))
+    expect_lt(abs(nll_space_time - nll_st("kmeans++")), TOLERANCE_STRICT)
+  })
+
 }
