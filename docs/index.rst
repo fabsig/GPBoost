@@ -22,6 +22,7 @@ Documentation of GPBoost
    Python and R Examples <Examples>
    C API <C-API>
    Computational efficiency <Computational_efficiency>
+   Neighbor searches of Vecchia and VIF approximations <Vecchia_neighbor_searches>
 
 .. toctree::
    :hidden:

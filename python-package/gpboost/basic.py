@@ -5975,7 +5975,17 @@ class GPModel(object):
 
                     - "full_scale_vecchia": 
                     
-                        Vecchia-inducing points full-scale (VIF) approximation; see Gyger, Furrer, and Sigrist (2026, JMLR) for more details 
+                        Vecchia-inducing points full-scale (VIF) approximation; see Gyger, Furrer, and Sigrist (2026, JMLR) for more details.
+                        gp_approx = "vif" is an alias. By default, the neighbors of the Vecchia part are the nearest points in
+                        Euclidean distance, except for "matern_space_time", "matern_space_time_estimate_shape",
+                        "matern_ard", "gaussian_ard", and "matern_ard_estimate_shape", for which they are the points with
+                        the largest absolute correlations and are redetermined during parameter estimation.
+                        gp_approx = "vif_correlation_based" selects the points with the largest absolute correlations of
+                        the residual process, i.e., of the Gaussian process minus its predictive process approximation
+                        given the inducing points, for all covariance functions. These neighbors are also redetermined
+                        during parameter estimation. gp_approx = "vif_correlation_based" can be more accurate. For large data,
+                        however, its neighbor searches can take much longer, since their time can grow quadratically with the
+                        number of data points, depending on the covariance parameters and the inducing points.
                     
                     - "tapering":
 
