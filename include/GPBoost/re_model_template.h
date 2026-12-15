@@ -221,7 +221,8 @@ namespace GPBoost {
 						vecchia_neighbor_selection_ = "correlation";
 					}
 				}
-				if (cov_fct_strg == "space_time_gneiting" || cov_fct_strg == "space_time_gneiting_powexp" || cov_fct_strg.rfind("ar1_mf_", 0) == 0) {
+				if (cov_fct_strg == "space_time_gneiting" || cov_fct_strg == "space_time_gneiting_powered_exponential" ||
+					cov_fct_strg.rfind("ar1_mf_", 0) == 0) {
 					if (gp_approx_ == "vecchia") {
 						vecchia_neighbor_selection_ = "correlation";//default is correlation-based neighbor search
 					}
@@ -3273,7 +3274,7 @@ namespace GPBoost {
 		*		logarithm of the covariance parameters (on the transformed scale, see 'TransformCovPars'), but not of those that are not
 		*		estimated: these keep their values, which can thus also be zero, infinite, or negative on the transformed scale (e.g.,
 		*		beta = 0 or 1, alpha = 1, or a smoothness nu >= 'MAX_ESTIMATED_MATERN_SHAPE' of the 'space_time_gneiting' covariance
-		*		function), where the logarithm is not finite or not defined
+		*		function and gamma = 1 of 'space_time_gneiting_powered_exponential'), where the logarithm is not finite or not defined
 		* \param cov_pars_fixed Covariance parameters from which the values of the parameters that are not estimated are taken
 		* \param first_par Index of the first covariance parameter that is set (1 if the error variance is profiled out, else 0)
 		* \param[out] cov_pars Covariance parameters (possibly followed by auxiliary parameters, which are not changed)
@@ -10218,8 +10219,8 @@ namespace GPBoost {
 
 		/*!
 		* \brief Cap the covariance parameters to the range that the components use when the parameters are set and an estimated
-		*		smoothness parameter at its upper bound. The optimizers do not know such bounds (e.g., alpha and beta <= 1 for
-		*		'space_time_gneiting'), and the returned estimates should be the values that have been used
+		*		smoothness parameter at its upper bound. The optimizers do not know such bounds (e.g., 'MAX_ESTIMATED_MATERN_SHAPE' for
+		*		an estimated Matern smoothness), and the returned estimates should be the values that have been used
 		* \param[out] cov_pars Covariance parameters (on transformed scale)
 		* \param initial_values If true, cov_pars are the initial values of an estimation (see 'CovFunction::CapPars()')
 		*/

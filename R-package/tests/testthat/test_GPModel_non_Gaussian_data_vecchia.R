@@ -585,19 +585,25 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     num_unique <- n / 4
     coords_ST_multiple <- cbind(rep((1:num_unique) / num_unique, 4), coords_multiple)
     cov_pars_gneiting <- c(1, 10, 10, 0.5, 1.5, 0.5, 1)
+    # gamma = 0.7 in place of nu
+    cov_pars_gneiting_all <- list(space_time_gneiting = cov_pars_gneiting,
+                                  space_time_gneiting_powered_exponential = replace(cov_pars_gneiting, 5, 0.7))
     cov_pars_exp <- c(1, 0.1)
     nll_model <- function(y, cov_pars, ...) {
       capture.output( gp_model <- GPModel(likelihood = "bernoulli_probit", ...), file='NUL')
       capture.output( nll <- gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y), file='NUL')
       nll
     }
-    # 'space_time_gneiting', for which the neighbors are selected based on correlations by default
-    nll_exact <- nll_model(y_multiple, cov_pars_gneiting, gp_coords = coords_ST_multiple, cov_function = "space_time_gneiting")
-    for (approx in c("vecchia", "vecchia_euclidean")) {
-      nll <- nll_model(y_multiple, cov_pars_gneiting, gp_coords = coords_ST_multiple, cov_function = "space_time_gneiting",
-                       gp_approx = approx, num_neighbors = num_unique - 1, vecchia_ordering = "none",
-                       matrix_inversion_method = "cholesky")
-      expect_lt(abs(nll - nll_exact), TOLERANCE_STRICT_LOWER)
+    # The Gneiting covariance functions, for which the neighbors are selected based on correlations by default
+    for (cov_function in names(cov_pars_gneiting_all)) {
+      nll_exact <- nll_model(y_multiple, cov_pars_gneiting_all[[cov_function]], gp_coords = coords_ST_multiple,
+                             cov_function = cov_function)
+      for (approx in c("vecchia", "vecchia_euclidean")) {
+        nll <- nll_model(y_multiple, cov_pars_gneiting_all[[cov_function]], gp_coords = coords_ST_multiple,
+                         cov_function = cov_function, gp_approx = approx, num_neighbors = num_unique - 1,
+                         vecchia_ordering = "none", matrix_inversion_method = "cholesky")
+        expect_lt(abs(nll - nll_exact), TOLERANCE_STRICT_LOWER)
+      }
     }
     # Correlation-based neighbors for an isotropic covariance function
     nll_exact <- nll_model(y_multiple, cov_pars_exp, gp_coords = coords_multiple, cov_function = "exponential")
@@ -617,12 +623,14 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                        matrix_inversion_method = "cholesky")
       expect_lt(abs(nll - nll_exact), TOLERANCE_STRICT_LOWER)
     }
-    nll_exact <- nll_model(y_multiple, cov_pars_gneiting, gp_coords = coords_ST_clus, cov_function = "space_time_gneiting",
-                           cluster_ids = cluster_ids_dup)
-    nll <- nll_model(y_multiple, cov_pars_gneiting, gp_coords = coords_ST_clus, cov_function = "space_time_gneiting",
-                     cluster_ids = cluster_ids_dup, gp_approx = "vecchia", num_neighbors = 49, vecchia_ordering = "none",
-                     matrix_inversion_method = "cholesky")
-    expect_lt(abs(nll - nll_exact), TOLERANCE_STRICT_LOWER)
+    for (cov_function in names(cov_pars_gneiting_all)) {
+      nll_exact <- nll_model(y_multiple, cov_pars_gneiting_all[[cov_function]], gp_coords = coords_ST_clus,
+                             cov_function = cov_function, cluster_ids = cluster_ids_dup)
+      nll <- nll_model(y_multiple, cov_pars_gneiting_all[[cov_function]], gp_coords = coords_ST_clus,
+                       cov_function = cov_function, cluster_ids = cluster_ids_dup, gp_approx = "vecchia", num_neighbors = 49,
+                       vecchia_ordering = "none", matrix_inversion_method = "cholesky")
+      expect_lt(abs(nll - nll_exact), TOLERANCE_STRICT_LOWER)
+    }
     # Predictions for a new cluster with duplicate locations
     coords_pred <- rbind(coords[1:10, ], coords[1:5, ])
     capture.output( gp_model_exact <- GPModel(gp_coords = coords_multiple[1:50, ], cov_function = "exponential",
@@ -667,6 +675,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
            gp_coords_pred = coords_ST_pred, cov_pars = c(1,0.2,0.1)),
       list(model = list(gp_coords = coords_ST, cov_function = "space_time_gneiting"), approx = list(gp_approx = "vecchia"),
            gp_coords_pred = coords_ST_pred, cov_pars = c(1,10,10,0.5,1.5,0.5,1)),
+      list(model = list(gp_coords = coords_ST, cov_function = "space_time_gneiting_powered_exponential"),
+           approx = list(gp_approx = "vecchia"), gp_coords_pred = coords_ST_pred, cov_pars = c(1,10,10,0.5,0.7,0.5,1)),
       list(model = list(gp_coords = coords, cov_function = "exponential"),
            approx = list(gp_approx = "vif_correlation_based", num_ind_points = 10),
            gp_coords_pred = coords_pred, cov_pars = c(1,0.1))

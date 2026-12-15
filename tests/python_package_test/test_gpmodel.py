@@ -283,7 +283,7 @@ def test_predict_for_a_cluster_without_observed_data(gp_approx, kwargs, determin
 
 @pytest.mark.parametrize("cov_function,kwargs,cov_pars", [
     ("space_time_gneiting", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 1.5, 0.9, 0.1]),
-    ("space_time_gneiting_powexp", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 0.7, 0.9, 0.1]),
+    ("space_time_gneiting_powered_exponential", {"ind_points_selection": "space_time_kmeans++"}, [0.1, 1., 0.5, 80., 0.5, 0.7, 0.9, 0.1]),
     ("matern", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05]),
     ("matern_ard", {"cov_fct_shape": 1.5}, [0.1, 1., 0.05, 0.1, 0.15]),
 ])

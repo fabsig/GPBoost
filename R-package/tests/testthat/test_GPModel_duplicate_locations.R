@@ -57,15 +57,18 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   # Covariance functions and neighbor searches of the Vecchia approximation. The neighbors are the nearest ones in Euclidean
   # distance (k-d tree for at most 20 coordinates, Ra and Kim otherwise), the nearest ones in the coordinates scaled by the
-  # range parameters (ARD and 'matern_space_time'), or the ones with the largest correlations ('space_time_gneiting' and
-  # 'ar1_mf_' by default, and 'vecchia_correlation_based'). The correlation-based neighbors are found with a k-d tree for
-  # 'space_time_gneiting' and 'ar1_mf_' with an isotropic base covariance and with brute force otherwise. For isotropic
+  # range parameters (ARD and 'matern_space_time'), or the ones with the largest correlations (the Gneiting covariance
+  # functions and 'ar1_mf_' by default, and 'vecchia_correlation_based'). The correlation-based neighbors are found with a
+  # k-d tree for the Gneiting covariance functions and 'ar1_mf_' with an isotropic base covariance and with brute force
+  # otherwise, e.g., for 'ar1_mf_' with a Gneiting base covariance. For isotropic
   # covariance functions, 'vecchia_correlation_based' selects the nearest neighbors in Euclidean distance. The latent
   # process of the 'linear' covariance function has rank two (the number of coordinates), and most of its conditional
   # variances in the Vecchia approximation are zero. The approximations of the latent process are then less accurate
   # numerically
   wendland_args <- list(cov_fct_taper_range = 0.5, cov_fct_taper_shape = 1)
   gneiting_pars <- c(1, 2, 5, 0.5, 1.5, 0.5, 0.5)
+  # gamma = 0.7 in place of nu
+  gneiting_powered_exponential_pars <- replace(gneiting_pars, 5, 0.7)
   vecchia_settings <- list(
     list(cov_function = "exponential", coords = "2d", cov_pars = c(1, 0.2)),
     list(cov_function = "exponential", coords = "21d", cov_pars = c(1, 0.2)),
@@ -90,12 +93,19 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars),
     list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars,
          gp_approx = "vecchia_euclidean"),
+    list(cov_function = "space_time_gneiting_powered_exponential", coords = "space_time",
+         cov_pars = gneiting_powered_exponential_pars),
+    list(cov_function = "space_time_gneiting_powered_exponential", coords = "space_time",
+         cov_pars = gneiting_powered_exponential_pars, gp_approx = "vecchia_euclidean"),
     list(cov_function = "ar1_mf_exponential", coords = "multifidelity", cov_pars = c(1, 0.2, 0.5, 0.3, 0.8)),
     list(cov_function = "ar1_mf_exponential", coords = "multifidelity", cov_pars = c(1, 0.2, 0.5, 0.3, 0.8),
          gp_approx = "vecchia_euclidean"),
     list(cov_function = "ar1_mf_matern_ard", coords = "multifidelity", cov_pars = c(1, 0.2, 0.3, 0.5, 0.3, 0.2, 0.8),
          args = list(cov_fct_shape = 1.5)),
     list(cov_function = "ar1_mf_hurst", coords = "multifidelity", cov_pars = c(1, 0.6, 0.5, 0.4, 0.8)),
+    # the first coordinate is the time
+    list(cov_function = "ar1_mf_space_time_gneiting_powered_exponential", coords = "multifidelity",
+         cov_pars = c(gneiting_powered_exponential_pars, replace(gneiting_powered_exponential_pars, 1, 0.5), 0.8)),
     list(cov_function = "exponential", coords = "2d", cov_pars = c(1, 0.2), gp_approx = "vecchia_correlation_based"),
     list(cov_function = "wendland", coords = "2d", cov_pars = 1, args = wendland_args,
          gp_approx = "vecchia_correlation_based"),
@@ -314,7 +324,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
            ind_points_selection = "kmeans++"),
       list(cov_function = "hurst", coords = "2d", cov_pars = c(1, 0.6), ind_points_selection = "kmeans++"),
       list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars,
-           ind_points_selection = "space_time_kmeans++")
+           ind_points_selection = "space_time_kmeans++"),
+      list(cov_function = "space_time_gneiting_powered_exponential", coords = "space_time",
+           cov_pars = gneiting_powered_exponential_pars, ind_points_selection = "space_time_kmeans++")
     )
     pred_types <- c("order_obs_first_cond_obs_only", "order_obs_first_cond_all")
     for (setting in vif_settings) {
@@ -377,7 +389,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
            ind_points_selection = c("kmeans++", "cover_tree", "random")),
       list(cov_function = "hurst", coords = "2d", cov_pars = c(1, 0.6), ind_points_selection = "kmeans++"),
       list(cov_function = "space_time_gneiting", coords = "space_time", cov_pars = gneiting_pars,
-           ind_points_selection = "space_time_kmeans++")
+           ind_points_selection = "space_time_kmeans++"),
+      list(cov_function = "space_time_gneiting_powered_exponential", coords = "space_time",
+           cov_pars = gneiting_powered_exponential_pars, ind_points_selection = "space_time_kmeans++")
     )
     for (setting in fitc_settings) {
       dat <- get_coords(setting$coords)

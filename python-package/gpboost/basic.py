@@ -5851,7 +5851,7 @@ class GPModel(object):
                     You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the 'params' argument in either 
                     the 'fit' function of a 'gp_model' object or the 'set_optim_params' function prior to estimation.
 
-                - "space_time_gneiting_powexp":
+                - "space_time_gneiting_powered_exponential":
 
                     Same as "space_time_gneiting", but with the powered exponential spatial correlation exp(-x^(2 * gamma)),
                     0 < gamma <= 1, in place of the Matern correlation: C(h, u) = sigma2 / psi(u)^(delta + beta * d / 2) *
@@ -5976,9 +5976,9 @@ class GPModel(object):
 
                         Vecchia approximation; see Sigrist (2022, JMLR) for more details.
                         For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard",
-                        "matern_ard_estimate_shape", "space_time_gneiting", "space_time_gneiting_powexp", and "ar1_mf_<base>",
-                        neighbors are the points with the largest absolute correlations and are redetermined during parameter
-                        estimation. For "space_time_gneiting", "space_time_gneiting_powexp", and "ar1_mf_<base>",
+                        "matern_ard_estimate_shape", "space_time_gneiting", "space_time_gneiting_powered_exponential", and
+                        "ar1_mf_<base>", neighbors are the points with the largest absolute correlations and are redetermined during
+                        parameter estimation. For "space_time_gneiting", "space_time_gneiting_powered_exponential", and "ar1_mf_<base>",
                         gp_approx = "vecchia_euclidean" selects the nearest neighbors in Euclidean distance instead.
 
                     - "full_scale_vecchia": 
@@ -6595,6 +6595,8 @@ class GPModel(object):
                 dim_spatial = self.dim_coords - 1
                 if base_cov_function == "space_time_gneiting":
                     base_names = ["sigma2", "a", "c", "alpha", "nu", "beta", "delta"]
+                elif base_cov_function == "space_time_gneiting_powered_exponential":
+                    base_names = ["sigma2", "a", "c", "alpha", "gamma", "beta", "delta"]
                 elif base_cov_function in ("matern_space_time", "exponential_space_time",
                                            "matern_estimate_shape"):
                     base_names = ["GP_var", "GP_range_time", "GP_range_space"] if "space_time" in base_cov_function \
@@ -6620,7 +6622,7 @@ class GPModel(object):
                 )
             elif self.cov_function == "space_time_gneiting":
                 self.cov_par_names.extend(["sigma2", "a", "c", "alpha", "nu", "beta", "delta"])
-            elif self.cov_function == "space_time_gneiting_powexp":
+            elif self.cov_function == "space_time_gneiting_powered_exponential":
                 self.cov_par_names.extend(["sigma2", "a", "c", "alpha", "gamma", "beta", "delta"])
             elif self.cov_function == "matern_space_time" or self.cov_function == "exponential_space_time":
                 self.cov_par_names.extend(["GP_var", "GP_range_time", "GP_range_space"])
@@ -6657,7 +6659,7 @@ class GPModel(object):
                     raise ValueError("Incorrect number of data points in gp_rand_coef_data")
                 self.num_gp_rand_coef = self.gp_rand_coef_data.shape[1]
                 gp_rand_coef_data_c, _, _ = c_float_array(self.gp_rand_coef_data.flatten(order='F'))
-                if self.cov_function in ("space_time_gneiting", "space_time_gneiting_powexp"):
+                if self.cov_function in ("space_time_gneiting", "space_time_gneiting_powered_exponential"):
                     raise ValueError("The '%s' covariance function does currently not support random coefficients" % self.cov_function)
                 # The covariance parameters of a random coefficient GP have the name of the random
                 #   coefficient followed by the same suffixes as the ones of the corresponding intercept GP
@@ -6831,7 +6833,7 @@ class GPModel(object):
         if self.cov_function.startswith("ar1_mf_"):
             base_cov_function = self.cov_function[len("ar1_mf_"):]
             dim_spatial = self.dim_coords - 1
-            if base_cov_function == "space_time_gneiting":
+            if base_cov_function in ("space_time_gneiting", "space_time_gneiting_powered_exponential"):
                 num_par_base = 7
             elif base_cov_function in ("matern_space_time", "exponential_space_time",
                                        "matern_estimate_shape"):
@@ -6848,7 +6850,7 @@ class GPModel(object):
             else:
                 num_par_base = 2
             num_par_per_GP = 2 * num_par_base + 1
-        elif self.cov_function in ("space_time_gneiting", "space_time_gneiting_powexp"):
+        elif self.cov_function in ("space_time_gneiting", "space_time_gneiting_powered_exponential"):
             num_par_per_GP = 7
         elif self.cov_function == "matern_space_time" or self.cov_function == "exponential_space_time" or \
             self.cov_function == "matern_estimate_shape":
