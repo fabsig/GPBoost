@@ -200,7 +200,9 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
       gp_model$set_optim_params(params = list(optimizer_cov = "lbfgs", init_cov_pars = c(0.01, 0.01, 0.3, 60, 1, 0.3, 1.5),
                                               estimate_cov_par_index = c(1, 0, 0, 0, 1, 1, 1)))
       output <- capture.output( bst <- gpboost(data = X, label = y, gp_model = gp_model, nrounds = 3, verbose = 0) )
-      expect_equal(unname(gp_model$get_cov_pars()["GP_rand_coef_nb_1_smoothness"]), 100)
+      # The estimated smoothness reaches the upper bound in the first iteration, which the warning shows. Its value after
+      #   the last iteration is not checked, since it changes between the iterations and the platforms (100, 14.6, 100
+      #   with MSVC on Windows, and 0.118 after the third iteration with OpenBLAS on an AMD CPU)
       expect_equal(sum(grepl("smoothness parameter is very large", output)), 1)
       expect_equal(sum(grepl("upper bound 100", output)), 1)
     })
