@@ -420,8 +420,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     #   degenerate solution (precision parameter of about 1, 'u' of about 0, and a negative log-likelihood of several
     #   hundreds instead of -50). With fixed auxiliary parameters, the covariance parameter and the predictions vary by
     #   at most 0.003 across numbers of threads and compilers
-    gp_model$set_optim_params(params=modifyList(OPTIM_PARAMS_BFGS, list(delta_rel_conv = 1e-10, estimate_aux_pars = FALSE,
-                                                                     init_aux_pars = c(22.879799528, 0.168605624))))
+    params_fixed_aux_pars <- modifyList(OPTIM_PARAMS_BFGS, list(delta_rel_conv = 1e-10, estimate_aux_pars = FALSE,
+                                                               init_aux_pars = c(22.879799528, 0.168605624)))
+    gp_model$set_optim_params(params=params_fixed_aux_pars)
     bst <- gpboost(data = dtrain, gp_model = gp_model,
                    nrounds = 30, learning_rate = 0.1, max_depth = 6,
                    min_data_in_leaf = 5, verbose = 0, deterministic = TRUE)
@@ -435,16 +436,20 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(sum(abs(tail(pred$response_var, n=4)-expected_var)), relax_tolerance(0.002, expected_var))
 
     # cv function
+    # Note: the auxiliary parameters are fixed for the same reason as in the GPBoost algorithm above. When they are
+    #   estimated, the validation scores depend on the number of threads and the compiler: with Rtools on Windows, for
+    #   instance, the best iteration is 3 with a score of -0.18 for 2 threads, and between 7 and 10 with a score of
+    #   about -0.31 for other numbers of threads. With fixed auxiliary parameters, the best iteration is 5 or 6 and the
+    #   best score between -0.399 and -0.387 for 1 to 16 threads with MSVC and with Rtools
     dtrain <- gpb.Dataset(data = X, label = y)
     gp_model <- GPModel(group_data = group, likelihood = likelihood, matrix_inversion_method = "cholesky")
+    gp_model$set_optim_params(params=params_fixed_aux_pars)
     output <- capture.output( cvbst <- gpb.cv(params = params_cv, data = dtrain, gp_model = gp_model,
                                               nrounds = 100, early_stopping_rounds = 5,
                                               use_gp_model_for_validation = TRUE, folds = folds, verbose = 0,
                                               deterministic = TRUE) )
-    expect_lte(cvbst$best_score,-0.309881596335*0.5)
-    expect_gte(cvbst$best_score,-0.309881596335*2)
-    # Note: which iteration is selected here depends on validation scores that differ in the last digits between
-    #   runs with different numbers of OpenMP threads, so only a range is checked
+    expect_lte(cvbst$best_score,-0.39*0.5)
+    expect_gte(cvbst$best_score,-0.39*2)
     expect_lte(cvbst$best_iter, 10)
     expect_gte(cvbst$best_iter, 4)
 

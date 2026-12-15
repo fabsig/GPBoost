@@ -410,7 +410,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       if(inv_method == "iterative"){
         tolerance_loc <- TOLERANCE_ITERATIVE
       } else{
-        tolerance_loc <- TOLERANCE_STRICT
+        # 1.02e-6 has been measured for the covariance parameters with the CRAN package compiled with
+        #   gcc on Linux
+        tolerance_loc <- relax_tolerance_strict(TOLERANCE_STRICT)
       }
       nsim_var_pred <- 10000
       # Evaluate negative log-likelihood
