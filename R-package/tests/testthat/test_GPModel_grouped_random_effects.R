@@ -244,6 +244,12 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_equal(gp_model$get_num_optim_iter(), gp_model_no_offset$get_num_optim_iter())
     expect_lt(sum(abs(pred$mu-pred_no_offset$mu)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$cov)-as.vector(pred_no_offset$cov))),TOLERANCE_STRICT)
+    # A fit without an offset replaces the offset of a previous fit. The predictions used the previous offset
+    fit(gp_model, y = y, params = params)
+    pred <- predict(gp_model, group_data_pred = group_test, cov_pars = cov_pars_pred, predict_cov_mat = TRUE)
+    expect_lt(sum(abs(pred$mu-pred_no_offset$mu)),TOLERANCE_STRICT)
+    expect_lt(sum(abs(as.vector(pred$cov)-as.vector(pred_no_offset$cov))),TOLERANCE_STRICT)
+    expect_false(gp_model$model_to_list()$has_offset)
   })
   
   test_that("Predictive covariance matrices of a single grouped random effect with repeated groups and weights ", {

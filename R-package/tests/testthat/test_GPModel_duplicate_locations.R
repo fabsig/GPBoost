@@ -418,6 +418,59 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     }
   })
 
+  test_that("FITC approximations with duplicate locations in one of several clusters ", {
+    # The full-scale tapering approximation with a tiny taper range that replaces the FITC approximation for a Gaussian
+    # likelihood and duplicate locations is used for all clusters, also for those without duplicate locations, and the
+    # taper range given by the user is not used. A cluster that is constructed before the replacement had no residual
+    # component of the full-scale tapering approximation, and the calculations crashed
+    cov_pars <- c(nugget, 1, 0.2)
+    y_unique <- 0.7 * b_unique + 0.3 * qnorm(sim_rand_unif(n = n_unique, init_c = 0.66))
+    # Prediction points in both clusters and in a new cluster
+    coords_pred <- rbind(locations[c(1, 5), ], locations_new)
+    cluster_ids_pred <- c(1, 2, 1, 3, 3)
+    for (cluster_with_duplicates in 1:2) {
+      label <- paste("duplicate locations in cluster", cluster_with_duplicates)
+      if (cluster_with_duplicates == 1) {
+        coords_cl <- rbind(locations[ind_location, ], locations)
+        y_cl <- c(y_gauss, y_unique)
+        cluster_ids_cl <- rep(1:2, c(n, n_unique))
+      } else {
+        coords_cl <- rbind(locations, locations[ind_location, ])
+        y_cl <- c(y_unique, y_gauss)
+        cluster_ids_cl <- rep(1:2, c(n_unique, n))
+      }
+      model_args <- list(cov_function = "exponential", num_ind_points = 10, ind_points_selection = "random",
+                         matrix_inversion_method = "cholesky")
+      nll_and_pred <- function(gp_approx, cov_fct_taper_range) {
+        capture.output( gp_model <- do.call(GPModel, c(list(gp_coords = coords_cl, cluster_ids = cluster_ids_cl,
+                                                            gp_approx = gp_approx,
+                                                            cov_fct_taper_range = cov_fct_taper_range), model_args)),
+                        file='NUL')
+        list(nll = gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y_cl),
+             pred = predict(gp_model, y = y_cl, gp_coords_pred = coords_pred, cluster_ids_pred = cluster_ids_pred,
+                            cov_pars = cov_pars, predict_var = TRUE))
+      }
+      res_fsa <- nll_and_pred("full_scale_tapering", 1e-8)
+      for (cov_fct_taper_range in c(1e-8, 1)) {
+        res <- nll_and_pred("fitc", cov_fct_taper_range)
+        expect_lt(abs(res$nll - res_fsa$nll), TOLERANCE_EXACT, label = label)
+        expect_lt(max(abs(res$pred$mu - res_fsa$pred$mu)), TOLERANCE_EXACT, label = label)
+        expect_lt(max(abs(res$pred$var - res_fsa$pred$var)), TOLERANCE_EXACT, label = label)
+      }
+      # The same holds when the data of a model without duplicate locations is replaced by the data with duplicates
+      capture.output( gp_model <- do.call(fitGPModel, c(list(gp_coords = rbind(locations, locations),
+                                                             cluster_ids = rep(1:2, each = n_unique),
+                                                             y = c(y_unique, y_unique), gp_approx = "fitc",
+                                                             params = list(maxit = 0, init_cov_pars = cov_pars)),
+                                                        model_args)), file='NUL')
+      capture.output( gp_model$set_conditioning_data(y = y_cl, gp_coords = coords_cl, cluster_ids = cluster_ids_cl),
+                      file='NUL')
+      pred <- predict(gp_model, gp_coords_pred = coords_pred, cluster_ids_pred = cluster_ids_pred, predict_var = TRUE)
+      expect_lt(max(abs(pred$mu - res_fsa$pred$mu)), TOLERANCE_EXACT, label = label)
+      expect_lt(max(abs(pred$var - res_fsa$pred$var)), TOLERANCE_EXACT, label = label)
+    }
+  })
+
   test_that("Tapering and full-scale tapering approximations with duplicate locations ", {
     # The tapered covariance of duplicate locations is not zero although their distance is. A very large taper range
     # gives practically the model without an approximation

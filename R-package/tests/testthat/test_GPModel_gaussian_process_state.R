@@ -203,6 +203,93 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   })
 
+  test_that("Likelihood evaluations and predictions with given parameters do not depend on earlier ones ", {
+
+    # The 'kmeans++' algorithm determines the inducing points of a covariance function with range parameters for
+    # different coordinates in the coordinates scaled by the range parameters. For a likelihood evaluation or a
+    # prediction with given parameters, it starts from the inducing points of the last estimation and not from those of
+    # an earlier evaluation. The space-time grid of 'space_time_kmeans++' is not redetermined. It was scaled anew at
+    # every evaluation, so that even two evaluations with the same parameters gave different results
+    coords_st <- cbind(rep(1:10, each = 10) / 10, coords)
+    y_st <- eps + xi
+    coords_pred_st <- cbind(c(0.25, 0.55, 0.95), coords[1:3, ])
+    cov_pars_A <- c(0.05, 1, 0.5, 0.2)
+    cov_pars_B <- c(0.05, 1, 0.1, 1)
+    for (gp_approx in c("fitc", "full_scale_vecchia")) {
+      for (ind_points_selection in c("kmeans++", "space_time_kmeans++")) {
+        label <- paste(gp_approx, ind_points_selection)
+        args <- list(gp_coords = coords_st, cov_function = "matern_space_time", cov_fct_shape = 1.5,
+                     gp_approx = gp_approx, num_ind_points = 15, ind_points_selection = ind_points_selection)
+        if (gp_approx == "full_scale_vecchia") {
+          args <- c(args, list(num_neighbors = 10, vecchia_ordering = "none"))
+        }
+        capture.output( gp_model <- do.call(GPModel, args), file = 'NUL')
+        nll <- sapply(list(cov_pars_A, cov_pars_A, cov_pars_B, cov_pars_A),
+                      function(cov_pars) gp_model$neg_log_likelihood(cov_pars = cov_pars, y = y_st))
+        expect_lt(abs(nll[2] - nll[1]), TOLERANCE_STRICT, label = label)
+        expect_lt(abs(nll[4] - nll[1]), TOLERANCE_STRICT, label = label)
+        pred <- lapply(list(cov_pars_A, cov_pars_B, cov_pars_A),
+                       function(cov_pars) predict(gp_model, y = y_st, gp_coords_pred = coords_pred_st,
+                                                  cov_pars = cov_pars, predict_var = TRUE))
+        expect_lt(max(abs(pred[[3]]$mu - pred[[1]]$mu)), TOLERANCE_STRICT, label = label)
+        expect_lt(max(abs(pred[[3]]$var - pred[[1]]$var)), TOLERANCE_STRICT, label = label)
+      }
+    }
+
+  })
+
+  test_that("Randomly selected inducing points are the same after an estimation, for given parameters, and after loading ", {
+
+    # Randomly selected inducing points do not depend on the scaling of the coordinates by the range parameters and are thus not
+    # redetermined. They were drawn anew during the estimation, so that the predictions of the estimated model differed from
+    # those with the estimated parameters given and from those of a loaded model
+    y_ri <- eps + xi
+    coords_pred_ri <- coords[1:5, ] + 0.01
+    capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "matern_ard", cov_fct_shape = 1.5,
+                                           gp_approx = "fitc", num_ind_points = 20, ind_points_selection = "random",
+                                           y = y_ri, params = list(maxit = 20)), file = 'NUL')
+    pred <- predict(gp_model, gp_coords_pred = coords_pred_ri, predict_var = TRUE)
+    pred_given_pars <- predict(gp_model, gp_coords_pred = coords_pred_ri, cov_pars = gp_model$get_cov_pars(), y = y_ri,
+                               predict_var = TRUE)
+    filename <- tempfile(fileext = ".json")
+    saveGPModel(gp_model, filename = filename)
+    capture.output( gp_model_loaded <- loadGPModel(filename = filename), file = 'NUL')
+    pred_loaded <- predict(gp_model_loaded, gp_coords_pred = coords_pred_ri, predict_var = TRUE)
+    for (pred_other in list(pred_given_pars, pred_loaded)) {
+      expect_lt(max(abs(pred_other$mu - pred$mu)), TOLERANCE_STRICT)
+      expect_lt(max(abs(pred_other$var - pred$var)), TOLERANCE_STRICT)
+    }
+
+  })
+
+  test_that("A likelihood evaluation does not change the response variable data of the model ", {
+
+    # The response variable data and the offset of a likelihood evaluation are used only for this evaluation. Later
+    # predictions and a saved model use the response variable data with which the model has been estimated
+    y_gauss_ll <- eps + xi
+    coords_pred_ll <- coords[1:5, ] + 0.01
+    for (likelihood in c("gaussian", "bernoulli_probit")) {
+      if (likelihood == "gaussian") {
+        y_ll <- y_gauss_ll
+      } else {
+        y_ll <- as.numeric(y_gauss_ll > mean(y_gauss_ll))
+      }
+      capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "exponential", likelihood = likelihood,
+                                             y = y_ll, params = OPTIM_PARAMS_BFGS), file = 'NUL')
+      cov_pars_ll <- gp_model$get_cov_pars()
+      pred <- predict(gp_model, gp_coords_pred = coords_pred_ll, predict_var = TRUE)
+      gp_model$neg_log_likelihood(cov_pars = cov_pars_ll, y = rev(y_ll))
+      if (likelihood == "gaussian") {
+        gp_model$neg_log_likelihood(cov_pars = cov_pars_ll, y = y_ll, fixed_effects = sin(1:n))
+      }
+      pred_after <- predict(gp_model, gp_coords_pred = coords_pred_ll, predict_var = TRUE)
+      expect_lt(max(abs(pred_after$mu - pred$mu)), TOLERANCE_STRICT, label = likelihood)
+      expect_lt(max(abs(pred_after$var - pred$var)), TOLERANCE_STRICT, label = likelihood)
+      expect_equal(gp_model$model_to_list()$y, y_ll, label = likelihood)
+    }
+
+  })
+
   test_that("Sampling from the prior does not change the state of a full-scale Vecchia model ", {
 
     # Prior samples of the latent process need Vecchia factors without the nugget effect. They must not

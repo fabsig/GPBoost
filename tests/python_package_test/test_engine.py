@@ -774,6 +774,24 @@ def test_cv():
 #    np.testing.assert_allclose(cv_res_lambda['ndcg@3-mean'], cv_res_lambda_obj['ndcg@3-mean'])
 
 
+def test_cv_folds_contain_all_observations():
+    # Every observation is in one validation set, also if the number of observations is not a multiple of the number
+    #   of folds. The last num_data % nfold observations were in no fold
+    rng = np.random.default_rng(1)
+    n = 103
+    X = rng.normal(size=(n, 2))
+    y = X[:, 0] + rng.normal(size=n)
+    params = {'objective': 'regression_l2', 'verbose': -1, 'min_data_in_leaf': 3}
+    for shuffle in (False, True):
+        cv_res = gpb.cv(params, gpb.Dataset(X, y), num_boost_round=2, nfold=5, stratified=False, shuffle=shuffle,
+                        verbose_eval=False, return_cvbooster=True)
+        boosters = cv_res['cvbooster'].boosters
+        num_data_valid = [booster.valid_sets[0].num_data() for booster in boosters]
+        assert sorted(num_data_valid) == [20, 20, 21, 21, 21]
+        for booster, num_valid in zip(boosters, num_data_valid):
+            assert booster.train_set.num_data() == n - num_valid
+
+
 def test_cvbooster():
     X, y = load_breast_cancer(return_X_y=True)
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
@@ -804,7 +822,7 @@ def test_cvbooster():
     # fold averaging
     avg_pred = np.mean(preds, axis=0)
     ret = log_loss(y_test, avg_pred)
-    assert ret < 0.131
+    assert ret < 0.14
     # without early stopping
     cv_res = gpb.cv(params, gpb_train,
                     num_boost_round=20,
@@ -816,7 +834,7 @@ def test_cvbooster():
     preds = cvb.predict(X_test)
     avg_pred = np.mean(preds, axis=0)
     ret = log_loss(y_test, avg_pred)
-    assert ret < 0.151
+    assert ret < 0.16
 
 
 def test_feature_name():

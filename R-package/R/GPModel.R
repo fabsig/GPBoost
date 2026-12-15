@@ -1457,8 +1457,9 @@ gpb.GPModel <- R6::R6Class(
       if (length(y) != private$num_data) {
         stop("fit.GPModel: Number of data points in ", sQuote("y"), " does not match number of data points of initialized model")
       }# end handling of y
+      # The offset of this fit replaces that of a previous fit
+      private$has_offset <- !is.null(offset)
       if (!is.null(offset)) {
-        private$has_offset <- TRUE
         self$check_format_offset_data(offset)
         if (storage.mode(offset) != "double") {
           storage.mode(offset) <- "double"
@@ -2068,11 +2069,7 @@ gpb.GPModel <- R6::R6Class(
           y <- private$y_loaded_from_file
         }
         if (is.null(cov_pars)) {
-          if (is.matrix(private$cov_pars_loaded_from_file)) {
-            cov_pars <- private$cov_pars_loaded_from_file[1,]
-          } else {
-            cov_pars <- private$cov_pars_loaded_from_file
-          }
+          cov_pars <- private$loaded_cov_pars()
         }
       }
       if(predict_cov_mat && predict_var){
@@ -2798,8 +2795,12 @@ gpb.GPModel <- R6::R6Class(
       model_list[["params"]] <- self$get_optim_params()
       model_list[["likelihood"]] <- self$get_likelihood_name()
       model_list[["likelihood_additional_param"]] <- private$likelihood_additional_param
-      model_list[["cov_pars"]] <- self$get_cov_pars()
-      model_list[["params"]][["init_cov_pars"]] <- self$get_cov_pars()
+      if (private$model_has_been_loaded_from_saved_file) {
+        model_list[["cov_pars"]] <- private$loaded_cov_pars()
+      } else {
+        model_list[["cov_pars"]] <- self$get_cov_pars()
+      }
+      model_list[["params"]][["init_cov_pars"]] <- model_list[["cov_pars"]]
       # Response data
       if (include_response_data) {
         model_list[["y"]] <- self$get_response_data()
@@ -3135,6 +3136,16 @@ gpb.GPModel <- R6::R6Class(
         }
       }
       return(list(cluster_ids = as.vector(cluster_ids), map_to_int = map_to_int))
+    },
+
+    # Covariance parameters with which a model that has been loaded from a file makes predictions. A booster sets them
+    #   to those of the iteration whose trees are used
+    loaded_cov_pars = function() {
+      # Older versions could save the standard errors in a second row
+      if (is.matrix(private$cov_pars_loaded_from_file)) {
+        return(private$cov_pars_loaded_from_file[1, ])
+      }
+      return(private$cov_pars_loaded_from_file)
     },
 
     # Cluster IDs of predictions as integers for C++, encoded with the map of the cluster IDs of the data returned by
