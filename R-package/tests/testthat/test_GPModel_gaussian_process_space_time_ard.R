@@ -808,24 +808,26 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     })
     expect_gt(abs(grad[1]), 1e-3)
     expect_lt(abs(grad[2] - grad[1]), 1e-6 * abs(grad[1]))
-    # A fixed smoothness above the upper bound of an estimated one is not changed in the estimation
-    params <- list(optimizer_cov = "lbfgs", maxit = 5, init_cov_pars = c(0.1, 1, 1, 2, 0.5, 150, 0.5, 1),
-                   estimate_cov_par_index = c(1, 1, 1, 1, 1, 0, 1, 1))
+    # A fixed smoothness above the upper bound of an estimated one and a fixed delta = 0 are not changed in the estimation
+    params <- list(optimizer_cov = "lbfgs", maxit = 5, init_cov_pars = c(0.1, 1, 1, 2, 0.5, 150, 0.5, 0),
+                   estimate_cov_par_index = c(1, 1, 1, 1, 1, 0, 1, 0))
     capture.output( gp_model <- fitGPModel(gp_coords = coords_j, cov_function = "space_time_gneiting", y = y_j,
                                            params = params), file='NUL')
-    expect_equal(as.vector(gp_model$get_cov_pars())[6], 150)
+    expect_equal(as.vector(gp_model$get_cov_pars())[c(6,8)], c(150, 0))
     # Initial values of estimated parameters on a bound are moved into the interior with a warning, since the estimation cannot
-    #   move them: alpha = 1 to 0.9, nu = 150 to 99, and beta = 0 to 0.1. From alpha = 0.999 and beta = 0.999, the estimations of
-    #   the real-world temperature data of Gyger et al. (2026b) hardly moved them, since the gradient with respect to logit(x) is
-    #   proportional to x (1 - x). One gradient descent step with a tiny learning rate shows the initial values that are used
+    #   move them: alpha = 1 to 0.9, nu = 150 to 99, beta = 0 to 0.1, and delta = 0 to 0.1. From alpha = 0.999 and beta = 0.999,
+    #   the estimations of the real-world temperature data of Gyger et al. (2026b) hardly moved them, since the gradient with
+    #   respect to logit(x) is proportional to x (1 - x), and the one with respect to log(delta) is proportional to delta. One
+    #   gradient descent step with a tiny learning rate shows the initial values that are used
     params <- list(optimizer_cov = "gradient_descent", lr_cov = 1e-12, use_nesterov_acc = FALSE, maxit = 1,
-                   init_cov_pars = c(0.1, 1, 1, 2, 1, 150, 0, 1))
+                   init_cov_pars = c(0.1, 1, 1, 2, 1, 150, 0, 0))
     out <- capture.output( gp_model <- fitGPModel(gp_coords = coords_j, cov_function = "space_time_gneiting", y = y_j,
                                                   params = params) )
     expect_true(any(grepl("initial value 1 of the estimated parameter alpha", out)))
     expect_true(any(grepl("initial value 150 of the estimated smoothness parameter nu", out)))
     expect_true(any(grepl("initial value 0 of the estimated parameter beta", out)))
-    expect_lt(sum(abs(as.vector(gp_model$get_cov_pars())[c(5,6,7)] - c(0.9, 99, 0.1))), 1e-6)
+    expect_true(any(grepl("initial value 0 of the estimated parameter delta", out)))
+    expect_lt(sum(abs(as.vector(gp_model$get_cov_pars())[c(5,6,7,8)] - c(0.9, 99, 0.1, 0.1))), 1e-6)
   })
 
   test_that("ARD Gaussian process model with linear regression term ", {

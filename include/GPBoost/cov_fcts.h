@@ -121,12 +121,13 @@ namespace GPBoost {
 	}
 
 	/*!
-	* \brief Distance from the bound to which an initial value of an estimated alpha, beta, or gamma of the 'space_time_gneiting' and
-	*		'space_time_gneiting_powered_exponential' covariance functions on a bound is moved (see 'CovFunction::CapPars()'). The
-	*		estimation works on logit(x), and since dx / dlogit(x) = x (1 - x), the gradient with respect to logit(x) is small close to a
-	*		bound, so that the estimation can hardly move an initial value there
+	* \brief Distance from the bound to which an initial value of an estimated alpha, beta, gamma, or delta of the 'space_time_gneiting'
+	*		and 'space_time_gneiting_powered_exponential' covariance functions on a bound is moved (see 'CovFunction::CapPars()'). The
+	*		estimation works on logit(x) for alpha, beta, and gamma and on log(delta) for delta, and since dx / dlogit(x) = x (1 - x)
+	*		and d delta / dlog(delta) = delta, the gradient with respect to these is small close to a bound, so that the estimation can
+	*		hardly move an initial value there
 	*/
-	const double GNEITING_INIT_UNIT_MARGIN = 0.1;
+	const double GNEITING_INIT_BOUND_MARGIN = 0.1;
 
 	/*!
 	* \brief An estimated smoothness nu of the 'space_time_gneiting' covariance function from this value on is reported as being at its
@@ -724,12 +725,12 @@ namespace GPBoost {
 
 		/*!
 		* \brief Cap an estimated smoothness parameter of a Matern covariance function at 'MAX_ESTIMATED_MATERN_SHAPE', and move initial
-		*		values of estimated alpha, beta, and nu of 'space_time_gneiting' and of alpha, gamma, and beta of
+		*		values of estimated alpha, beta, delta, and nu of 'space_time_gneiting' and of alpha, gamma, beta, and delta of
 		*		'space_time_gneiting_powered_exponential' that are on a bound of their ranges (alpha = 1, beta = 0 or 1, gamma = 1,
-		*		nu >= 'MAX_ESTIMATED_MATERN_SHAPE') into the interior, with a warning: their internal parameters (see
-		*		'GneitingUnitParFromInternal' and 'GneitingNuFromInternal') are then zero, infinite, or negative, and the estimation, which
-		*		works on their logarithms, cannot move them. Estimates are never on a bound, so that estimations that start from earlier
-		*		estimates (e.g., in the GPBoost algorithm) are not changed
+		*		delta = 0, nu >= 'MAX_ESTIMATED_MATERN_SHAPE') into the interior, with a warning: delta or the internal parameters of the
+		*		others (see 'GneitingUnitParFromInternal' and 'GneitingNuFromInternal') are then zero, infinite, or negative, and the
+		*		estimation, which works on their logarithms, cannot move them. Estimates are never on a bound, so that estimations that
+		*		start from earlier estimates (e.g., in the GPBoost algorithm) are not changed
 		* \param pars Vector with covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is. The bound of the smoothness
 		*		applies only to an estimated smoothness and not to a fixed or explicitly given one, which can be larger
@@ -761,12 +762,18 @@ namespace GPBoost {
 						const int i = unit_par.first;
 						if (estimate_par_index[i] > 0 && (pars[i] == 0. || std::isinf(pars[i]))) {
 							const double x = GneitingUnitParFromInternal(pars[i]);
-							const double x_interior = std::min(std::max(x, GNEITING_INIT_UNIT_MARGIN), 1. - GNEITING_INIT_UNIT_MARGIN);
+							const double x_interior = std::min(std::max(x, GNEITING_INIT_BOUND_MARGIN), 1. - GNEITING_INIT_BOUND_MARGIN);
 							Log::REWarning("The initial value %g of the estimated parameter %s of the '%s' covariance function is on "
 								"a bound of its range, from which the estimation cannot move it. It is set to %g ",
 								x, unit_par.second, cov_fct_type_.c_str(), x_interior);
 							pars[i] = GneitingUnitParToInternal(x_interior);
 						}
+					}
+					if (estimate_par_index[6] > 0 && pars[6] == 0.) {//delta
+						Log::REWarning("The initial value 0 of the estimated parameter delta of the '%s' covariance function is on the "
+							"bound of its range, from which the estimation cannot move it. It is set to %g ",
+							cov_fct_type_.c_str(), GNEITING_INIT_BOUND_MARGIN);
+						pars[6] = GNEITING_INIT_BOUND_MARGIN;
 					}
 					if (cov_fct_type_ == "space_time_gneiting" && estimate_par_index[4] > 0 && (std::isinf(pars[4]) || pars[4] < 0.)) {//nu
 						Log::REWarning("The initial value %g of the estimated smoothness parameter nu of the 'space_time_gneiting' covariance function "

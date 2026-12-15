@@ -931,10 +931,9 @@ namespace GPBoost {
 		vec_t cov_pars_; //Covariance parameters on the transformed scale (except not log-transformed)
 		vec_t init_cov_pars_; //Initial values for covariance parameters on the transformed scale (except not log-transformed)
 		bool cov_pars_initialized_ = false; //This is true if InitializeCovParsIfNotDefined() has been called
-		bool covariance_matrix_has_been_factorized_ = false; //If true, the covariance matrix Psi has been factorized for the cov_pars_ (either through OptimCovPar/OptimLinRegrCoefCovPar or EvalNegLogLikelihood) and will not be factorized anew when making predictions in Predict
+		bool covariance_matrix_has_been_factorized_ = false; //If true, the covariance matrix Psi has been factorized for the cov_pars_ (by OptimCovPar/OptimLinRegrCoefCovPar or by a prediction with the saved parameters) and will not be factorized anew when making predictions in Predict
 		bool init_cov_pars_provided_ = false;
 		bool boosting_state_is_current_ = false; //See 'BoostingStateIsCurrent()'
-		bool cov_pars_have_been_provided_for_prediction_ = false; //This is true if Predict() has been called once with cov_pars_pred != nullptr (saved in order to determine whether covariance matrix needs to be factorized again or not)
 		vec_t std_dev_cov_pars_;
 		bool std_dev_cov_pars_calculated_ = false;
 		int num_cov_pars_;

@@ -4943,7 +4943,10 @@ namespace GPBoost {
 			if (sample_posterior && sample_prior) {
 				Log::REFatal("Cannot sample from prior and posterior simultaneously ");
 			}
+			// A response variable or an offset that is given for the prediction does not replace the response variable data on which
+			//	later predictions are conditioned
 			RestoreResponse restore_response(*this);
+			restore_response.SaveIfReplacedByPrediction(y_obs, fixed_effects);
 			vec_t y_zero_dummy;
 			if (sample_prior) {
 				if (predict_cov_mat || predict_var) {
@@ -5614,6 +5617,8 @@ namespace GPBoost {
 			else if (has_fixed_effects_) {
 				fixed_effects_ptr = fixed_effects_.data();
 			}
+			RestoreResponse restore_response(*this);
+			restore_response.SaveIfReplacedByPrediction(y_obs, fixed_effects);
 			SetYCalcCovCalcYAuxForPred(cov_pars, coef, y_obs, calc_cov_factor, fixed_effects_ptr, true, false);
 			// Loop over different clusters to calculate predictions
 			for (const auto& cluster_i : unique_clusters_) {
@@ -6057,6 +6062,18 @@ namespace GPBoost {
 						GetForCluster(re_comps_vecchia_, unique_clusters_[0], 0)[0]->FindInitCovPar(rng_, pars, init_marg_var);
 					}
 					else if (gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering") {
+						// the initial range parameters are calculated from the distances among the inducing points
+						if (num_par_j > 1 && GetNumIndPointsForCluster(unique_clusters_[0]) < 2) {
+							if (ind_points_selection_ == "cover_tree") {
+								Log::REFatal("Cannot find initial values for the range parameters since the cover tree finds only one inducing point "
+									"for 'cover_tree_radius' = %g. Choose a smaller 'cover_tree_radius' or specify initial values ('init_cov_pars') ",
+									cover_tree_radius_);
+							}
+							else {
+								Log::REFatal("Cannot find initial values for the range parameters from only one inducing point. "
+									"Choose more inducing points ('num_ind_points') or specify initial values ('init_cov_pars') ");
+							}
+						}
 						GetForCluster(re_comps_ip_, unique_clusters_[0], 0)[j]->FindInitCovPar(rng_, pars, init_marg_var);
 					}
 					else {
@@ -6284,6 +6301,9 @@ namespace GPBoost {
 			// redetermine inducing points
 			if (redetermine_inducing_points_) {				
 				if (gp_approx_ == "full_scale_vecchia" || gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering") {
+					// The random number generator of the cover tree is seeded for every redetermination, so that its inducing points
+					//	depend only on the parameters and agree for an estimation and a later evaluation with the same parameters
+					RNG_t rng_cover_tree(seed_rng_);
 					for (const auto& cluster_i : unique_clusters_) {
 						int num_ind_points = GetNumIndPointsForCluster(cluster_i);
 						std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_ip_cluster_i;
@@ -6313,7 +6333,7 @@ namespace GPBoost {
 							den_mat_t gp_coords_ip_mat;
 							if (ind_points_selection_ == "cover_tree") {
 								Log::REDebug("Starting cover tree algorithm for determining inducing points ");
-								CoverTree(gp_coords_all_unique, cover_tree_radius_, rng_, gp_coords_ip_mat);
+								CoverTree(gp_coords_all_unique, cover_tree_radius_, rng_cover_tree, gp_coords_ip_mat);
 								Log::REDebug("Inducing points have been determined ");
 								num_ind_points = (int)gp_coords_ip_mat.rows();
 							}
@@ -6369,6 +6389,7 @@ namespace GPBoost {
 					if (gp_approx_ == "fitc" || ((gp_approx_ == "vecchia" || gp_approx_ == "full_scale_vecchia") && (gauss_likelihood_ && !vecchia_latent_approx_gaussian_))) {
 						Log::REFatal("'iterative' methods are not implemented for gp_approx = '%s' and the chosen likelihood ", gp_approx_.c_str());
 					}
+					RNG_t rng_cover_tree(seed_rng_);//see above
 					for (const auto& cluster_i : unique_clusters_) {
 						if (ReuseIndPointsForPreconditioner(cluster_i)) {
 							re_comps_ip_preconditioner_[cluster_i][0] = re_comps_ip_[cluster_i][0];
@@ -6417,7 +6438,7 @@ namespace GPBoost {
 							den_mat_t gp_coords_ip_mat;
 							if (ind_points_selection_ == "cover_tree") {
 								Log::REDebug("Starting cover tree algorithm for determining inducing points ");
-								CoverTree(gp_coords_all_unique, cover_tree_radius_, rng_, gp_coords_ip_mat);
+								CoverTree(gp_coords_all_unique, cover_tree_radius_, rng_cover_tree, gp_coords_ip_mat);
 								Log::REDebug("Inducing points have been determined ");
 								num_ind_points = (int)gp_coords_ip_mat.rows();
 							}
@@ -7400,6 +7421,24 @@ namespace GPBoost {
 				y_has_been_set = model.y_has_been_set_;
 				y_aux_has_been_calculated = model.y_aux_has_been_calculated_;
 				active = true;
+			}
+			/*!
+			* \brief Calls 'Save()' if a response variable or, for a Gaussian likelihood, an offset that is given for a prediction
+			*		would replace the response variable data of the model. A model without response variable data keeps the given one
+			*/
+			void SaveIfReplacedByPrediction(const double* y_obs,
+				const double* fixed_effects) {
+				if (!model.y_has_been_set_) {
+					return;
+				}
+				if (model.gauss_likelihood_) {
+					if (y_obs != nullptr || fixed_effects != nullptr) {
+						Save();
+					}
+				}
+				else if (y_obs != nullptr && model.NonGaussResponseDiffersFromStored(y_obs)) {
+					Save();
+				}
 			}
 			~RestoreResponse() {
 				if (active) {

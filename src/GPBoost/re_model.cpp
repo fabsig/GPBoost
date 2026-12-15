@@ -1404,7 +1404,8 @@ namespace GPBoost {
 			else {
 				re_model_den_->TransformCovPars(cov_pars_pred_orig, cov_pars_pred_trans);
 			}
-			cov_pars_have_been_provided_for_prediction_ = true;
+			// The prediction can replace the factorization for the saved covariance parameters
+			covariance_matrix_has_been_factorized_ = false;
 		}//end if cov_pars_pred != nullptr
 		else {// use saved cov_pars
 			if (!cov_pars_initialized_) {
@@ -1415,14 +1416,13 @@ namespace GPBoost {
 			cov_pars_pred_trans = cov_pars_;
 			if (GaussLikelihood()) {
 				// We don't factorize the covariance matrix for Gaussian data in case this has already been done (e.g. at the end of the estimation)
-				// If cov_pars_have_been_provided_for_prediction_, we redo the factorization since the saved factorization will likely not correspond to the parameters in cov_pars_
 				// For non-Gaussian, we always calculate the Laplace approximation to guarantee that all calls to predict() return the same values
 				//	Otherwise, there can be (very) small difference between (i) calculating predictions using an estimated a model and
 				//	(ii) loading / initializing an empty a model, providing the same covariance paramters, and thus recalculating the mode.
 				//	This is due to very small differences in the mode which are found differently: for an estimated model, the mode has been iteratively found during the estimation,
 				//	in particular, in the last optimization round the mode has been initialized at the previous value,
 				//	where as when the covariance parameters are provided here, the mode is found using these parameters but initilized from 0.
-				calc_cov_factor = !covariance_matrix_has_been_factorized_ || cov_pars_have_been_provided_for_prediction_;
+				calc_cov_factor = !covariance_matrix_has_been_factorized_;
 			}
 		}// end use saved cov_pars
 		if (has_covariates_) {
@@ -1565,7 +1565,7 @@ namespace GPBoost {
 			else {
 				re_model_den_->TransformCovPars(cov_pars_pred_orig, cov_pars_pred_trans);
 			}
-			cov_pars_have_been_provided_for_prediction_ = true;
+			covariance_matrix_has_been_factorized_ = false;
 		}//end if cov_pars_pred != nullptr
 		else {// use saved cov_pars
 			if (!cov_pars_initialized_) {
@@ -1573,9 +1573,7 @@ namespace GPBoost {
 			}
 			cov_pars_pred_trans = cov_pars_;
 			if (GaussLikelihood()) {
-				// If cov_pars_have_been_provided_for_prediction_, we redo the factorization since the saved factorization
-				//	will likely not correspond to the parameters in cov_pars_, see the comment in 'Predict'
-				calc_cov_factor = !covariance_matrix_has_been_factorized_ || cov_pars_have_been_provided_for_prediction_;
+				calc_cov_factor = !covariance_matrix_has_been_factorized_;
 			}
 		}// end use saved cov_pars
 		if (has_covariates_) {

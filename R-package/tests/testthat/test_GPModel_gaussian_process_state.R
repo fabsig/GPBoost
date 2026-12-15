@@ -290,6 +290,61 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
   })
 
+  test_that("A response variable or an offset given for a prediction does not change later predictions ", {
+
+    # The response variable data and the offset of a prediction are used only for this prediction. They replaced the
+    # response variable data of the model, so that later predictions and a saved model used them
+    y_gauss_po <- eps + xi
+    coords_pred_po <- coords[1:5, ] + 0.01
+    for (likelihood in c("gaussian", "bernoulli_probit")) {
+      if (likelihood == "gaussian") {
+        y_po <- y_gauss_po
+      } else {
+        y_po <- as.numeric(y_gauss_po > mean(y_gauss_po))
+      }
+      capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "exponential", likelihood = likelihood,
+                                             y = y_po, params = OPTIM_PARAMS_BFGS), file = 'NUL')
+      pred <- predict(gp_model, gp_coords_pred = coords_pred_po, predict_var = TRUE)
+      invisible(predict(gp_model, gp_coords_pred = coords_pred_po, y = rev(y_po)))
+      if (likelihood == "gaussian") {
+        invisible(predict(gp_model, gp_coords_pred = coords_pred_po, offset = sin(1:n)))
+        invisible(predict_training_data_random_effects(gp_model, offset = sin(1:n)))
+      }
+      pred_after <- predict(gp_model, gp_coords_pred = coords_pred_po, predict_var = TRUE)
+      expect_lt(max(abs(pred_after$mu - pred$mu)), TOLERANCE_STRICT, label = likelihood)
+      expect_lt(max(abs(pred_after$var - pred$var)), TOLERANCE_STRICT, label = likelihood)
+      expect_equal(gp_model$model_to_list()$y, y_po, label = likelihood)
+    }
+
+  })
+
+  test_that("Inducing points of a cover tree are the same after an estimation and for the estimated parameters ", {
+
+    # The cover tree that determines the inducing points of a covariance function with automatic relevance determination
+    # (ARD) in the scaled coordinates draws random numbers. During the estimation, they depended on the earlier draws, so
+    # that a likelihood evaluation or a prediction with the estimated parameters used other inducing points than the
+    # estimated model and changed its later predictions. For smaller radii, the random numbers do not change the inducing
+    # points of these data. The initial values are given since the default ones are calculated from the inducing points, and
+    # in the unscaled coordinates, the cover tree finds only one
+    y_ct <- eps + xi
+    coords_pred_ct <- coords[1:5, ] + 0.01
+    capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "matern_ard", cov_fct_shape = 1.5,
+                                           gp_approx = "fitc", ind_points_selection = "cover_tree", y = y_ct,
+                                           params = c(OPTIM_PARAMS_BFGS, list(init_cov_pars = c(0.1, 1, 0.1, 0.1)))),
+                    file = 'NUL')
+    pred <- predict(gp_model, gp_coords_pred = coords_pred_ct, predict_var = TRUE)
+    cov_pars_ct <- gp_model$get_cov_pars()
+    nll <- gp_model$neg_log_likelihood(cov_pars = cov_pars_ct, y = y_ct)
+    expect_lt(abs(nll - gp_model$get_current_neg_log_likelihood()), TOLERANCE_STRICT)
+    pred_given_pars <- predict(gp_model, gp_coords_pred = coords_pred_ct, cov_pars = cov_pars_ct, predict_var = TRUE)
+    pred_after <- predict(gp_model, gp_coords_pred = coords_pred_ct, predict_var = TRUE)
+    for (pred_other in list(pred_given_pars, pred_after)) {
+      expect_lt(max(abs(pred_other$mu - pred$mu)), TOLERANCE_STRICT)
+      expect_lt(max(abs(pred_other$var - pred$var)), TOLERANCE_STRICT)
+    }
+
+  })
+
   test_that("Sampling from the prior does not change the state of a full-scale Vecchia model ", {
 
     # Prior samples of the latent process need Vecchia factors without the nugget effect. They must not

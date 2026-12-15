@@ -148,6 +148,17 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_error( GPModel(gp_coords = coords, cov_function = "exponential",
                           gp_approx = "full_scale_tapering", ind_points_selection = "cover_tree",
                           cover_tree_radius = 1e-8, cov_fct_taper_range = 0.5, cov_fct_taper_shape = 2) )
+    # The initial range parameters of FITC and full-scale tapering approximations are calculated from the distances
+    #   among the inducing points. With the default radius 1, the cover tree finds only one inducing point for these data
+    #   (coordinates in the unit square), and the error said that all input features are constant or that a check failed
+    for (cov_function_ctd in c("exponential", "matern_ard")) {
+      expect_error( capture.output( fitGPModel(gp_coords = coords, cov_function = cov_function_ctd, gp_approx = "fitc",
+                                               ind_points_selection = "cover_tree", y = y_ctd), file = 'NUL'),
+                    "the cover tree finds only one inducing point for 'cover_tree_radius' = 1" )
+    }
+    expect_error( capture.output( fitGPModel(gp_coords = coords, cov_function = "exponential", gp_approx = "fitc",
+                                             num_ind_points = 1, y = y_ctd), file = 'NUL'),
+                  "from only one inducing point" )
 
   })
 
