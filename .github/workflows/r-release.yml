@@ -1,0 +1,247 @@
+name: R release
+
+# Builds the source package of the R package for CRAN, checks it with 'R CMD check --as-cran' and
+# runs the full R test suite with it on Linux, Windows, and macOS, and submits it to CRAN. It is
+# started by hand (Actions -> R release -> Run workflow); with 'none', the package is only built and
+# checked and can be downloaded from the run.
+# CRAN has no upload API. The job 'submit' sends the requests of the submission form as
+# devtools::submit_cran() does, and CRAN then emails a confirmation link to the maintainer named in
+# DESCRIPTION. The package enters the incoming queue of CRAN only when that link is confirmed
+on:
+  workflow_dispatch:
+    inputs:
+      submit:
+        description: "Submit the package to"
+        type: choice
+        options:
+          - none
+          - cran
+        default: none
+      comment:
+        description: "Comment for the CRAN team (optional)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+
+  build:
+    name: Source package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Repair the apt sources of the runner
+        uses: ./.github/actions/repair-apt-sources
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: "release"
+
+      - name: Build the source package
+        run: sh build-cran-package.sh
+
+      - name: Upload the source package
+        uses: actions/upload-artifact@v7
+        with:
+          name: cran-package
+          path: gpboost_*.tar.gz
+          if-no-files-found: error
+
+  check:
+    name: Check (${{ matrix.name }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the incoming checks of CRAN run with R-devel on Debian and Windows
+          - name: Linux, R-devel
+            os: ubuntu-latest
+            r: devel
+          - name: Linux, R-release
+            os: ubuntu-latest
+            r: release
+          - name: Windows, R-devel
+            os: windows-latest
+            r: devel
+          - name: Windows, R-release
+            os: windows-latest
+            r: release
+          - name: macOS, R-release
+            os: macos-latest
+            r: release
+
+    env:
+      # re_model.cpp needs up to 9 GB of memory to compile, and the macOS runners have 7 GB
+      MAKEFLAGS: ${{ matrix.os == 'macos-latest' && '-j2' || '-j4' }}
+      # CRAN asks to fix tests and examples that take more than 2.5 times as much CPU time as
+      # elapsed time, and the check reports them as a NOTE with these settings, as on CRAN
+      _R_CHECK_TEST_TIMING_CPU_TO_ELAPSED_THRESHOLD_: "2.5"
+      _R_CHECK_EXAMPLE_TIMING_CPU_TO_ELAPSED_THRESHOLD_: "2.5"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Repair the apt sources of the runner
+        uses: ./.github/actions/repair-apt-sources
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ matrix.r }}
+          use-public-rspm: true
+
+      # the check renders README.md with pandoc, as on CRAN
+      - name: Set up pandoc
+        uses: r-lib/actions/setup-pandoc@v2
+
+      # LaTeX for the PDF manual, which is checked on Linux only, and HTML Tidy for the check of the
+      # HTML manual
+      - name: Install LaTeX and HTML Tidy (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends tidy \
+            texlive-latex-base texlive-latex-recommended texlive-latex-extra \
+            texlive-fonts-recommended texlive-fonts-extra
+
+      - name: Download the source package
+        uses: actions/download-artifact@v8
+        with:
+          name: cran-package
+
+      # the dependencies are read from the DESCRIPTION of the source package, in which
+      # 'build-cran-package.sh' has filled in the version
+      - name: Unpack the DESCRIPTION of the source package
+        shell: bash
+        run: |
+          mkdir description
+          tar -xzf gpboost_*.tar.gz -C description gpboost/DESCRIPTION
+
+      - name: Install R dependencies
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          working-directory: description/gpboost
+          extra-packages: any::rcmdcheck
+
+      # 'R CMD check' returns 0 for a check with warnings, so the verdict is formed here. The
+      # findings also go to the summary of the run, so that the NOTEs, which do not fail the check
+      # but which CRAN reviews, can be read there before the submission is confirmed
+      - name: Check the source package
+        env:
+          CHECK_NAME: ${{ matrix.name }}
+          CHECK_MANUAL: ${{ runner.os == 'Linux' }}
+        shell: Rscript {0}
+        run: |
+          tarball <- Sys.glob("gpboost_*.tar.gz")
+          stopifnot(length(tarball) == 1L)
+          args <- "--as-cran"
+          if (Sys.getenv("CHECK_MANUAL") != "true") {
+            args <- c(args, "--no-manual")
+          }
+          check <- rcmdcheck::rcmdcheck(tarball, args = args, error_on = "never",
+                                        check_dir = "check")
+          summary <- sprintf("### %s: %d errors, %d warnings, %d notes", Sys.getenv("CHECK_NAME"),
+                             length(check$errors), length(check$warnings), length(check$notes))
+          findings <- c(check$errors, check$warnings, check$notes)
+          if (length(findings) > 0L) {
+            summary <- c(summary, "```", findings, "```")
+          }
+          cat(summary, file = Sys.getenv("GITHUB_STEP_SUMMARY"), sep = "\n", append = TRUE)
+          if (length(check$errors) > 0L || length(check$warnings) > 0L) {
+            stop("R CMD check reports errors or warnings")
+          }
+
+      # the full suite with the package that the check has installed. The strict tolerances hold
+      # only for the build with MSVC on Windows with which the expected values were calculated
+      - name: Run the R test suite
+        env:
+          GPBOOST_ALL_TESTS: GPBOOST_ALL_TESTS
+          GPBOOST_STRICT_TOLERANCES: "false"
+        shell: Rscript {0}
+        run: |
+          .libPaths(c(normalizePath("check/gpboost.Rcheck"), .libPaths()))
+          library(gpboost)
+          options(testthat.summary.max_reports = 100)
+          testthat::test_dir("R-package/tests/testthat", reporter = "summary",
+                             stop_on_failure = TRUE)
+
+      - name: Upload the check directory
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpboost-Rcheck-${{ matrix.os }}-${{ matrix.r }}
+          path: check/gpboost.Rcheck
+          retention-days: 7
+
+  submit:
+    name: Submit to CRAN
+    if: inputs.submit == 'cran'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: cran
+
+    steps:
+      - name: Download the source package
+        uses: actions/download-artifact@v8
+        with:
+          name: cran-package
+
+      # the two requests of the form at https://cran.r-project.org/submit.html: the upload, which
+      # the submission system answers with a redirect to an address that contains the id of the
+      # upload, and the submission of that upload. They are not repeated on failure, since a
+      # repetition can submit the package twice
+      - name: Submit the package
+        env:
+          COMMENT: ${{ inputs.comment }}
+        run: |
+          url=https://xmpalantir.wu.ac.at/cransubmit/index2.php
+          tarball=$(ls gpboost_*.tar.gz)
+          maintainer=$(tar -xzOf "${tarball}" gpboost/DESCRIPTION | sed -n 's/^Maintainer: //p')
+          name=${maintainer% <*}
+          email=${maintainer##*<}
+          email=${email%>}
+          echo "Submitting ${tarball} for ${name} <${email}>"
+
+          final_url=$(curl --silent --show-error --location --output upload.html \
+            --write-out '%{url_effective}' \
+            --form-string "pkg_id=" \
+            --form-string "name=${name}" \
+            --form-string "email=${email}" \
+            --form "uploaded_file=@${tarball};type=application/x-gzip" \
+            --form-string "comment=${COMMENT}" \
+            --form-string "upload=Upload package" \
+            "${url}")
+          pkg_id=$(echo "${final_url}" | sed -n 's/.*[?&]pkg_id=\([^&]*\).*/\1/p')
+          if [ -z "${pkg_id}" ]; then
+            echo "::error::CRAN did not accept the upload"
+            sed -e 's/<[^>]*>//g' -e '/^[[:space:]]*$/d' upload.html
+            exit 1
+          fi
+
+          final_url=$(curl --silent --show-error --location --output submit.html \
+            --write-out '%{url_effective}' \
+            --form-string "pkg_id=${pkg_id}" \
+            --form-string "name=${name}" \
+            --form-string "email=${email}" \
+            --form-string "policy_check=1/" \
+            --form-string "submit=Submit package" \
+            "${url}")
+          if ! echo "${final_url}" | grep -Eq '[?&]submit=1(&|$)'; then
+            echo "::error::CRAN did not accept the submission"
+            sed -e 's/<[^>]*>//g' -e '/^[[:space:]]*$/d' submit.html
+            exit 1
+          fi
+          echo "Submitted ${tarball}. Confirm the submission with the link in the email that" \
+            "CRAN sends to ${email}." | tee -a "${GITHUB_STEP_SUMMARY}"
