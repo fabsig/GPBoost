@@ -114,6 +114,34 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
         expect_lt(sum(abs(tail(pred$fixed_effect,n=4)-c(4.683135, 4.608892, 4.571550, 4.406394))),TOLERANCE2)
       }
     })
+
+    test_that("GPBoost algorithm with FSA and the default optimizer: iterative methods and Cholesky decomposition ", {
+      # The derivatives of the covariance matrix of the residual process replaced this matrix by the covariance matrix of the
+      #   component. The estimation with 'lbfgs' ends with a gradient, and the iterative methods then calculated the gradient for
+      #   the trees with this matrix, so that the algorithm did not converge to the solution of the Cholesky decomposition
+      n <- 200
+      sim_data <- sim_friedman3(n=n, n_irrelevant=0)
+      coords <- matrix(sim_rand_unif(n=2*n, init_c=0.63), ncol=2)
+      D <- as.matrix(dist(coords))
+      C <- t(chol(exp(-D/0.1) + diag(1E-20,n)))
+      y <- sim_data$f + as.vector(C %*% qnorm(sim_rand_unif(n=n, init_c=0.864))) +
+        sqrt(0.1) * qnorm(sim_rand_unif(n=n, init_c=0.36))
+      coords_test <- matrix(sim_rand_unif(n=20, init_c=0.17), ncol=2)
+      X_test <- sim_data$X[1:10, ]
+      res <- list()
+      for (method in c("cholesky", "iterative")) {
+        capture.output( gp_model <- GPModel(gp_coords = coords, cov_function = "exponential",
+                                            gp_approx = "full_scale_tapering", num_ind_points = 30,
+                                            cov_fct_taper_range = 0.2, matrix_inversion_method = method), file='NUL')
+        gp_model$set_optim_params(params = list(num_rand_vec_trace = 500))
+        bst <- gpb.train(data = gpb.Dataset(data = sim_data$X, label = y), gp_model = gp_model, nrounds = 20,
+                         learning_rate = 0.1, max_depth = 3, min_data_in_leaf = 10, objective = "regression_l2", verbose = 0)
+        pred <- predict(bst, data = X_test, gp_coords_pred = coords_test, pred_latent = TRUE)
+        res[[method]] <- list(cov_pars = as.vector(gp_model$get_cov_pars()), fixed_effect = pred$fixed_effect)
+      }
+      expect_lt(max(abs(res$iterative$cov_pars - res$cholesky$cov_pars)), TOLERANCE2)
+      expect_lt(max(abs(res$iterative$fixed_effect - res$cholesky$fixed_effect)), TOLERANCE2)
+    })
     
   }
   

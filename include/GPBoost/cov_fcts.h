@@ -121,10 +121,12 @@ namespace GPBoost {
 	}
 
 	/*!
-	* \brief Distance from the bound to which an initial value of an estimated alpha, beta, or gamma of the 'space_time_gneiting' covariance
-	*		function on a bound is moved (see 'CovFunction::CapPars()')
+	* \brief Distance from the bound to which an initial value of an estimated alpha, beta, or gamma of the 'space_time_gneiting'
+	*		covariance functions on a bound is moved (see 'CovFunction::CapPars()'). The estimation works on logit(x), and since
+	*		dx / dlogit(x) = x (1 - x), the gradient with respect to logit(x) is small close to a bound, so that the estimation can hardly
+	*		move an initial value there
 	*/
-	const double GNEITING_INIT_UNIT_MARGIN = 1e-3;
+	const double GNEITING_INIT_UNIT_MARGIN = 0.1;
 
 	/*!
 	* \brief An estimated smoothness nu of the 'space_time_gneiting' covariance function from this value on is reported as being at its

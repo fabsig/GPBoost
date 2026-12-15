@@ -7221,8 +7221,9 @@ class GPModel(object):
         X_c = ctypes.c_void_p()
         offset_c = ctypes.c_void_p()
 
+        # The offset of this fit replaces that of a previous fit
+        self.has_offset = offset is not None
         if offset is not None:  ##TODO: maybe add support for pandas for offset (low prio)
-            self.has_offset = True
             self._check_format_offset_data(offset)
             offset_c = offset.astype(np.float64)
             offset_c = offset_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
@@ -8103,10 +8104,7 @@ class GPModel(object):
             if y is None:
                 y = self.y_loaded_from_file
             if cov_pars is None:
-                if len(self.cov_pars_loaded_from_file.shape) == 2:
-                    cov_pars = self.cov_pars_loaded_from_file[0]
-                else:
-                    cov_pars = self.cov_pars_loaded_from_file
+                cov_pars = self._loaded_cov_pars()
         if predict_cov_mat and predict_var:
             predict_cov_mat = True
             predict_var = False
@@ -8851,6 +8849,14 @@ class GPModel(object):
         self.model_fitted = False
         self.conditioning_data_has_been_set = True
 
+    def _loaded_cov_pars(self):
+        """Covariance parameters with which a model that has been loaded from a file makes predictions. A Booster sets
+        them to those of the iteration whose trees are used."""
+        # Older versions could save the standard errors in a second row
+        if len(self.cov_pars_loaded_from_file.shape) == 2:
+            return self.cov_pars_loaded_from_file[0]
+        return self.cov_pars_loaded_from_file
+
     def _get_response_data(self):
         """Get response variable data.
         Returns
@@ -8956,7 +8962,10 @@ class GPModel(object):
         model_dict["params"] = self._get_optim_params()
         model_dict["likelihood"] = self._get_likelihood_name()
         model_dict["likelihood_additional_param"] = self.likelihood_additional_param
-        model_dict["cov_pars"] = self.get_cov_pars(format_pandas=False)
+        if self.model_has_been_loaded_from_saved_file:
+            model_dict["cov_pars"] = self._loaded_cov_pars()
+        else:
+            model_dict["cov_pars"] = self.get_cov_pars(format_pandas=False)
         model_dict["params"]["init_cov_pars"] = model_dict["cov_pars"]
         # Response data
         if include_response_data:

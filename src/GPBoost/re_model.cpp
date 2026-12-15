@@ -1434,6 +1434,7 @@ namespace GPBoost {
 		else {
 			boosting_state_is_current_ = false;
 		}
+		bool cov_factor_calculated = false;
 		if (matrix_format_ == "sp_mat_t") {
 			re_model_sp_->ResetCGStatisticsLikelihoods();
 			re_model_sp_->Predict(cov_pars_pred_trans.data(),
@@ -1459,6 +1460,7 @@ namespace GPBoost {
 				fixed_effects,
 				fixed_effects_pred);
 			re_model_sp_->NonConvergedCGPredictionWarning();
+			cov_factor_calculated = re_model_sp_->CovFactorCalculatedByLastPrediction();
 		}
 		else if (matrix_format_ == "sp_mat_rm_t") {
 			re_model_sp_rm_->ResetCGStatisticsLikelihoods();
@@ -1485,6 +1487,7 @@ namespace GPBoost {
 				fixed_effects,
 				fixed_effects_pred);
 			re_model_sp_rm_->NonConvergedCGPredictionWarning();
+			cov_factor_calculated = re_model_sp_rm_->CovFactorCalculatedByLastPrediction();
 		}
 		else {
 			re_model_den_->ResetCGStatisticsLikelihoods();
@@ -1511,6 +1514,11 @@ namespace GPBoost {
 				fixed_effects,
 				fixed_effects_pred);
 			re_model_den_->NonConvergedCGPredictionWarning();
+			cov_factor_calculated = re_model_den_->CovFactorCalculatedByLastPrediction();
+		}
+		// A factorization for the saved covariance parameters is reused by later predictions
+		if (GaussLikelihood() && cov_pars_pred == nullptr && cov_factor_calculated) {
+			covariance_matrix_has_been_factorized_ = true;
 		}
 	}//end Predict
 

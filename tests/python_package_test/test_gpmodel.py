@@ -452,6 +452,24 @@ def test_model_to_dict_round_trip():
     assert gpb.GPModel(model_dict=d).params["maxit"] == maxit
 
 
+@pytest.mark.parametrize("loaded", [False, True])
+def test_fit_without_offset_replaces_the_offset_of_a_previous_fit(loaded):
+    # The predictions of a model that is fitted again without an offset used the offset of the previous fit
+    group, y = _sim_grouped()
+    offset = np.sin(group)
+    group_test = np.array([0, 1])
+    pred = []
+    for offset_refit in (None, np.zeros(len(y))):
+        gp_model = gpb.GPModel(group_data=group, likelihood="gaussian")
+        gp_model.fit(y=y + offset, offset=offset)
+        if loaded:
+            gp_model = gpb.GPModel(model_dict=gp_model.model_to_dict())
+        gp_model.fit(y=y, offset=offset_refit)
+        assert gp_model.model_to_dict()["has_offset"] == (offset_refit is not None)
+        pred.append(gp_model.predict(group_data_pred=group_test)["mu"])
+    np.testing.assert_allclose(pred[0], pred[1], rtol=1e-10)
+
+
 def _sim_several_fe_predictors(n=200, n_groups=20, seed=11):
     rng = np.random.default_rng(seed)
     group = np.repeat(np.arange(n_groups), n // n_groups)
@@ -1081,6 +1099,14 @@ def test_gp_model_pars_of_the_iteration_of_the_trees(likelihood):
         np.testing.assert_allclose(pred_loaded["response_var"], pred["response_var"], rtol=1e-6)
     np.testing.assert_allclose(np.asarray(bst_loaded.gp_model.get_cov_pars()),
                                np.asarray(gp_model_all.get_cov_pars()), rtol=1e-6)
+    # A loaded model saved with fewer iterations has the parameters of the last of them. The covariance parameters of
+    #   the last of all iterations were saved
+    for save_raw_data in (True, False):
+        bst_prefix = gpb.Booster(model_str=bst_loaded.model_to_string(num_iteration=bst.best_iteration,
+                                                                     save_raw_data=save_raw_data))
+        pred_prefix = bst_prefix.predict(data=x[va], group_data_pred=group[va], predict_var=True)
+        np.testing.assert_allclose(pred_prefix["response_mean"], pred_best["response_mean"], rtol=1e-6)
+        np.testing.assert_allclose(pred_prefix["response_var"], pred_best["response_var"], rtol=1e-6)
     assert_same_as_best()
     # A copied or pickled model has the trees and the parameters of the best iteration
     for bst_copy in (copy.deepcopy(bst), pickle.loads(pickle.dumps(bst))):

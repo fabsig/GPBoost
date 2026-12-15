@@ -791,6 +791,16 @@ if(Sys.getenv("NO_GPBOOST_ALGO_TESTS") != "NO_GPBOOST_ALGO_TESTS"){
         }
         expect_lt(sum(abs(bst_loaded$.__enclos_env__$private$gp_model$get_cov_pars() - gp_model_all$get_cov_pars())),
                   TOLERANCE_STRICT)
+        # A loaded model saved with fewer iterations has the parameters of the last of them. The covariance parameters
+        #   of the last of all iterations were saved
+        for (save_raw_data in c(TRUE, FALSE)) {
+          bst_prefix <- gpb.load(model_str = bst_loaded$save_model_to_string(num_iteration = best_iter,
+                                                                            save_raw_data = save_raw_data))
+          pred_prefix <- predict(bst_prefix, data = X_test, group_data_pred = group_test, pred_latent = FALSE,
+                                 predict_var = TRUE)
+          expect_equal(pred_prefix$response_mean, pred_best$response_mean, tolerance = 1e-6)
+          expect_equal(pred_prefix$response_var, pred_best$response_var, tolerance = 1e-6)
+        }
         expect_same_as_best()
         # The evaluation after training is that of the last iteration, also after predictions with other iterations
         test_scores <- unlist(bst$record_evals[["test"]][[1]][["eval"]])
