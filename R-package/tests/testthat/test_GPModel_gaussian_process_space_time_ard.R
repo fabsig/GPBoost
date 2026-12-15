@@ -633,6 +633,143 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                             coef = c(1.95166271911, 2.35577312123), tol_coef = 0.1,
                             pred_mu = c(1.95166272622, 1.96594111992, 2.23268392728), tol_pred_mu = 0.05,
                             pred_var = c(1.1, 0.653310527821, 0.442654287848))
+
+    ##############
+    ## Gneiting space-time covariance with a powered exponential spatial correlation
+    ##############
+    # 'space_time_gneiting_powered_exponential': exp(-x^(2 * gamma)), 0 < gamma <= 1, in place of the Matern correlation.
+    #   Parameters: error variance, sigma2, a, c, alpha, gamma, beta, delta. Same data as above
+    cov_pars_nll_powered_exponential <- replace(cov_pars_nll_gneiting, 6, 0.7)
+    gneiting_powered_exponential_nll <- function(cov_pars, y) {
+      psi <- cov_pars[3] * as.matrix(dist(time))^(2 * cov_pars[5]) + 1
+      x <- cov_pars[4] * as.matrix(dist(coords)) / psi^(cov_pars[7] / 2)
+      Sigma <- cov_pars[2] / psi^(cov_pars[8] + cov_pars[7] * d / 2) * exp(-x^(2 * cov_pars[6])) + diag(cov_pars[1], n)
+      L <- chol(Sigma)
+      sum(log(diag(L))) + sum(backsolve(L, y, transpose = TRUE)^2) / 2 + n / 2 * log(2 * pi)
+    }
+    # Evaluate negative log-likelihood. gamma = 1/2 gives 'space_time_gneiting' with nu = 1/2
+    gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential")
+    nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_powered_exponential,y=y_gneiting)
+    expect_lt(abs(nll-380.668743379),TOLERANCE_STRICT)
+    expect_lt(abs(nll-gneiting_powered_exponential_nll(cov_pars_nll_powered_exponential, y_gneiting)),TOLERANCE_STRICT)
+    gp_model_matern <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting")
+    cov_pars_half <- replace(cov_pars_nll_powered_exponential, 6, 0.5)
+    expect_lt(abs(gp_model$neg_log_likelihood(cov_pars=cov_pars_half,y=y_gneiting) -
+                    gp_model_matern$neg_log_likelihood(cov_pars=cov_pars_half,y=y_gneiting)),TOLERANCE_STRICT)
+    # Fit with beta and delta fixed at their default initial values 0.5 and a tight convergence criterion. The maximum lies in
+    #   the interior of the parameter space (alpha 0.51, gamma 0.72) and is the global one: fits that start elsewhere end there,
+    #   and fits with alpha = 1, gamma = 1, or gamma = 1/2 fixed end at a negative log-likelihood that is at least 0.2 higher.
+    #   Measured with MinGW on Windows and with gcc on Linux (OpenBLAS and GPBOOST_BLAS = "builtin"), each with the default number
+    #   of threads and with 1, 2, 3, 4 and 8 threads: 1.5e-9 for the covariance parameters, 4.2e-10 for their standard errors,
+    #   6.7e-10 for the coefficients and their standard errors, 2.8e-14 for the negative log-likelihood, and 4.6e-10 for the
+    #   predictive means and variances
+    tol_powered_exponential_fixed_beta_delta <- list(cov_pars = TOLERANCE_STRICT, cov_pars_se = TOLERANCE_STRICT, coef = TOLERANCE_STRICT,
+                                        nll = TOLERANCE_STRICT, pred = TOLERANCE_STRICT)
+    capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                           y = y_gneiting, X = X, params = params_gneiting_fixed_beta_delta), file='NUL')
+    expect_equal(names(gp_model$get_cov_pars()), c("Error_var", "sigma2", "a", "c", "alpha", "gamma", "beta", "delta"))
+    expect_gneiting_fit_fixed_beta_delta(gp_model,
+                                         cov_pars = c(0.205623235744, 0.893359654321, 0.429251171323,
+                                                      1.31159032469, 0.508674928918, 0.715696987457),
+                                         cov_pars_se = c(0.111705095725, 0.308158258653, 0.308602764627,
+                                                         0.490597776524, 0.273055607398, 0.324138125654),
+                                         coef = c(2.17412848406, 0.423181624411, 2.24480887949, 0.105003415949),
+                                         nll_opt = 116.397134329, nrounds = NULL,
+                                         pred_mu = c(2.17415919883, 2.18312072376, 2.45211214536),
+                                         pred_var = c(1.09898272846, 0.322147866687, 0.306032648284),
+                                         tol = tol_powered_exponential_fixed_beta_delta)
+    # Gradient with respect to the logarithms of the parameters a, c, alpha / (1 - alpha), gamma / (1 - gamma), beta / (1 - beta)
+    #   and delta (see above). In the interior, close to the bounds of alpha, gamma and beta, and for a small gamma.
+    #   Measured: 5.6e-9 (relative to max(|finite difference|, 1))
+    to_optim_par_powered_exponential <- function(i, x) {
+      if (i %in% c(5,6,7)) x / (1 - x) else x# alpha, gamma, beta
+    }
+    from_optim_par_powered_exponential <- function(i, p) {
+      if (i %in% c(5,6,7)) p / (1 + p) else p
+    }
+    for (gp_approx in c("none", "vecchia_euclidean_based")) {
+      for (cov_pars_grad in list(c(0.1,1,0.5,3,0.6,0.7,0.4,0.7), c(0.1,1,0.5,3,0.97,0.97,0.03,0.7), c(0.1,1,0.5,3,0.6,0.05,0.4,0.7))) {
+        capture.output( gp_model_nll <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                                gp_approx = gp_approx, num_neighbors = 30, vecchia_ordering = "none"), file='NUL')
+        for (i in 3:8) {
+          capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                                 gp_approx = gp_approx, num_neighbors = 30, vecchia_ordering = "none",
+                                                 y = eps_gneiting + xi_gneiting,
+                                                 params = list(optimizer_cov = "gradient_descent", lr_cov = lr,
+                                                               use_nesterov_acc = FALSE, maxit = 1, init_cov_pars = cov_pars_grad,
+                                                               estimate_cov_par_index = as.numeric(1:8 == i))), file='NUL')
+          grad_step <- (log(to_optim_par_powered_exponential(i, cov_pars_grad[i])) -
+                          log(to_optim_par_powered_exponential(i, as.vector(gp_model$get_cov_pars())[i]))) / lr
+          nll <- sapply(c(1, -1), function(sgn) {
+            cov_pars_h <- cov_pars_grad
+            cov_pars_h[i] <- from_optim_par_powered_exponential(i, to_optim_par_powered_exponential(i, cov_pars_grad[i]) * exp(sgn * h))
+            gp_model_nll$neg_log_likelihood(cov_pars=cov_pars_h,y=eps_gneiting + xi_gneiting)
+          })
+          expect_lt(abs(grad_step-(nll[1]-nll[2])/(2*h)), 1e-6 * max(abs((nll[1]-nll[2])/(2*h)), 1))
+        }
+      }
+    }
+    # Default initial values: the ones of 'space_time_gneiting', with gamma = 1/2 and c such that the correlation exp(-c h) is 0.05
+    #   at half the median spatial distance h, i.e., the initial c of 'space_time_gneiting' (2 * 4.7 / median distance) times
+    #   log(20) / 4.7
+    capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                           y = y_gneiting, X = X, params = list(maxit = 0)), file='NUL')
+    init_cov_pars_powered_exponential <- as.vector(gp_model$get_optim_params()$init_cov_pars)
+    expect_equal(init_cov_pars_powered_exponential[-c(4,6)], init_cov_pars[-c(4,6)])
+    expect_equal(init_cov_pars_powered_exponential[6], 0.5)
+    expect_lt(abs(init_cov_pars_powered_exponential[4] - init_cov_pars[4] * log(20) / 4.7), TOLERANCE_STRICT)
+    # Fit with alpha = 1, gamma = 1 (a Gaussian spatial correlation), and beta = 0 fixed on their bounds, which are kept. Measured: 4.3e-14
+    #   for the negative log-likelihood and 1.1e-12 for the coefficients
+    params_powered_exponential_bounds <- params_gneiting_tight
+    params_powered_exponential_bounds$init_cov_pars <- replace(cov_pars_nll_powered_exponential, c(5,6,7), c(1,1,0))
+    params_powered_exponential_bounds$estimate_cov_par_index <- c(1,1,1,1,0,0,0,1)
+    out <- capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                                  y = y_gneiting, X = X, params = params_powered_exponential_bounds) )
+    expect_false(any(grepl("initial value", out)))
+    expect_equal(as.vector(gp_model$get_cov_pars())[c(5,6,7)], c(1, 1, 0))
+    expect_lt(abs(gp_model$get_current_neg_log_likelihood()-115.444787839), TOLERANCE_STRICT)
+    expect_lt(sum(abs(as.vector(gp_model$get_coef())-c(2.14320127082, 2.24304924238))), TOLERANCE_STRICT)
+    # Estimated initial values on these bounds are moved into the interior with a warning: alpha = 1 and gamma = 1 to 0.9 and
+    #   beta = 0 to 0.1. One gradient descent step with a tiny learning rate shows the initial values that are used
+    params <- list(optimizer_cov = "gradient_descent", lr_cov = 1e-12, use_nesterov_acc = FALSE, maxit = 1,
+                   init_cov_pars = replace(cov_pars_nll_powered_exponential, c(5,6,7), c(1,1,0)))
+    out <- capture.output( gp_model <- fitGPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                                  y = y_gneiting, X = X, params = params) )
+    expect_true(any(grepl("initial value 1 of the estimated parameter gamma of the 'space_time_gneiting_powered_exponential'", out)))
+    expect_lt(sum(abs(as.vector(gp_model$get_cov_pars())[c(5,6,7)] - c(0.9, 0.9, 0.1))), 1e-6)
+    # The GPBoost algorithm: estimates close to alpha = 1 and gamma = 1 are not moved like initial values on a bound
+    gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential")
+    out <- capture.output( bst <- gpb.train(data = dtrain, gp_model = gp_model, nrounds = 5, learning_rate = 0.1, max_depth = 2,
+                                            min_data_in_leaf = 5, objective = "regression_l2", verbose = 0) )
+    expect_false(any(grepl("initial value", out)))
+    expect_gt(as.vector(gp_model$get_cov_pars())[6], 0.99)# gamma
+    # Vecchia approximation: Euclidean neighbors, and neighbors based on correlations, which are the default. With all previous
+    #   points of a cluster as neighbors, the approximation is exact
+    capture.output( gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                        gp_approx = "vecchia_euclidean_based", num_neighbors = num_neighbors, vecchia_ordering = "none"),
+                    file='NUL')
+    nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_powered_exponential,y=y_gneiting)
+    expect_lt(abs(nll-392.296843878),TOLERANCE_STRICT)
+    for (gp_approx in c("vecchia_correlation_based", "vecchia")) {
+      capture.output( gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                          gp_approx = gp_approx, num_neighbors = num_neighbors, vecchia_ordering = "none"), file='NUL')
+      nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_powered_exponential,y=y_gneiting)
+      expect_lt(abs(nll-382.894566291),TOLERANCE_STRICT)
+    }
+    gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                        cluster_ids = cluster_ids)
+    nll_exact <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_powered_exponential,y=y_gneiting)
+    capture.output( gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                        cluster_ids = cluster_ids, gp_approx = "vecchia", num_neighbors = 0.6*n-1,
+                                        vecchia_ordering = "none"), file='NUL')
+    capture.output( nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_powered_exponential,y=y_gneiting), file='NUL')
+    expect_lt(abs(nll-nll_exact),TOLERANCE_STRICT)
+    # FITC approximation
+    capture.output( gp_model <- GPModel(gp_coords = coords_gneiting, cov_function = "space_time_gneiting_powered_exponential",
+                                        gp_approx = "fitc", ind_points_selection = "space_time_kmeans++", num_ind_points = 30),
+                    file='NUL')
+    nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll_powered_exponential,y=y_gneiting)
+    expect_lt(abs(nll-330.876598210),TOLERANCE_STRICT)
   })
   
   test_that("Gneiting space-time covariance with a large or small smoothness and small spatial distances ", {

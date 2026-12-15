@@ -63,7 +63,8 @@ namespace GPBoost {
 	}
 
 	/*!
-	* \brief alpha in (0, 1] or beta in [0, 1] of the 'space_time_gneiting' covariance function from its internal parameter, the odds
+	* \brief alpha in (0, 1] or beta in [0, 1] of the 'space_time_gneiting' covariance function (and gamma in (0, 1] of
+	*		'space_time_gneiting_powered_exponential') from its internal parameter, the odds
 	*		p = x / (1 - x) in [0, infinity], i.e., x = p / (1 + p). The optimizers work on log(p) = logit(x), so that an estimated
 	*		alpha or beta stays in (0, 1). A fixed alpha = 1 (p = infinity) or a fixed beta = 0 or 1 (p = 0 or infinity) is possible
 	*		since the optimizers do not take the logarithm of parameters that are not estimated
@@ -72,12 +73,12 @@ namespace GPBoost {
 		return(1. / (1. + 1. / p));// = p / (1 + p), also for p = 0 and p = infinity
 	}
 
-	/*! \brief Internal parameter of alpha or beta of the 'space_time_gneiting' covariance function (see 'GneitingUnitParFromInternal') */
+	/*! \brief Internal parameter of alpha, beta, or gamma of the 'space_time_gneiting' covariance functions (see 'GneitingUnitParFromInternal') */
 	inline double GneitingUnitParToInternal(double x) {
 		return(x / (1. - x));
 	}
 
-	/*! \brief Derivative of alpha or beta of the 'space_time_gneiting' covariance function w.r.t. the logarithm of its internal parameter p */
+	/*! \brief Derivative of alpha, beta, or gamma of the 'space_time_gneiting' covariance functions w.r.t. the logarithm of its internal parameter p */
 	inline double GneitingUnitParDerivLogInternal(double p) {
 		const double x = GneitingUnitParFromInternal(p);
 		return(x * (1. - x));
@@ -111,10 +112,19 @@ namespace GPBoost {
 	}
 
 	/*!
-	* \brief Distance from the bound to which an initial value of an estimated alpha or beta of the 'space_time_gneiting' covariance
-	*		function on a bound is moved (see 'CovFunction::CapPars()'). The estimation works on logit(x), and since
-	*		dx / dlogit(x) = x (1 - x), the gradient with respect to logit(x) is small close to a bound, so that the estimation can hardly
-	*		move an initial value there
+	* \brief Parameters sigma2, a, c, alpha, gamma, beta, delta of the 'space_time_gneiting_powered_exponential' covariance function
+	*		from the parameters with the internal parameters of alpha, gamma, and beta (see 'GneitingParsWithAlphaNuBeta')
+	*/
+	inline std::array<double, 7> GneitingParsWithAlphaGammaBeta(const double* pars) {
+		return { pars[0], pars[1], pars[2], GneitingUnitParFromInternal(pars[3]), GneitingUnitParFromInternal(pars[4]),
+			GneitingUnitParFromInternal(pars[5]), pars[6] };
+	}
+
+	/*!
+	* \brief Distance from the bound to which an initial value of an estimated alpha, beta, or gamma of the 'space_time_gneiting' and
+	*		'space_time_gneiting_powered_exponential' covariance functions on a bound is moved (see 'CovFunction::CapPars()'). The
+	*		estimation works on logit(x), and since dx / dlogit(x) = x (1 - x), the gradient with respect to logit(x) is small close to a
+	*		bound, so that the estimation can hardly move an initial value there
 	*/
 	const double GNEITING_INIT_UNIT_MARGIN = 0.1;
 
@@ -137,6 +147,8 @@ namespace GPBoost {
 		/*! \brief Copy constructor */
 		CovFunction(const CovFunction& other)
 			: cov_fct_type_(other.cov_fct_type_),
+			is_space_time_gneiting_(other.is_space_time_gneiting_),
+			is_space_time_gneiting_powered_exponential_(other.is_space_time_gneiting_powered_exponential_),
 			shape_(other.shape_),
 			order_(other.order_),
 			matern_half_integer_order_(other.matern_half_integer_order_),
@@ -219,15 +231,17 @@ namespace GPBoost {
 			}
 			order_ = order;
 			cov_fct_type_ = cov_fct_type;
+			is_space_time_gneiting_powered_exponential_ = cov_fct_type_ == "space_time_gneiting_powered_exponential";
+			is_space_time_gneiting_ = cov_fct_type_ == "space_time_gneiting" || is_space_time_gneiting_powered_exponential_;
 			dim_coordinates_ = dim_coordinates;
 			use_precomputed_dist_for_calc_cov_ = use_precomputed_dist_for_calc_cov;
 			if (cov_fct_type_ == "matern_space_time" || cov_fct_type_ == "matern_ard" ||
 				cov_fct_type_ == "matern_ard_estimate_shape" || cov_fct_type_ == "matern_space_time_estimate_shape" ||
-				cov_fct_type_ == "gaussian_ard" || cov_fct_type_ == "space_time_gneiting" || cov_fct_type_ == "linear" ||
+				cov_fct_type_ == "gaussian_ard" || IsSpaceTimeGneiting() || cov_fct_type_ == "linear" ||
 				cov_fct_type_ == "hurst" || cov_fct_type_ == "hurst_ard") {
 				is_isotropic_ = false;
 				use_precomputed_dist_for_calc_cov_ = false;
-				if (cov_fct_type_ == "space_time_gneiting" || cov_fct_type_ == "linear" || cov_fct_type_ == "hurst") {
+				if (IsSpaceTimeGneiting() || cov_fct_type_ == "linear" || cov_fct_type_ == "hurst") {
 					use_scaled_coordinates_ = false;
 					redetermine_vecchia_neighbors_in_transformed_space_ = false;// by default, neighbors are not redetermined during hyperparameter optimization. But this can be turned on, e.g., by setting gp_approx = "vecchia_correlation"
 				}
@@ -265,13 +279,13 @@ namespace GPBoost {
 			else if (cov_fct_type_ == "wendland" || cov_fct_type_ == "linear") {
 				num_cov_par_ = 1;
 			}
-			else if (cov_fct_type_ == "space_time_gneiting") {
+			else if (IsSpaceTimeGneiting()) {
 				num_cov_par_ = 7;
 			}
 			else {//includes "hurst"
 				num_cov_par_ = 2;
 			}
-			if (cov_fct_type_ == "space_time_gneiting" || cov_fct_type_ == "hurst" || cov_fct_type_ == "hurst_ard") {
+			if (IsSpaceTimeGneiting() || cov_fct_type_ == "hurst" || cov_fct_type_ == "hurst_ard") {
 				cov_calculated_based_on_coords_ = true;
 			}
 			else {
@@ -419,12 +433,18 @@ namespace GPBoost {
 			return(redetermine_vecchia_neighbors_in_transformed_space_);
 		}
 
+		/*!
+		* \brief True for the 'space_time_gneiting' covariance function and for 'space_time_gneiting_powered_exponential', which has the same
+		*		parameters except that the powered exponential spatial correlation with the shape gamma replaces the Matern correlation with
+		*		the smoothness nu
+		*/
+		bool IsSpaceTimeGneiting() const {
+			return(is_space_time_gneiting_);
+		}
+
 		bool IsSpaceTimeModel() const {
 			return(cov_fct_type_ == "matern_space_time" || cov_fct_type_ == "matern_space_time_estimate_shape" ||
-				cov_fct_type_ == "space_time_gneiting" ||
-				(is_ar1_multifidelity_ &&
-					(base_cov_fct_type_ == "matern_space_time" || base_cov_fct_type_ == "matern_space_time_estimate_shape" ||
-						base_cov_fct_type_ == "exponential_space_time" || base_cov_fct_type_ == "space_time_gneiting")));
+				IsSpaceTimeGneiting() || (is_ar1_multifidelity_ && base_cov_function_low_->IsSpaceTimeModel()));
 		}
 
 		bool IsAR1Multifidelity() const {
@@ -577,10 +597,10 @@ namespace GPBoost {
 				CHECK(pars[2 * num_cov_par_base_] > 0.);
 				return;
 			}
-			if (cov_fct_type_ == "space_time_gneiting") {
-				// sigma2, a, c, internal parameters of alpha, nu, and beta (see 'GneitingUnitParFromInternal' and 'GneitingNuFromInternal'), delta
+			if (IsSpaceTimeGneiting()) {
+				// sigma2, a, c, internal parameters of alpha, nu or gamma, and beta (see 'GneitingUnitParFromInternal' and 'GneitingNuFromInternal'), delta
 				for (int i = 0; i < num_cov_par_; ++i) {
-					if (i == 4) {//nu
+					if (i == 4 && cov_fct_type_ == "space_time_gneiting") {//nu
 						CHECK(GneitingNuFromInternal(pars[i]) > 0.);
 					}
 					else if (i == 5 || i == 6) {//beta, delta
@@ -704,11 +724,12 @@ namespace GPBoost {
 
 		/*!
 		* \brief Cap an estimated smoothness parameter of a Matern covariance function at 'MAX_ESTIMATED_MATERN_SHAPE', and move initial
-		*		values of estimated alpha, beta, and nu of 'space_time_gneiting' that are on a bound of their ranges (alpha = 1, beta = 0 or 1,
-		*		nu >= 'MAX_ESTIMATED_MATERN_SHAPE') into the interior, with a warning: their internal parameters (see 'GneitingUnitParFromInternal'
-		*		and 'GneitingNuFromInternal') are then zero, infinite, or negative, and the estimation, which works on their logarithms, cannot
-		*		move them. Estimates are never on a bound, so that estimations that start from earlier estimates (e.g., in the GPBoost
-		*		algorithm) are not changed
+		*		values of estimated alpha, beta, and nu of 'space_time_gneiting' and of alpha, gamma, and beta of
+		*		'space_time_gneiting_powered_exponential' that are on a bound of their ranges (alpha = 1, beta = 0 or 1, gamma = 1,
+		*		nu >= 'MAX_ESTIMATED_MATERN_SHAPE') into the interior, with a warning: their internal parameters (see
+		*		'GneitingUnitParFromInternal' and 'GneitingNuFromInternal') are then zero, infinite, or negative, and the estimation, which
+		*		works on their logarithms, cannot move them. Estimates are never on a bound, so that estimations that start from earlier
+		*		estimates (e.g., in the GPBoost algorithm) are not changed
 		* \param pars Vector with covariance parameters (on transformed scale)
 		* \param estimate_par_index Indicates (> 0) which parameters are estimated, nullptr if none is. The bound of the smoothness
 		*		applies only to an estimated smoothness and not to a fixed or explicitly given one, which can be larger
@@ -730,19 +751,24 @@ namespace GPBoost {
 				pars.segment(num_cov_par_base_, num_cov_par_base_) = pars_discrepancy;
 				return;
 			}
-			if (cov_fct_type_ == "space_time_gneiting") {
+			if (IsSpaceTimeGneiting()) {
 				if (initial_values && estimate_par_index != nullptr) {
-					for (int i : {3, 5}) {//alpha, beta
+					std::vector<std::pair<int, const char*>> unit_pars{ { 3, "alpha" }, { 5, "beta" } };
+					if (is_space_time_gneiting_powered_exponential_) {
+						unit_pars.push_back({ 4, "gamma" });
+					}
+					for (const std::pair<int, const char*>& unit_par : unit_pars) {
+						const int i = unit_par.first;
 						if (estimate_par_index[i] > 0 && (pars[i] == 0. || std::isinf(pars[i]))) {
 							const double x = GneitingUnitParFromInternal(pars[i]);
 							const double x_interior = std::min(std::max(x, GNEITING_INIT_UNIT_MARGIN), 1. - GNEITING_INIT_UNIT_MARGIN);
-							Log::REWarning("The initial value %g of the estimated parameter %s of the 'space_time_gneiting' covariance function is on "
+							Log::REWarning("The initial value %g of the estimated parameter %s of the '%s' covariance function is on "
 								"a bound of its range, from which the estimation cannot move it. It is set to %g ",
-								x, i == 3 ? "alpha" : "beta", x_interior);
+								x, unit_par.second, cov_fct_type_.c_str(), x_interior);
 							pars[i] = GneitingUnitParToInternal(x_interior);
 						}
 					}
-					if (estimate_par_index[4] > 0 && (std::isinf(pars[4]) || pars[4] < 0.)) {//nu
+					if (cov_fct_type_ == "space_time_gneiting" && estimate_par_index[4] > 0 && (std::isinf(pars[4]) || pars[4] < 0.)) {//nu
 						Log::REWarning("The initial value %g of the estimated smoothness parameter nu of the 'space_time_gneiting' covariance function "
 							"is on or above its upper bound %g, from which the estimation cannot move it. It is set to %g ",
 							GneitingNuFromInternal(pars[4]), MAX_ESTIMATED_MATERN_SHAPE, GNEITING_NU_NEAR_BOUND);
@@ -825,6 +851,21 @@ namespace GPBoost {
 				pars_trans[4] = GneitingNuToInternal(pars[4]);
 				pars_trans[5] = GneitingUnitParToInternal(pars[5]);
 			}
+			else if (cov_fct_type_ == "space_time_gneiting_powered_exponential") {
+				// alpha, gamma, and beta are mapped to their odds (see 'GneitingUnitParFromInternal')
+				if (!(pars[3] > 0. && pars[3] <= 1.)) {
+					Log::REFatal("The parameter alpha of the 'space_time_gneiting_powered_exponential' covariance function must be in (0,1], found %g ", pars[3]);
+				}
+				if (!(pars[4] > 0. && pars[4] <= 1.)) {
+					Log::REFatal("The parameter gamma of the 'space_time_gneiting_powered_exponential' covariance function must be in (0,1], found %g ", pars[4]);
+				}
+				if (!(pars[5] >= 0. && pars[5] <= 1.)) {
+					Log::REFatal("The parameter beta of the 'space_time_gneiting_powered_exponential' covariance function must be in [0,1], found %g ", pars[5]);
+				}
+				for (int i = 3; i < 6; ++i) {
+					pars_trans[i] = GneitingUnitParToInternal(pars[i]);
+				}
+			}
 		}//end TransformCovPars
 
 		/*!
@@ -874,6 +915,11 @@ namespace GPBoost {
 				pars_orig[3] = GneitingUnitParFromInternal(pars[3]);
 				pars_orig[4] = GneitingNuFromInternal(pars[4]);
 				pars_orig[5] = GneitingUnitParFromInternal(pars[5]);
+			}
+			else if (cov_fct_type_ == "space_time_gneiting_powered_exponential") {
+				for (int i = 3; i < 6; ++i) {
+					pars_orig[i] = GneitingUnitParFromInternal(pars[i]);
+				}
 			}
 		}//end TransformBackCovPars
 
@@ -1228,7 +1274,7 @@ namespace GPBoost {
 		*		'AbsoluteCovarianceUpperBoundBox', 'CovarianceOfCoordinates', and 'NeighborSearchCoordinateScales'
 		*/
 		bool HasCovarianceRangeBox() const {
-			return(cov_fct_type_ == "space_time_gneiting" || CorrelationDecreasesWithScaledDistance(cov_fct_type_));
+			return(IsSpaceTimeGneiting() || CorrelationDecreasesWithScaledDistance(cov_fct_type_));
 		}
 
 		/*!
@@ -1252,7 +1298,7 @@ namespace GPBoost {
 			const vec_t& pars,
 			double& cov_min,
 			double& cov_max) const {
-			if (cov_fct_type_ == "space_time_gneiting") {
+			if (IsSpaceTimeGneiting()) {
 				double dist_time_min;
 				double dist_time_max;
 				SpaceTimeGneitingTimeLagsBox(point, lower, upper, dist_time_min, dist_time_max);
@@ -1276,7 +1322,7 @@ namespace GPBoost {
 			const double* upper,
 			int dim,
 			const vec_t& pars) const {
-			if (cov_fct_type_ == "space_time_gneiting") {
+			if (IsSpaceTimeGneiting()) {
 				// the covariance is positive
 				double dist_time_min;
 				double dist_time_max;
@@ -1314,7 +1360,7 @@ namespace GPBoost {
 		std::vector<double> NeighborSearchCoordinateScales(int dim,
 			const vec_t& pars) const {
 			std::vector<double> scales;
-			if (cov_fct_type_ == "space_time_gneiting") {
+			if (IsSpaceTimeGneiting()) {
 				const double time_half = HalfValueDistance([&](double u) { return SpaceTimeGneitingCovarianceUpperBound(u, 0., 0., pars); });
 				const double space_half = HalfValueDistance([&](double h) { return SpaceTimeGneitingCovarianceUpperBound(0., 0., h, pars); });
 				scales.assign(dim, 1. / space_half);
@@ -1894,7 +1940,7 @@ namespace GPBoost {
 					}
 				}//end cov_fct_type_ == "exponential" || cov_fct_type_ == "gaussian" || cov_fct_type_ == "powered_exponential" || cov_fct_type_ == "matern" || cov_fct_type_ == "matern_estimate_shape"
 				else if (cov_fct_type_ == "matern_space_time" || cov_fct_type_ == "matern_space_time_estimate_shape" ||
-					cov_fct_type_ == "space_time_gneiting") {
+					IsSpaceTimeGneiting()) {
 					std::vector<double> distances_time(num_distances);
 					if (use_subsamples) {
 						den_mat_t coords_space = coords(sample_ind, Eigen::seq(1, Eigen::last));
@@ -1930,7 +1976,7 @@ namespace GPBoost {
 						Log::REFatal(("Cannot find an initial value for the temporal range parameter "
 							"since both the median and the average distances among time points are zero " + add_error_str).c_str());
 					}
-				}//end cov_fct_type_ == "matern_space_time" || cov_fct_type_ == "matern_space_time_estimate_shape" || cov_fct_type_ == "space_time_gneiting"
+				}//end cov_fct_type_ == "matern_space_time" || cov_fct_type_ == "matern_space_time_estimate_shape" || IsSpaceTimeGneiting()
 				else if (cov_fct_type_ == "matern_ard" || cov_fct_type_ == "gaussian_ard" || cov_fct_type_ == "matern_ard_estimate_shape") {
 					med_dist_per_coord = std::vector<double>((int)coords.cols());
 					std::vector<bool> feature_is_constant((int)coords.cols(), false);
@@ -2073,7 +2119,8 @@ namespace GPBoost {
 				else if (cov_fct_type_ == "powered_exponential") {
 					pars[1] = 3. / std::pow(med_dist / 2., shape_);
 				}
-				else if (cov_fct_type_ == "space_time_gneiting") {//pars Parameter in the following order : sigma2, a, c, alpha, nu, beta, delta
+				else if (IsSpaceTimeGneiting()) {
+					// pars: sigma2, a, c, alpha, nu (gamma for 'space_time_gneiting_powered_exponential'), beta, delta
 					// alpha = beta = delta = 0.5 and a such that the correlation at the time step (and spatial distance zero) is 0.5,
 					//	i.e., (a * time_step^(2 * alpha) + 1)^(-(delta + beta * dim_space / 2)) = 0.5, but at least 0.05 at half the
 					//	median time lag (as for the spatial range c). With almost no temporal correlation at the time step, all
@@ -2091,9 +2138,17 @@ namespace GPBoost {
 					const double a_time_step = (std::pow(0.5, -1. / kappa_init) - 1.) / std::pow(time_step, 2. * alpha_init);
 					const double a_med_dist = (std::pow(0.05, -1. / kappa_init) - 1.) / std::pow(med_dist_time / 2., 2. * alpha_init);
 					pars[1] = std::min(a_time_step, a_med_dist);//a
-					pars[2] = 2. * 4.7 / med_dist_space;//c, range such that correlation at 0.05 at half the median distance
+					if (cov_fct_type_ == "space_time_gneiting_powered_exponential") {
+						// gamma = 1/2, an exponential spatial correlation, and c such that exp(-(c * h)^(2 * gamma)) = 0.05 at half the median distance h
+						const double gamma_init = 0.5;
+						pars[2] = 2. * std::pow(std::log(20.), 1. / (2. * gamma_init)) / med_dist_space;//c
+						pars[4] = GneitingUnitParToInternal(gamma_init);//gamma
+					}
+					else {
+						pars[2] = 2. * 4.7 / med_dist_space;//c, range such that correlation at 0.05 at half the median distance
+						pars[4] = GneitingNuToInternal(1.5);//nu -> matern 1.5
+					}
 					pars[3] = GneitingUnitParToInternal(alpha_init);//alpha, in the interior since the temporal covariance is analytic for alpha = 1, which can make the covariance matrix almost singular
-					pars[4] = GneitingNuToInternal(1.5);//nu -> matern 1.5
 					pars[5] = GneitingUnitParToInternal(beta_init);//beta
 					pars[6] = delta_init;//delta
 				}
@@ -2500,6 +2555,14 @@ namespace GPBoost {
 					return SpaceTimeGneitingCovariance_vec(coords, coords_pred, pars);
 				};
 			}
+			else if (cov_fct_type_ == "space_time_gneiting_powered_exponential") {
+				CovFct_coords_ = [this](const int i, const int j, const den_mat_t* coords, const den_mat_t* coords_pred, const vec_t& pars) -> double {
+					return SpaceTimeGneitingPoweredExponentialCovariance(i, j, coords, coords_pred, pars);
+				};
+				CovFct_coords_vec_ = [this](const vec_t& coords, const vec_t& coords_pred, const vec_t& pars) -> double {
+					return SpaceTimeGneitingPoweredExponentialCovariance_vec(coords, coords_pred, pars);
+				};
+			}
 			else if (cov_fct_type_ == "hurst" || cov_fct_type_ == "hurst_ard") {
 				CovFct_coords_ = [this](const int i, const int j, const den_mat_t* coords, const den_mat_t* coords_pred, const vec_t& pars) -> double {
 					return HurstCovariance(i, j, coords, coords_pred, pars);
@@ -2817,6 +2880,12 @@ namespace GPBoost {
 					return GradientSpaceTimeGneitingCovariance(i, j, coords, coords_pred, pars, ind_par, transf_scale, nugget_var);
 				};
 			}
+			else if (cov_fct_type_ == "space_time_gneiting_powered_exponential") {
+				GradientCovFct_coords_ = [this](const int i, const int j, const den_mat_t* coords, const den_mat_t* coords_pred,
+					const vec_t& pars, const int ind_par, bool transf_scale, double nugget_var) -> double {
+					return GradientSpaceTimeGneitingPoweredExponentialCovariance(i, j, coords, coords_pred, pars, ind_par, transf_scale, nugget_var);
+				};
+			}
 			else if (cov_fct_type_ == "hurst") {
 				GradientCovFct_coords_ = [this](const int i, const int j, const den_mat_t* coords, const den_mat_t* coords_pred,
 					const vec_t& pars, const int /* ind_par */, bool transf_scale, double nugget_var) -> double {
@@ -3084,13 +3153,48 @@ namespace GPBoost {
 		}// end SpaceTimeGneitingCovariance_vec
 
 		/*!
+		* \brief Space-time covariance function of Gneiting (2002), Eq. (16), with the powered exponential spatial correlation exp(-x^(2 gamma)),
+		*		0 < gamma <= 1, in place of the Matern correlation: C(h, u) = sigma2 / psi(u)^(delta + beta d / 2) * exp(-x^(2 gamma)) with
+		*		x = c |h| / psi(u)^(beta / 2), psi(u) = a |u|^(2 alpha) + 1, and the spatial dimension d. gamma = 1/2 gives 'space_time_gneiting'
+		*		with nu = 1/2, and gamma = 1 a Gaussian spatial correlation. c has the unit 1 / distance for every gamma
+		* \param i Location for coords_ptr
+		* \param j Location for coords_pred_ptr
+		* \param coords Coordinates
+		* \param coords_pred Coordinates
+		* \param pars Parameter in the following order: sigma2, a, c, alpha, gamma, beta, delta, with the internal parameters of alpha, gamma,
+		*		and beta (see 'GneitingUnitParFromInternal')
+		* \return covariance
+		*/
+		inline double SpaceTimeGneitingPoweredExponentialCovariance(const int i,
+			const int j,
+			const den_mat_t* coords,
+			const den_mat_t* coords_pred,
+			const vec_t& pars) const {
+			vec_t coords_vec = (*coords).row(j);
+			vec_t coords_pred_vec = (*coords_pred).row(i);
+			return SpaceTimeGneitingPoweredExponentialCovariance_vec(coords_vec, coords_pred_vec, pars);
+		}// end SpaceTimeGneitingPoweredExponentialCovariance
+		inline double SpaceTimeGneitingPoweredExponentialCovariance_vec(const vec_t& coords,
+			const vec_t& coords_pred,
+			const vec_t& pars) const {
+			const int dim_space = (int)coords.size() - 1;
+			const double dist_time = std::abs(coords_pred[0] - coords[0]);
+			const double dist_space = (coords_pred.tail(dim_space) - coords.tail(dim_space)).norm();
+			const std::array<double, 7> pars_alpha_gamma_beta = GneitingParsWithAlphaGammaBeta(pars.data());
+			double psi, scaled_dist, scaled_var;
+			SpaceTimeGneitingTerms(dist_time, dist_space, dim_space, pars_alpha_gamma_beta.data(), psi, scaled_dist, scaled_var);
+			return(PoweredExponentialCovariance(scaled_dist, scaled_var, 1., 2. * pars_alpha_gamma_beta[4]));
+		}// end SpaceTimeGneitingPoweredExponentialCovariance_vec
+
+		/*!
 		* \brief Upper bound of the 'space_time_gneiting' covariance of two points whose time lag is between 'dist_time_min' and
 		*		'dist_time_max' and whose spatial distance is at least 'dist_space_min'. The two factors of the covariance are bounded
 		*		separately: 1 / psi(u)^(delta + beta d / 2) with psi(u) = a u^(2 alpha) + 1 decreases with the time lag u, and the
-		*		Matern correlation decreases with its argument c h / psi(u)^(beta / 2), which is smallest for the smallest spatial
-		*		distance h and the largest time lag
-		* \param pars Parameters in the following order: sigma2, a, c, alpha, nu, beta, delta, with the internal parameters of alpha, nu, and
-		*		beta (see 'GneitingUnitParFromInternal' and 'GneitingNuFromInternal')
+		*		spatial correlation (Matern, or powered exponential for 'space_time_gneiting_powered_exponential') decreases with its
+		*		argument c h / psi(u)^(beta / 2), which is smallest for the smallest spatial distance h and the largest time lag
+		* \param pars Parameters in the following order: sigma2, a, c, alpha, nu (gamma for 'space_time_gneiting_powered_exponential'),
+		*		beta, delta, with the internal parameters of alpha, nu or gamma, and beta (see 'GneitingUnitParFromInternal' and
+		*		'GneitingNuFromInternal')
 		*/
 		double SpaceTimeGneitingCovarianceUpperBound(double dist_time_min,
 			double dist_time_max,
@@ -3144,33 +3248,41 @@ namespace GPBoost {
 
 		/*!
 		* \brief 'space_time_gneiting' covariance sigma2 / psi(u)^(delta + beta d / 2) * M(c h / psi(v)^(beta / 2)) with the time lag
-		*		u in the factor and v in the argument of the Matern correlation M. For two points, u and v both equal their time lag
-		* \param pars Parameters in the following order: sigma2, a, c, alpha, nu, beta, delta, with the internal parameters of alpha, nu, and
-		*		beta (see 'GneitingUnitParFromInternal' and 'GneitingNuFromInternal')
+		*		u in the factor and v in the argument of the spatial correlation M, the Matern correlation or, for
+		*		'space_time_gneiting_powered_exponential', the powered exponential one. For two points, u and v both equal their time lag
+		* \param pars Parameters in the following order: sigma2, a, c, alpha, nu (gamma for 'space_time_gneiting_powered_exponential'),
+		*		beta, delta, with the internal parameters of alpha, nu or gamma, and beta (see 'GneitingUnitParFromInternal' and
+		*		'GneitingNuFromInternal')
 		*/
 		double SpaceTimeGneitingCovarianceSeparateTimeLags(double dist_time_factor,
 			double dist_time_argument,
 			double dist_space,
 			const vec_t& pars) const {
-			const double alpha = GneitingUnitParFromInternal(pars[3]), nu = GneitingNuFromInternal(pars[4]), beta = GneitingUnitParFromInternal(pars[5]);
+			const double alpha = GneitingUnitParFromInternal(pars[3]), beta = GneitingUnitParFromInternal(pars[5]);
 			const double psi_factor = pars[1] * std::pow(dist_time_factor, 2 * alpha) + 1.;
 			const double psi_argument = pars[1] * std::pow(dist_time_argument, 2 * alpha) + 1.;
 			const double scaled_dist = pars[2] * dist_space / std::pow(psi_argument, beta / 2.);
-			double matern_correlation = 1.;
-			if (TwoNumbersAreEqual<double>(nu, 0.5)) {
-				matern_correlation = MaternCovarianceShape0_5(scaled_dist, 1.);
+			double spatial_correlation = 1.;
+			if (is_space_time_gneiting_powered_exponential_) {
+				spatial_correlation = PoweredExponentialCovariance(scaled_dist, 1., 1., 2. * GneitingUnitParFromInternal(pars[4]));
 			}
-			else if (TwoNumbersAreEqual<double>(nu, 1.5)) {
-				matern_correlation = MaternCovarianceShape1_5(scaled_dist, 1.);
-			}
-			else if (TwoNumbersAreEqual<double>(nu, 2.5)) {
-				matern_correlation = MaternCovarianceShape2_5(scaled_dist, 1.);
-			}
-			else if (scaled_dist > 0.) {
-				matern_correlation = MaternCorrelationGeneralShape(scaled_dist, nu);
+			else {
+				const double nu = GneitingNuFromInternal(pars[4]);
+				if (TwoNumbersAreEqual<double>(nu, 0.5)) {
+					spatial_correlation = MaternCovarianceShape0_5(scaled_dist, 1.);
+				}
+				else if (TwoNumbersAreEqual<double>(nu, 1.5)) {
+					spatial_correlation = MaternCovarianceShape1_5(scaled_dist, 1.);
+				}
+				else if (TwoNumbersAreEqual<double>(nu, 2.5)) {
+					spatial_correlation = MaternCovarianceShape2_5(scaled_dist, 1.);
+				}
+				else if (scaled_dist > 0.) {
+					spatial_correlation = MaternCorrelationGeneralShape(scaled_dist, nu);
+				}
 			}
 			const int dim_space = dim_coordinates_ - 1;
-			return(pars[0] / std::pow(psi_factor, pars[6] + beta * dim_space / 2.) * matern_correlation);
+			return(pars[0] / std::pow(psi_factor, pars[6] + beta * dim_space / 2.) * spatial_correlation);
 		}// end SpaceTimeGneitingCovarianceSeparateTimeLags
 
 		/*!
@@ -3251,6 +3363,71 @@ namespace GPBoost {
 			grad *= cm;
 			return(grad);
 		}// end GradientSpaceTimeGneitingCovariance
+
+		/*!
+		* \brief Gradient of the covariance function 'SpaceTimeGneitingPoweredExponentialCovariance'. With C = s * exp(-x^(2 gamma)), where
+		*		s = sigma2 / psi^(delta + beta d / 2) and x = c |h| / psi^(beta / 2) (see 'SpaceTimeGneitingTerms'), the derivative of C
+		*		w.r.t. a, c, alpha, beta, or delta is (ds - s 2 gamma x^(2 gamma - 1) dx) exp(-x^(2 gamma)), and w.r.t. gamma it is
+		*		-2 x^(2 gamma) log(x) C, which tends to 0 for x -> 0
+		* \param i Row index for coords
+		* \param j Row index for coords_pred
+		* \param coords Coordinates
+		* \param coords_pred Coordinates
+		* \param pars Parameter in the following order: sigma2, a, c, alpha, gamma, beta, delta, with the internal parameters of alpha, gamma,
+		*		and beta (see 'GneitingUnitParFromInternal')
+		* \param ind_par Parameter number for which the gradient is calculated, from 0 to 5 for a, c, alpha, gamma, beta, delta (sigma2 is not
+		*		included, see 'GradientSpaceTimeGneitingCovariance')
+		* \param transf_scale If true, the gradient is w.r.t. the logarithm of the (internal) parameter, otherwise w.r.t. the parameter
+		*		on the original scale (and multiplied with nugget_var)
+		* \param nugget_var Nugget variance
+		* \return Gradient of covariance
+		*/
+		inline double GradientSpaceTimeGneitingPoweredExponentialCovariance(const int i,
+			const int j,
+			const den_mat_t* coords,
+			const den_mat_t* coords_pred,
+			const vec_t& pars,
+			const int ind_par,
+			bool transf_scale,
+			double nugget_var) const {
+			CHECK(0 <= ind_par && ind_par <= 5);
+			vec_t coords_vec = (*coords).row(j);
+			vec_t coords_pred_vec = (*coords_pred).row(i);
+			const int dim_space = (int)coords->cols() - 1;
+			const double dist_time = std::abs(coords_pred_vec[0] - coords_vec[0]);
+			const double dist_space = (coords_pred_vec.tail(dim_space) - coords_vec.tail(dim_space)).norm();
+			const std::array<double, 7> pars_alpha_gamma_beta = GneitingParsWithAlphaGammaBeta(pars.data());
+			const double gamma = pars_alpha_gamma_beta[4];
+			double psi, scaled_dist, scaled_var;
+			SpaceTimeGneitingTerms(dist_time, dist_space, dim_space, pars_alpha_gamma_beta.data(), psi, scaled_dist, scaled_var);
+			const double scaled_dist_pow = std::pow(scaled_dist, 2. * gamma);
+			const double correlation = std::exp(-scaled_dist_pow);
+			const double cov = scaled_var * correlation;
+			if (cov == 0.) {
+				// all derivatives are zero where the covariance underflows, also where x^(2 gamma) log(x) is infinite
+				return(0.);
+			}
+			double cm = transf_scale ? pars[ind_par + 1] : nugget_var;// multiplicative constant to get gradient on log-scale or backtransform with nugget variance
+			if (transf_scale && (ind_par == 2 || ind_par == 3 || ind_par == 4)) {//alpha, gamma, beta: derivative w.r.t. the logarithm of the internal parameter
+				cm = GneitingUnitParDerivLogInternal(pars[ind_par + 1]);
+			}
+			double grad = 0.;
+			if (ind_par == 3) {//gamma
+				if (scaled_dist > 0.) {
+					grad = -2. * scaled_dist_pow * std::log(scaled_dist) * cov;
+				}
+			}
+			else {//a, c, alpha, beta, delta
+				double scaled_dist_deriv, scaled_var_deriv;
+				SpaceTimeGneitingTermsDerivatives(dist_time, dist_space, dim_space, pars_alpha_gamma_beta.data(), psi, ind_par, scaled_dist_deriv, scaled_var_deriv);
+				grad = scaled_var_deriv * correlation;
+				// x^(2 gamma - 1) is infinite at x = 0 for gamma < 1/2, where the derivative of x is 0
+				if (scaled_dist > 0.) {
+					grad -= cov * 2. * gamma * scaled_dist_pow / scaled_dist * scaled_dist_deriv;
+				}
+			}
+			return(cm * grad);
+		}// end GradientSpaceTimeGneitingPoweredExponentialCovariance
 
 		/*!
 		* \brief Calculate Hurst covariance function
@@ -3671,6 +3848,13 @@ namespace GPBoost {
 
 		/*! \brief Type of covariance function  */
 		string_t cov_fct_type_;
+		/*!
+		* \brief True for 'space_time_gneiting' and 'space_time_gneiting_powered_exponential' (see 'IsSpaceTimeGneiting'). Stored since
+		*		the bounds of the neighbor searches need it in every evaluation
+		*/
+		bool is_space_time_gneiting_ = false;
+		/*! \brief True for 'space_time_gneiting_powered_exponential' */
+		bool is_space_time_gneiting_powered_exponential_ = false;
 		/*! \brief Shape parameter of covariance function (=smoothness parameter for Matern covariance) */
 		double shape_;
 		/*! \brief Order m of the 'hurst' and 'hurst_ard' covariance functions (m - 1 < H < m), 1 for all other covariance functions */
@@ -3724,7 +3908,7 @@ namespace GPBoost {
 		const std::set<string_t> SUPPORTED_COV_TYPES_{ "exponential", "powered_exponential",
 			"matern", "matern_ard", "matern_space_time", "matern_estimate_shape", "matern_ard_estimate_shape",
 			"matern_space_time_estimate_shape", "gaussian", "gaussian_ard",
-			"space_time_gneiting", "wendland", "linear", "hurst", "hurst_ard"};
+			"space_time_gneiting", "space_time_gneiting_powered_exponential", "wendland", "linear", "hurst", "hurst_ard"};
 		/*!
 		* \brief Largest p for which the closed form of the Matern correlation with smoothness p + 1/2 is used. Its cost grows with p,
 		*		and the Matern covariance is practically the Gaussian one for a larger smoothness

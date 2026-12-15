@@ -274,6 +274,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     settings <- list(
       list(coords = coords_space_time, coords_pred = coords_pred_space_time, cov_function = "space_time_gneiting",
            ind_points_selection = "space_time_kmeans++", cov_pars = c(0.1, 1, 0.5, 80, 0.5, 1.5, 0.9, 0.1), nll = 5084.8382645356),
+      list(coords = coords_space_time, coords_pred = coords_pred_space_time, cov_function = "space_time_gneiting_powered_exponential",
+           ind_points_selection = "space_time_kmeans++", cov_pars = c(0.1, 1, 0.5, 80, 0.5, 0.7, 0.9, 0.1), nll = 5039.1784581650),
       list(coords = coords_2d, coords_pred = matrix(sim_rand_unif(n = 1000, init_c = 0.11), ncol = 2), cov_function = "matern",
            ind_points_selection = "kmeans++", cov_pars = c(0.1, 1, 0.05), nll = 10454.8759004772),
       list(coords = coords_3d, coords_pred = matrix(sim_rand_unif(n = 1500, init_c = 0.19), ncol = 3), cov_function = "matern_ard",

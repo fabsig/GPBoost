@@ -137,3 +137,21 @@ def test_subsets_without_raw_data_created_before_the_fidelity_feature_is_added()
     booster = gpb.train(params=_PARAMS, train_set=subset, gp_model=_gp_model(coords[rows]), num_boost_round=3,
                         train_gp_model_cov_pars=False)
     assert booster.num_feature() == 3
+
+
+@pytest.mark.parametrize("base,smoothness_name,smoothness", [("space_time_gneiting", "nu", 1.5),
+                                                             ("space_time_gneiting_powered_exponential", "gamma", 0.7)])
+def test_gneiting_base_covariances_have_seven_named_parameters_per_process(base, smoothness_name, smoothness):
+    rng = np.random.default_rng(2)
+    coords = np.column_stack((10. * rng.uniform(size=50), rng.uniform(size=(50, 2)), np.repeat([0., 1.], 25)))
+    y = rng.normal(size=50)
+    base_pars = [1., 0.3, 2., 0.6, smoothness, 0.7, 1.]
+    cov_pars = np.array([0.1] + base_pars + base_pars + [-0.6])
+    gp_model = gpb.GPModel(gp_coords=coords, cov_function="ar1_mf_" + base, likelihood="gaussian")
+    gp_model.fit(y=y, params={"init_cov_pars": cov_pars, "maxit": 0})
+    base_names = ["sigma2", "a", "c", "alpha", smoothness_name, "beta", "delta"]
+    expected_names = (["Error_var"] + ["low_" + name for name in base_names] +
+                      ["discrepancy_" + name for name in base_names] + ["rho"])
+    cov_pars_fit = gp_model.get_cov_pars()
+    assert list(cov_pars_fit.columns) == expected_names
+    np.testing.assert_allclose(cov_pars_fit.values.ravel(), cov_pars)

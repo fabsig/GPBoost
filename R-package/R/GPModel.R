@@ -230,6 +230,11 @@
 #' This covariance has seven parameters (in the following order: sigma2, a, c, alpha, nu, beta, delta) which are all estimated by default. 
 #' You can disable the estimation of some of these parameter using the 'estimate_cov_par_index' argument of the \code{params} argument in either 
 #' the \code{fit} function of a \code{gp_model} object or the \code{set_optim_params} function prior to estimation. }
+#' \item{ "space_time_gneiting_powered_exponential": same as "space_time_gneiting", but with the powered exponential spatial
+#' correlation exp(-x^(2 * gamma)), 0 < gamma <= 1, in place of the Matern correlation: C(h, u) = sigma2 / psi(u)^(delta + beta * d / 2) *
+#' exp(-x^(2 * gamma)) with x = c * |h| / psi(u)^(beta / 2), psi(u) = a * |u|^(2 * alpha) + 1, and the spatial dimension d. gamma = 1/2
+#' gives "space_time_gneiting" with nu = 1/2, and gamma = 1 a Gaussian spatial correlation. The seven parameters are, in this order,
+#' sigma2, a, c, alpha, gamma, beta, delta. }
 #' \item{ "matern_ard": anisotropic Matern covariance function with Automatic Relevance Determination (ARD), 
 #' i.e., with a different range parameter for every coordinate of \code{gp_coords} }
 #' \item{ "matern_ard_estimate_shape": same as "matern_ard" but the smoothness parameter is also estimated }
@@ -303,9 +308,10 @@
 #' \item{"none": No approximation }
 #' \item{"vecchia": Vecchia approximation; see Sigrist (2022, JMLR) for more details.
 #' For "matern_space_time", "matern_space_time_estimate_shape", "matern_ard", "gaussian_ard", "matern_ard_estimate_shape",
-#' "space_time_gneiting", and "ar1_mf_<base>", neighbors are the points with the largest absolute correlations and are
-#' redetermined during parameter estimation. For "space_time_gneiting" and "ar1_mf_<base>", gp_approx = "vecchia_euclidean"
-#' selects the nearest neighbors in Euclidean distance instead. }
+#' "space_time_gneiting", "space_time_gneiting_powered_exponential", and "ar1_mf_<base>", neighbors are the points with the
+#' largest absolute correlations and are redetermined during parameter estimation. For "space_time_gneiting",
+#' "space_time_gneiting_powered_exponential", and "ar1_mf_<base>", gp_approx = "vecchia_euclidean" selects the nearest neighbors in
+#' Euclidean distance instead. }
 #' \item{"full_scale_vecchia": Vecchia-inducing points full-scale (VIF) approximation; 
 #' see Gyger, Furrer, and Sigrist (2026, JMLR) for more details. gp_approx = "vif" is an alias.
 #' By default, the neighbors of the Vecchia part are the nearest points in Euclidean distance, except for "matern_space_time",
@@ -1179,6 +1185,8 @@ gpb.GPModel <- R6::R6Class(
           dim_spatial <- private$dim_coords - 1L
           if (base_cov_function == "space_time_gneiting") {
             base_names <- c("sigma2", "a", "c", "alpha", "nu", "beta", "delta")
+          } else if (base_cov_function == "space_time_gneiting_powered_exponential") {
+            base_names <- c("sigma2", "a", "c", "alpha", "gamma", "beta", "delta")
           } else if (base_cov_function == "matern_space_time" || base_cov_function == "exponential_space_time") {
             base_names <- c("GP_var", "GP_range_time", "GP_range_space")
           } else if (base_cov_function == "matern_space_time_estimate_shape") {
@@ -1206,6 +1214,8 @@ gpb.GPModel <- R6::R6Class(
                                      "rho")
         } else if (private$cov_function == "space_time_gneiting") {
           private$cov_par_names <- c(private$cov_par_names,"sigma2", "a", "c", "alpha", "nu", "beta", "delta")
+        } else if (private$cov_function == "space_time_gneiting_powered_exponential") {
+          private$cov_par_names <- c(private$cov_par_names,"sigma2", "a", "c", "alpha", "gamma", "beta", "delta")
         } else if (private$cov_function == "matern_space_time" | private$cov_function == "exponential_space_time") {
           private$cov_par_names <- c(private$cov_par_names,"GP_var", "GP_range_time", "GP_range_space")
         } else if (private$cov_function == "matern_space_time_estimate_shape") {
@@ -1247,8 +1257,8 @@ gpb.GPModel <- R6::R6Class(
           if (dim(gp_rand_coef_data)[1] != private$num_data) {
             stop("GPModel: Number of data points in ", sQuote("gp_rand_coef_data"), " does not match number of data points")
           }
-          if (private$cov_function == "space_time_gneiting") {
-            stop("random coefficients are currently not supported for 'space_time_gneiting' ")
+          if (private$cov_function %in% c("space_time_gneiting", "space_time_gneiting_powered_exponential")) {
+            stop("random coefficients are currently not supported for '", private$cov_function, "' ")
           }
           private$num_gp_rand_coef <- as.integer(dim(gp_rand_coef_data)[2])
           private$gp_rand_coef_data <- gp_rand_coef_data
@@ -3457,7 +3467,7 @@ gpb.GPModel <- R6::R6Class(
       if (startsWith(private$cov_function, "ar1_mf_")) {
         base_cov_function <- substring(private$cov_function, nchar("ar1_mf_") + 1L)
         dim_spatial <- private$dim_coords - 1L
-        if (base_cov_function == "space_time_gneiting") {
+        if (base_cov_function %in% c("space_time_gneiting", "space_time_gneiting_powered_exponential")) {
           num_par_base <- 7L
         } else if (base_cov_function == "matern_space_time" | base_cov_function == "exponential_space_time" |
                    base_cov_function == "matern_estimate_shape") {
@@ -3475,7 +3485,7 @@ gpb.GPModel <- R6::R6Class(
           num_par_base <- 2L
         }
         num_par_per_GP <- 2L * num_par_base + 1L
-      } else if (private$cov_function == "space_time_gneiting") {
+      } else if (private$cov_function %in% c("space_time_gneiting", "space_time_gneiting_powered_exponential")) {
         num_par_per_GP <- 7L
       } else if (private$cov_function == "matern_space_time" | private$cov_function == "exponential_space_time" | 
                  private$cov_function == "matern_estimate_shape") {
