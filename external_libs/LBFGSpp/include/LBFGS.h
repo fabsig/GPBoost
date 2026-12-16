@@ -167,7 +167,20 @@ public:
             m_fx[0] = fx;
 
         // Early exit if the initial x is already a minimizer
-        if (m_gnorm <= m_param.epsilon || m_gnorm <= m_param.epsilon_rel * x.norm())
+        bool initial_x_is_minimizer = m_gnorm <= m_param.epsilon || m_gnorm <= m_param.epsilon_rel * x.norm();
+        // ChangedForGPBoost: as at the end of the iterations below, the neighbors / inducing points are redetermined for the
+        //	returned parameters, and the criterion is checked again for them
+        if (initial_x_is_minimizer && f.LearnCovarianceParameters() && f.ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true))
+        {
+            f.RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);
+            fx = f(x, m_grad, true, true);
+            f.SetLag1Modes();
+            m_gnorm = m_grad.norm();
+            if (fpast > 0)
+                m_fx[0] = fx;
+            initial_x_is_minimizer = m_gnorm <= m_param.epsilon || m_gnorm <= m_param.epsilon_rel * x.norm();
+        }
+        if (initial_x_is_minimizer)
         {
             m_criterion_satisfied = true; // ChangedForGPBoost
             return 1;

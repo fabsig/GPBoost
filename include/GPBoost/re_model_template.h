@@ -2058,32 +2058,26 @@ namespace GPBoost {
 						if (!na_or_inf_occurred) {
 							// Check convergence
 							terminate_optim = CheckOptimizerHasConverged(cov_aux_pars, cov_aux_pars_lag1, beta_lag1);
-							// Neighbors / inducing points are also redetermined in the last iteration so that they correspond to the returned parameters
-							const bool force_redetermination = terminate_optim || num_iter_ == max_iter - 1;
-							if (learn_covariance_parameters && ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redetermination)) {
-								RedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redetermination, force_redetermination);//called only in certain iterations if gp_approx_ == "vecchia" and neighbors are selected based on correlations and not distances
-								if (convergence_criterion_ == "relative_change_in_log_likelihood") {
-									//recalculate old objective function when neighbors have been redetermined
-									if (has_covariates_) {
-										UpdateFixedEffects(beta_lag1, fixed_effects, fixed_effects_vec);
-										fixed_effects_ptr = fixed_effects_vec.data();
-									}
-									if (estimate_aux_pars_) {
-										SetAuxPars(cov_aux_pars_lag1.data() + num_cov_par_);
-									}
-									CalcCovFactorOrModeAndNegLL(cov_aux_pars_lag1.segment(0, num_cov_par_), fixed_effects_ptr);//recalculate old log-likelihood
-									neg_log_likelihood_lag1_ = neg_log_likelihood_;
-									if (has_covariates_) {
-										UpdateFixedEffects(beta_, fixed_effects, fixed_effects_vec);
-										fixed_effects_ptr = fixed_effects_vec.data();
-									}
-									if (estimate_aux_pars_) {
-										SetAuxPars(cov_aux_pars.data() + num_cov_par_);
-									}
-								}
-								// The next gradient, the convergence check, and later predictions need the factorization (or mode) for the new neighbors / inducing points
-								CalcCovFactorOrModeAndNegLL(cov_aux_pars.segment(0, num_cov_par_), fixed_effects_ptr);
+							// Neighbors / inducing points are redetermined in certain iterations and for the returned parameters, i.e., when
+							//	the optimizer has converged (also after a redetermination in a certain iteration) and in the last iteration
+							bool final_redetermination = terminate_optim || num_iter_ == max_iter - 1;
+							if (learn_covariance_parameters && ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(final_redetermination)) {
+								bool ind_points_redetermined = redetermine_inducing_points_;
+								RedetermineNeighborsIndPointsAndRecalcNegLL(final_redetermination, cov_aux_pars, cov_aux_pars_lag1, beta_lag1,
+									fixed_effects, fixed_effects_vec, fixed_effects_ptr);
 								terminate_optim = CheckOptimizerHasConverged(cov_aux_pars, cov_aux_pars_lag1, beta_lag1);
+								if (terminate_optim && !final_redetermination && ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
+									final_redetermination = true;
+									ind_points_redetermined = redetermine_inducing_points_;
+									RedetermineNeighborsIndPointsAndRecalcNegLL(true, cov_aux_pars, cov_aux_pars_lag1, beta_lag1,
+										fixed_effects, fixed_effects_vec, fixed_effects_ptr);
+									terminate_optim = CheckOptimizerHasConverged(cov_aux_pars, cov_aux_pars_lag1, beta_lag1);
+								}
+								// The regression coefficients and the error variance of this iteration have been estimated for the previous
+								//	inducing points, which can differ materially from the final ones (e.g., a new draw of 'kmeans++')
+								if (final_redetermination && ind_points_redetermined && (terminate_optim || num_iter_ == max_iter - 1) && gauss_likelihood_) {
+									ProfileOutCoefAndErrorVarianceForFinalIndPoints(cov_aux_pars, fixed_effects, fixed_effects_vec);
+								}
 							}
 							// Trace output for convergence monitoring
 							if ((num_iter_ < 10 || ((num_iter_ + 1) % 10 == 0 && (num_iter_ + 1) < 100) || ((num_iter_ + 1) % 100 == 0 && (num_iter_ + 1) < 1000) ||
@@ -2453,6 +2447,70 @@ namespace GPBoost {
 			} // end check convergence
 			return false;
 		}//CheckOptimizerHasConverged
+
+		/*!
+		* \brief Redetermine inducing points or/and correlation-based nearest neighbors in the internal optimizers and recalculate the
+		*		covariance factor (or mode) and the negative log-likelihood for them at the current parameters and, for the convergence
+		*		criterion 'relative_change_in_log_likelihood', at the parameters of the previous iteration
+		* \param final_pars See 'RedetermineNearestNeighborsVecchiaInducingPointsFITC()'
+		* \param cov_aux_pars Covariance and auxiliary parameters
+		* \param cov_aux_pars_lag1 Covariance and auxiliary parameters of the previous iteration
+		* \param beta_lag1 Linear regression coefficients of the previous iteration
+		* \param fixed_effects Externally provided fixed effects component of location parameter
+		* \param[out] fixed_effects_vec Fixed effects including the linear regression term
+		* \param[out] fixed_effects_ptr Pointer to the fixed effects
+		*/
+		void RedetermineNeighborsIndPointsAndRecalcNegLL(bool final_pars,
+			const vec_t& cov_aux_pars,
+			const vec_t& cov_aux_pars_lag1,
+			const vec_t& beta_lag1,
+			const double* fixed_effects,
+			vec_t& fixed_effects_vec,
+			const double*& fixed_effects_ptr) {
+			RedetermineNearestNeighborsVecchiaInducingPointsFITC(final_pars, final_pars);
+			if (convergence_criterion_ == "relative_change_in_log_likelihood") {
+				if (has_covariates_) {
+					UpdateFixedEffects(beta_lag1, fixed_effects, fixed_effects_vec);
+					fixed_effects_ptr = fixed_effects_vec.data();
+				}
+				if (estimate_aux_pars_) {
+					SetAuxPars(cov_aux_pars_lag1.data() + num_cov_par_);
+				}
+				CalcCovFactorOrModeAndNegLL(cov_aux_pars_lag1.segment(0, num_cov_par_), fixed_effects_ptr);
+				neg_log_likelihood_lag1_ = neg_log_likelihood_;
+				if (has_covariates_) {
+					UpdateFixedEffects(beta_, fixed_effects, fixed_effects_vec);
+					fixed_effects_ptr = fixed_effects_vec.data();
+				}
+				if (estimate_aux_pars_) {
+					SetAuxPars(cov_aux_pars.data() + num_cov_par_);
+				}
+			}
+			// The next gradient, the convergence check, and later predictions need the factorization (or mode) for the new neighbors / inducing points
+			CalcCovFactorOrModeAndNegLL(cov_aux_pars.segment(0, num_cov_par_), fixed_effects_ptr);
+		}//end RedetermineNeighborsIndPointsAndRecalcNegLL
+
+		/*!
+		* \brief Profile out the linear regression coefficients (if 'optimizer_coef_' is 'wls') and the error variance (if no marginal
+		*		variance is kept constant) for the current factorization and update the negative log-likelihood. Used by the internal
+		*		optimizers for Gaussian likelihoods after the final redetermination of the inducing points
+		* \param[out] cov_aux_pars Covariance and auxiliary parameters, the error variance is updated
+		* \param fixed_effects Externally provided fixed effects component of location parameter
+		* \param[out] fixed_effects_vec Fixed effects including the linear regression term (not used for Gaussian likelihoods)
+		*/
+		void ProfileOutCoefAndErrorVarianceForFinalIndPoints(vec_t& cov_aux_pars,
+			const double* fixed_effects,
+			vec_t& fixed_effects_vec) {
+			CHECK(gauss_likelihood_);
+			if (has_covariates_ && optimizer_coef_ == "wls") {
+				ProfileOutCoef(fixed_effects, fixed_effects_vec);
+				EvalNegLogLikelihoodOnlyUpdateFixedEffects(cov_aux_pars[0], neg_log_likelihood_);
+			}
+			if (!AnyMarginalVarianceKeptConstant()) {
+				ProfileOutSigma2(cov_aux_pars);
+				EvalNegLogLikelihoodOnlyUpdateNuggetVariance(cov_aux_pars[0], neg_log_likelihood_);
+			}
+		}//end ProfileOutCoefAndErrorVarianceForFinalIndPoints
 
 		/*!
 		* \brief Calculate gradient of the negative log-marginal likelihood wrt the covariance and auxiliary parameters and regression coefficients
@@ -7438,14 +7496,18 @@ namespace GPBoost {
 			/*!
 			* \brief Calls 'Save()' if a response variable or, for a Gaussian likelihood, an offset that is given for a likelihood
 			*		evaluation or a prediction would replace the response variable data of the model. A model without response
-			*		variable data keeps the given one
+			*		variable data keeps the given one, without the offset
 			*/
 			void SaveIfReplaced(const double* y_obs,
 				const double* fixed_effects) {
 				if (!model.y_has_been_set_) {
-					// Later predictions that are given an offset subtract it from the original response variable data
 					if (y_obs != nullptr && model.gauss_likelihood_) {
+						// Later predictions that are given an offset subtract it from the original response variable data
 						model.y_vec_ = Eigen::Map<const vec_t>(y_obs, model.num_data_);
+						if (fixed_effects != nullptr) {
+							model.SetY(y_obs);
+							Save();
+						}
 					}
 					return;
 				}

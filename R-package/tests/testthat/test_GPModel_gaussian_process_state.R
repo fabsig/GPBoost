@@ -356,26 +356,36 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
   test_that("A model without response variable data keeps the original one of a likelihood evaluation or a prediction ", {
 
     # A Gaussian model that has not been estimated keeps the response variable data of a likelihood evaluation or a
-    # prediction. A later prediction with an offset subtracts the offset from the original response variable data, which
-    # had not been kept (segmentation fault)
+    # prediction, but not an offset of that call. A later prediction with an offset subtracts the offset from the original
+    # response variable data, which had not been kept (segmentation fault). An offset of the first call was kept for later
+    # predictions without an offset
     y_kr <- eps + xi
     offset_kr <- 0.4 + 0.2 * coords[, 2]
     cov_pars_kr <- c(0.1, sigma2_1, rho)
     coords_pred_kr <- coords[1:5, ] + 0.01
-    pred_ref <- predict(GPModel(gp_coords = coords, cov_function = "exponential"), y = y_kr, offset = offset_kr,
-                        gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr, predict_var = TRUE)
+    offsets_kr <- list(NULL, offset_kr)
+    pred_ref <- lapply(offsets_kr, function(offset) {
+      predict(GPModel(gp_coords = coords, cov_function = "exponential"), y = y_kr, offset = offset,
+              gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr, predict_var = TRUE)
+    })
     for (first_call in c("likelihood", "prediction")) {
-      gp_model <- GPModel(gp_coords = coords, cov_function = "exponential")
-      if (first_call == "likelihood") {
-        invisible(gp_model$neg_log_likelihood(cov_pars = cov_pars_kr, y = y_kr))
-      } else {
-        invisible(predict(gp_model, y = y_kr, gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr))
+      for (first_offset in offsets_kr) {
+        label <- paste(first_call, is.null(first_offset))
+        gp_model <- GPModel(gp_coords = coords, cov_function = "exponential")
+        if (first_call == "likelihood") {
+          invisible(gp_model$neg_log_likelihood(cov_pars = cov_pars_kr, y = y_kr, fixed_effects = first_offset))
+        } else {
+          invisible(predict(gp_model, y = y_kr, offset = first_offset, gp_coords_pred = coords_pred_kr,
+                            cov_pars = cov_pars_kr))
+        }
+        for (i in seq_along(offsets_kr)) {
+          pred <- predict(gp_model, offset = offsets_kr[[i]], gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr,
+                          predict_var = TRUE)
+          expect_lt(max(abs(pred$mu - pred_ref[[i]]$mu)), TOLERANCE_STRICT, label = label)
+          expect_lt(max(abs(pred$var - pred_ref[[i]]$var)), TOLERANCE_STRICT, label = label)
+        }
+        expect_equal(gp_model$get_response_data(), y_kr, label = label)
       }
-      pred <- predict(gp_model, offset = offset_kr, gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr,
-                      predict_var = TRUE)
-      expect_lt(max(abs(pred$mu - pred_ref$mu)), TOLERANCE_STRICT, label = first_call)
-      expect_lt(max(abs(pred$var - pred_ref$var)), TOLERANCE_STRICT, label = first_call)
-      expect_equal(gp_model$get_response_data(), y_kr, label = first_call)
     }
 
   })
@@ -417,6 +427,69 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_lt(abs(gp_model$get_current_neg_log_likelihood() - nll_given_pars), TOLERANCE_STRICT, label = label_ip)
       expect_lt(max(abs(pred$mu - pred_given_pars$mu)), TOLERANCE_STRICT, label = label_ip)
       expect_lt(max(abs(pred$var - pred_given_pars$var)), TOLERANCE_STRICT, label = label_ip)
+    }
+
+  })
+
+  test_that("Estimates and predictions are those for the final inducing points of 'kmeans++' ", {
+
+    # The inducing points of a covariance function with automatic relevance determination (ARD) are determined for the
+    # estimated parameters with a new draw of 'kmeans++'. Gradient descent and Fisher scoring could stop after a
+    # redetermination in a certain iteration without this, and 'lbfgs' at its initial values (all covariance parameters
+    # fixed), so that the likelihood and the predictions of the estimated model differed from those for the estimated
+    # parameters. Further, gradient descent and Fisher scoring did not estimate the regression coefficients and the error
+    # variance for the final inducing points. The likelihood is quadratic in the coefficients, which gives the generalized
+    # least squares estimate, and the best common scale of the variances has a closed form
+    y_fi <- eps + xi + 0.5 * coords[, 1]
+    X_fi <- cbind(1, coords[, 1])
+    coords_pred_fi <- coords[1:5, ] + 0.01
+    X_pred_fi <- cbind(1, coords_pred_fi[, 1])
+    args_fi <- list(gp_coords = coords, cov_function = "matern_ard", cov_fct_shape = 1.5, gp_approx = "fitc",
+                    num_ind_points = 20, ind_points_selection = "kmeans++")
+    gls_coef <- function(nll_coef) {
+      nll_0 <- nll_coef(c(0, 0))
+      nll_plus <- c(nll_coef(c(1, 0)), nll_coef(c(0, 1)))
+      nll_minus <- c(nll_coef(c(-1, 0)), nll_coef(c(0, -1)))
+      hessian <- diag(nll_plus + nll_minus - 2 * nll_0)
+      hessian[1, 2] <- hessian[2, 1] <- nll_coef(c(1, 1)) - sum(nll_plus) + nll_0
+      solve(hessian, (nll_minus - nll_plus) / 2)
+    }
+    cases_fi <- list(list(optimizer_cov = "gradient_descent", fixed = FALSE),
+                     list(optimizer_cov = "fisher_scoring", fixed = FALSE),
+                     list(optimizer_cov = "gradient_descent", fixed = TRUE),
+                     list(optimizer_cov = "lbfgs", fixed = TRUE))
+    for (case_fi in cases_fi) {
+      for (seed in c(4, 7)) {
+        label <- paste(case_fi$optimizer_cov, case_fi$fixed, seed)
+        params <- list(optimizer_cov = case_fi$optimizer_cov, optimizer_coef = "wls", init_cov_pars = c(0.1, 1, 0.15, 0.3))
+        if (case_fi$fixed) {
+          params$estimate_cov_par_index <- rep(0, 4)
+        }
+        capture.output( gp_model <- do.call(GPModel, c(args_fi, list(seed = seed))), file = 'NUL')
+        capture.output( gp_model$fit(y = y_fi, X = X_fi, params = params), file = 'NUL')
+        cov_pars_fi <- as.vector(gp_model$get_cov_pars())
+        coef_fi <- as.vector(gp_model$get_coef())
+        capture.output( gp_model_given_pars <- do.call(GPModel, c(args_fi, list(seed = seed))), file = 'NUL')
+        nll_coef <- function(coef) {
+          gp_model_given_pars$neg_log_likelihood(cov_pars = cov_pars_fi, y = y_fi, fixed_effects = as.vector(X_fi %*% coef))
+        }
+        expect_lt(abs(gp_model$get_current_neg_log_likelihood() - nll_coef(coef_fi)), TOLERANCE_STRICT, label = label)
+        expect_lt(nll_coef(coef_fi) - nll_coef(gls_coef(nll_coef)), TOLERANCE_STRICT, label = label)
+        if (!case_fi$fixed) {
+          nll_scale <- function(scale) {
+            gp_model_given_pars$neg_log_likelihood(cov_pars = cov_pars_fi * c(scale, scale, 1, 1), y = y_fi,
+                                                   fixed_effects = as.vector(X_fi %*% coef_fi))
+          }
+          best_scale <- 4 * (n / 2 * log(2) - (nll_scale(2) - nll_scale(1))) / n
+          expect_lt(abs(best_scale - 1), TOLERANCE_STRICT, label = label)
+        }
+        pred <- predict(gp_model, gp_coords_pred = coords_pred_fi, X_pred = X_pred_fi, predict_var = TRUE)
+        pred_given_pars <- predict(gp_model_given_pars, y = y_fi, offset = as.vector(X_fi %*% coef_fi),
+                                   offset_pred = as.vector(X_pred_fi %*% coef_fi), gp_coords_pred = coords_pred_fi,
+                                   cov_pars = cov_pars_fi, predict_var = TRUE)
+        expect_lt(max(abs(pred$mu - pred_given_pars$mu)), TOLERANCE_STRICT, label = label)
+        expect_lt(max(abs(pred$var - pred_given_pars$var)), TOLERANCE_STRICT, label = label)
+      }
     }
 
   })
