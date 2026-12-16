@@ -698,6 +698,7 @@ namespace GPBoost {
 		}
 		has_covariates_ = false;
 		covariance_matrix_has_been_factorized_ = MaxIter() > 0;
+		cov_pars_factorized_ = cov_pars_;
 		model_has_been_estimated_ = true;
 		conditioning_data_has_been_set_ = false;
 		std_dev_cov_pars_calculated_ = false;
@@ -800,6 +801,7 @@ namespace GPBoost {
 		has_covariates_ = true;
 		coef_estimated_ = true;
 		covariance_matrix_has_been_factorized_ = MaxIter() > 0;
+		cov_pars_factorized_ = cov_pars_;
 		model_has_been_estimated_ = true;
 		conditioning_data_has_been_set_ = false;
 		std_dev_cov_pars_calculated_ = false;
@@ -1404,8 +1406,6 @@ namespace GPBoost {
 			else {
 				re_model_den_->TransformCovPars(cov_pars_pred_orig, cov_pars_pred_trans);
 			}
-			// The prediction can replace the factorization for the saved covariance parameters
-			covariance_matrix_has_been_factorized_ = false;
 		}//end if cov_pars_pred != nullptr
 		else {// use saved cov_pars
 			if (!cov_pars_initialized_) {
@@ -1414,17 +1414,21 @@ namespace GPBoost {
 			// Note: cov_pars_initialized_ is set to true by InitializeCovParsIfNotDefined() which is called by OptimCovPar(), OptimLinRegrCoefCovPar(), and EvalNegLogLikelihood().
 			//			It is assumed that if one of these three functions has been called, the covariance parameters have been estimated
 			cov_pars_pred_trans = cov_pars_;
-			if (GaussLikelihood()) {
-				// We don't factorize the covariance matrix for Gaussian data in case this has already been done (e.g. at the end of the estimation)
-				// For non-Gaussian, we always calculate the Laplace approximation to guarantee that all calls to predict() return the same values
-				//	Otherwise, there can be (very) small difference between (i) calculating predictions using an estimated a model and
-				//	(ii) loading / initializing an empty a model, providing the same covariance paramters, and thus recalculating the mode.
-				//	This is due to very small differences in the mode which are found differently: for an estimated model, the mode has been iteratively found during the estimation,
-				//	in particular, in the last optimization round the mode has been initialized at the previous value,
-				//	where as when the covariance parameters are provided here, the mode is found using these parameters but initilized from 0.
-				calc_cov_factor = !covariance_matrix_has_been_factorized_;
-			}
 		}// end use saved cov_pars
+		if (GaussLikelihood()) {
+			// We don't factorize the covariance matrix for Gaussian data in case this has already been done for the same parameters (e.g. at the end of the estimation or by a previous prediction)
+			// For non-Gaussian, we always calculate the Laplace approximation to guarantee that all calls to predict() return the same values
+			//	Otherwise, there can be (very) small difference between (i) calculating predictions using an estimated a model and
+			//	(ii) loading / initializing an empty a model, providing the same covariance paramters, and thus recalculating the mode.
+			//	This is due to very small differences in the mode which are found differently: for an estimated model, the mode has been iteratively found during the estimation,
+			//	in particular, in the last optimization round the mode has been initialized at the previous value,
+			//	where as when the covariance parameters are provided here, the mode is found using these parameters but initilized from 0.
+			calc_cov_factor = !CovMatrixIsFactorizedFor(cov_pars_pred_trans);
+		}
+		if (calc_cov_factor) {
+			// The prediction can replace the factorization
+			covariance_matrix_has_been_factorized_ = false;
+		}
 		if (has_covariates_) {
 			CHECK(coef_estimated_ || init_coef_given_);
 		}
@@ -1516,9 +1520,10 @@ namespace GPBoost {
 			re_model_den_->NonConvergedCGPredictionWarning();
 			cov_factor_calculated = re_model_den_->CovFactorCalculatedByLastPrediction();
 		}
-		// A factorization for the saved covariance parameters is reused by later predictions
-		if (GaussLikelihood() && cov_pars_pred == nullptr && cov_factor_calculated) {
+		// The factorization is reused by later predictions with the same covariance parameters
+		if (GaussLikelihood() && cov_factor_calculated) {
 			covariance_matrix_has_been_factorized_ = true;
+			cov_pars_factorized_ = cov_pars_pred_trans;
 		}
 	}//end Predict
 
@@ -1565,28 +1570,32 @@ namespace GPBoost {
 			else {
 				re_model_den_->TransformCovPars(cov_pars_pred_orig, cov_pars_pred_trans);
 			}
-			covariance_matrix_has_been_factorized_ = false;
 		}//end if cov_pars_pred != nullptr
 		else {// use saved cov_pars
 			if (!cov_pars_initialized_) {
 				Log::REFatal("Covariance parameters have not been estimated or are not given.");
 			}
 			cov_pars_pred_trans = cov_pars_;
-			if (GaussLikelihood()) {
-				calc_cov_factor = !covariance_matrix_has_been_factorized_;
-			}
 		}// end use saved cov_pars
+		if (GaussLikelihood()) {
+			calc_cov_factor = !CovMatrixIsFactorizedFor(cov_pars_pred_trans);
+		}
+		if (calc_cov_factor) {
+			covariance_matrix_has_been_factorized_ = false;
+		}
 		if (has_covariates_) {
 			CHECK(coef_estimated_ || init_coef_given_);
 		}
+		bool cov_factor_calculated = false;
 		if (matrix_format_ == "sp_mat_t") {
 			re_model_sp_->PredictTrainingDataRandomEffects(cov_pars_pred_trans.data(),
 				coef_.data(),
 				y_obs,
-				out_predict, 
+				out_predict,
 				calc_cov_factor,
 				fixed_effects,
 				calc_var);
+			cov_factor_calculated = re_model_sp_->CovFactorCalculatedByLastPrediction();
 		}
 		else if (matrix_format_ == "sp_mat_rm_t") {
 			re_model_sp_rm_->PredictTrainingDataRandomEffects(cov_pars_pred_trans.data(),
@@ -1596,6 +1605,7 @@ namespace GPBoost {
 				calc_cov_factor,
 				fixed_effects,
 				calc_var);
+			cov_factor_calculated = re_model_sp_rm_->CovFactorCalculatedByLastPrediction();
 		}
 		else {
 			re_model_den_->PredictTrainingDataRandomEffects(cov_pars_pred_trans.data(),
@@ -1605,6 +1615,11 @@ namespace GPBoost {
 				calc_cov_factor,
 				fixed_effects,
 				calc_var);
+			cov_factor_calculated = re_model_den_->CovFactorCalculatedByLastPrediction();
+		}
+		if (GaussLikelihood() && cov_factor_calculated) {
+			covariance_matrix_has_been_factorized_ = true;
+			cov_pars_factorized_ = cov_pars_pred_trans;
 		}
 	}//end PredictTrainingDataRandomEffects
 

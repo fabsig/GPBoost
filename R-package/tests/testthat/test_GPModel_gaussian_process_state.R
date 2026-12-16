@@ -207,9 +207,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
 
     # The 'kmeans++' algorithm determines the inducing points of a covariance function with range parameters for
     # different coordinates in the coordinates scaled by the range parameters. For a likelihood evaluation or a
-    # prediction with given parameters, it starts from the inducing points of the last estimation and not from those of
-    # an earlier evaluation. The space-time grid of 'space_time_kmeans++' is not redetermined. It was scaled anew at
-    # every evaluation, so that even two evaluations with the same parameters gave different results
+    # prediction with given parameters, it starts from a new draw with the seed of the model and not from the inducing
+    # points of an earlier evaluation. The space-time grid of 'space_time_kmeans++' is not redetermined. It was scaled
+    # anew at every evaluation, so that even two evaluations with the same parameters gave different results
     coords_st <- cbind(rep(1:10, each = 10) / 10, coords)
     y_st <- eps + xi
     coords_pred_st <- cbind(c(0.25, 0.55, 0.95), coords[1:3, ])
@@ -258,6 +258,41 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     for (pred_other in list(pred_given_pars, pred_loaded)) {
       expect_lt(max(abs(pred_other$mu - pred$mu)), TOLERANCE_STRICT)
       expect_lt(max(abs(pred_other$var - pred$var)), TOLERANCE_STRICT)
+    }
+
+  })
+
+  test_that("Inducing points of 'kmeans++' are the same after an estimation, for given parameters, after loading, and for the same data ", {
+
+    # The 'kmeans++' algorithm determines the inducing points of a covariance function with automatic relevance
+    # determination (ARD) in the coordinates scaled by the range parameters. During the estimation, it starts at the
+    # inducing points of the previous determination. It did so also at the end of the estimation, so that the inducing
+    # points depended on the path of the estimation, and a model with the estimated parameters, a loaded model, and a
+    # model whose data had been replaced by the same data used other inducing points
+    y_km <- eps + xi
+    coords_pred_km <- coords[1:5, ] + 0.01
+    args_km <- list(gp_coords = coords, cov_function = "matern_ard", cov_fct_shape = 1.5, gp_approx = "fitc",
+                    num_ind_points = 20, ind_points_selection = "kmeans++")
+    for (optimizer_cov in c("lbfgs", "gradient_descent")) {
+      capture.output( gp_model <- do.call(GPModel, args_km), file = 'NUL')
+      capture.output( gp_model$fit(y = y_km, params = list(optimizer_cov = optimizer_cov)), file = 'NUL')
+      pred <- predict(gp_model, gp_coords_pred = coords_pred_km, predict_var = TRUE)
+      cov_pars_km <- gp_model$get_cov_pars()
+      capture.output( gp_model_given_pars <- do.call(GPModel, args_km), file = 'NUL')
+      nll_given_pars <- gp_model_given_pars$neg_log_likelihood(cov_pars = cov_pars_km, y = y_km)
+      expect_lt(abs(nll_given_pars - gp_model$get_current_neg_log_likelihood()), TOLERANCE_STRICT, label = optimizer_cov)
+      pred_given_pars <- predict(gp_model_given_pars, y = y_km, gp_coords_pred = coords_pred_km, cov_pars = cov_pars_km,
+                                 predict_var = TRUE)
+      filename <- tempfile(fileext = ".json")
+      saveGPModel(gp_model, filename = filename)
+      capture.output( gp_model_loaded <- loadGPModel(filename = filename), file = 'NUL')
+      pred_loaded <- predict(gp_model_loaded, gp_coords_pred = coords_pred_km, predict_var = TRUE)
+      capture.output( gp_model$set_conditioning_data(y = y_km, gp_coords = coords), file = 'NUL')
+      pred_same_data <- predict(gp_model, gp_coords_pred = coords_pred_km, predict_var = TRUE)
+      for (pred_other in list(pred_given_pars, pred_loaded, pred_same_data)) {
+        expect_lt(max(abs(pred_other$mu - pred$mu)), TOLERANCE_STRICT, label = optimizer_cov)
+        expect_lt(max(abs(pred_other$var - pred$var)), TOLERANCE_STRICT, label = optimizer_cov)
+      }
     }
 
   })
@@ -315,6 +350,106 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       expect_lt(max(abs(pred_after$var - pred$var)), TOLERANCE_STRICT, label = likelihood)
       expect_equal(gp_model$model_to_list()$y, y_po, label = likelihood)
     }
+
+  })
+
+  test_that("A model without response variable data keeps the original one of a likelihood evaluation or a prediction ", {
+
+    # A Gaussian model that has not been estimated keeps the response variable data of a likelihood evaluation or a
+    # prediction. A later prediction with an offset subtracts the offset from the original response variable data, which
+    # had not been kept (segmentation fault)
+    y_kr <- eps + xi
+    offset_kr <- 0.4 + 0.2 * coords[, 2]
+    cov_pars_kr <- c(0.1, sigma2_1, rho)
+    coords_pred_kr <- coords[1:5, ] + 0.01
+    pred_ref <- predict(GPModel(gp_coords = coords, cov_function = "exponential"), y = y_kr, offset = offset_kr,
+                        gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr, predict_var = TRUE)
+    for (first_call in c("likelihood", "prediction")) {
+      gp_model <- GPModel(gp_coords = coords, cov_function = "exponential")
+      if (first_call == "likelihood") {
+        invisible(gp_model$neg_log_likelihood(cov_pars = cov_pars_kr, y = y_kr))
+      } else {
+        invisible(predict(gp_model, y = y_kr, gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr))
+      }
+      pred <- predict(gp_model, offset = offset_kr, gp_coords_pred = coords_pred_kr, cov_pars = cov_pars_kr,
+                      predict_var = TRUE)
+      expect_lt(max(abs(pred$mu - pred_ref$mu)), TOLERANCE_STRICT, label = first_call)
+      expect_lt(max(abs(pred$var - pred_ref$var)), TOLERANCE_STRICT, label = first_call)
+      expect_equal(gp_model$get_response_data(), y_kr, label = first_call)
+    }
+
+  })
+
+  test_that("Gradient descent and Fisher scoring end with the inducing points of the estimated parameters ", {
+
+    # The inducing points of a covariance function with automatic relevance determination (ARD) are redetermined in some
+    # iterations in the coordinates scaled by the range parameters. With the convergence criterion
+    # 'relative_change_in_parameters', the covariance matrix was not factorized for the new inducing points, so that the
+    # next gradient and the predictions of the estimated model used a factorization for other inducing points (crashes).
+    # When the maximal number of iterations was reached, the inducing points could stem from an earlier iteration, so
+    # that the likelihood and the predictions of the estimated model differed from those for the estimated parameters
+    y_ip <- eps + xi
+    coords_pred_ip <- coords[1:5, ] + 0.01
+    cases_ip <- list(list(optimizer_cov = "gradient_descent", convergence_criterion = "relative_change_in_parameters",
+                          maxit = 100, gp_approx = "fitc"),
+                     list(optimizer_cov = "fisher_scoring", convergence_criterion = "relative_change_in_parameters",
+                          maxit = 100, gp_approx = "fitc"),
+                     list(optimizer_cov = "gradient_descent", convergence_criterion = "relative_change_in_log_likelihood",
+                          maxit = 5, gp_approx = "full_scale_tapering"))
+    for (case_ip in cases_ip) {
+      label_ip <- paste(case_ip, collapse = " ")
+      args_ip <- list(gp_coords = coords, cov_function = "matern_ard", cov_fct_shape = 1.5, gp_approx = case_ip$gp_approx,
+                      ind_points_selection = "cover_tree", cover_tree_radius = 0.85, matrix_inversion_method = "cholesky")
+      if (case_ip$gp_approx == "full_scale_tapering") {
+        args_ip$cover_tree_radius <- 1
+        args_ip$cov_fct_taper_range <- 0.3
+      }
+      capture.output( gp_model <- do.call(GPModel, args_ip), file = 'NUL')
+      capture.output( gp_model$fit(y = y_ip, params = list(optimizer_cov = case_ip$optimizer_cov, maxit = case_ip$maxit,
+                                                           convergence_criterion = case_ip$convergence_criterion,
+                                                           init_cov_pars = c(0.1, 1, 0.1, 0.1))), file = 'NUL')
+      cov_pars_ip <- gp_model$get_cov_pars()
+      capture.output( gp_model_given_pars <- do.call(GPModel, args_ip), file = 'NUL')
+      nll_given_pars <- gp_model_given_pars$neg_log_likelihood(cov_pars = cov_pars_ip, y = y_ip)
+      pred_given_pars <- predict(gp_model_given_pars, y = y_ip, gp_coords_pred = coords_pred_ip, cov_pars = cov_pars_ip,
+                                 predict_var = TRUE)
+      pred <- predict(gp_model, gp_coords_pred = coords_pred_ip, predict_var = TRUE)
+      expect_lt(abs(gp_model$get_current_neg_log_likelihood() - nll_given_pars), TOLERANCE_STRICT, label = label_ip)
+      expect_lt(max(abs(pred$mu - pred_given_pars$mu)), TOLERANCE_STRICT, label = label_ip)
+      expect_lt(max(abs(pred$var - pred_given_pars$var)), TOLERANCE_STRICT, label = label_ip)
+    }
+
+  })
+
+  test_that("Repeated predictions with the same given parameters reuse the factorization ", {
+
+    # The covariance matrix is factorized once for the parameters of a prediction and reused by later predictions with the
+    # same parameters, also when they are given (as for a loaded model). Predictions with other parameters factorize it anew
+    y_rf <- eps + xi
+    coords_pred_rf <- coords[1:5, ] + 0.01
+    cov_pars_A <- c(0.1, sigma2_1, rho)
+    cov_pars_B <- c(0.05, sigma2_1, 2 * rho)
+    capture.output( gp_model <- fitGPModel(gp_coords = coords, cov_function = "exponential", y = y_rf,
+                                           params = list(maxit = 0, init_cov_pars = cov_pars_A)), file = 'NUL')
+    pred_ref <- lapply(list(cov_pars_A, cov_pars_B), function(cov_pars) {
+      predict(GPModel(gp_coords = coords, cov_function = "exponential"), y = y_rf, gp_coords_pred = coords_pred_rf,
+              cov_pars = cov_pars, predict_var = TRUE)
+    })
+    pred <- lapply(list(cov_pars_A, cov_pars_B, cov_pars_B, cov_pars_A, cov_pars_A), function(cov_pars) {
+      predict(gp_model, gp_coords_pred = coords_pred_rf, cov_pars = cov_pars, predict_var = TRUE)
+    })
+    for (i in seq_along(pred)) {
+      i_ref <- c(1, 2, 2, 1, 1)[i]
+      expect_lt(max(abs(pred[[i]]$mu - pred_ref[[i_ref]]$mu)), TOLERANCE_STRICT, label = i)
+      expect_lt(max(abs(pred[[i]]$var - pred_ref[[i_ref]]$var)), TOLERANCE_STRICT, label = i)
+    }
+    # predictions of training data random effects record their factorization as well
+    re_ref <- predict_training_data_random_effects(gp_model, predict_var = TRUE)
+    pred_after_re <- predict(gp_model, gp_coords_pred = coords_pred_rf, predict_var = TRUE)
+    expect_lt(max(abs(pred_after_re$mu - pred_ref[[1]]$mu)), TOLERANCE_STRICT)
+    expect_lt(max(abs(pred_after_re$var - pred_ref[[1]]$var)), TOLERANCE_STRICT)
+    invisible(predict(gp_model, gp_coords_pred = coords_pred_rf, cov_pars = cov_pars_B))
+    expect_lt(max(abs(predict_training_data_random_effects(gp_model, predict_var = TRUE) - re_ref)), TOLERANCE_STRICT)
 
   })
 

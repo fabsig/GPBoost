@@ -788,6 +788,11 @@ namespace GPBoost {
 			return num_threads_boosting_;
 		}
 
+		/*! \brief True if the covariance matrix has been factorized for the covariance parameters 'cov_pars' (on the transformed scale) */
+		bool CovMatrixIsFactorizedFor(const vec_t& cov_pars) const {
+			return covariance_matrix_has_been_factorized_ && cov_pars == cov_pars_factorized_;
+		}
+
 		/*!
 		* \brief Replace 're_model' by a model with the same arguments of the constructor and other data, see 'SetConditioningData()'
 		*/
@@ -931,7 +936,8 @@ namespace GPBoost {
 		vec_t cov_pars_; //Covariance parameters on the transformed scale (except not log-transformed)
 		vec_t init_cov_pars_; //Initial values for covariance parameters on the transformed scale (except not log-transformed)
 		bool cov_pars_initialized_ = false; //This is true if InitializeCovParsIfNotDefined() has been called
-		bool covariance_matrix_has_been_factorized_ = false; //If true, the covariance matrix Psi has been factorized for the cov_pars_ (by OptimCovPar/OptimLinRegrCoefCovPar or by a prediction with the saved parameters) and will not be factorized anew when making predictions in Predict
+		bool covariance_matrix_has_been_factorized_ = false; //If true, the covariance matrix Psi has been factorized for the parameters 'cov_pars_factorized_' (by OptimCovPar/OptimLinRegrCoefCovPar or by a prediction), and predictions with these parameters do not factorize it anew (Gaussian likelihood only)
+		vec_t cov_pars_factorized_; //Covariance parameters on the transformed scale for which the covariance matrix has been factorized, see 'covariance_matrix_has_been_factorized_'
 		bool init_cov_pars_provided_ = false;
 		bool boosting_state_is_current_ = false; //See 'BoostingStateIsCurrent()'
 		vec_t std_dev_cov_pars_;

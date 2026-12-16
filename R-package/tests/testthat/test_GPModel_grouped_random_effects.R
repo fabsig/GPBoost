@@ -244,8 +244,9 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_equal(gp_model$get_num_optim_iter(), gp_model_no_offset$get_num_optim_iter())
     expect_lt(sum(abs(pred$mu-pred_no_offset$mu)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$cov)-as.vector(pred_no_offset$cov))),TOLERANCE_STRICT)
-    # A fit without an offset replaces the offset of a previous fit. The predictions used the previous offset
-    fit(gp_model, y = y, params = params)
+    # A fit without an offset replaces the offset of a previous fit. The predictions used the previous offset.
+    #   The fit starts at the previous estimates, so 'lbfgs' stops after its first iteration with a warning
+    capture.output(fit(gp_model, y = y, params = params), file='NUL')
     pred <- predict(gp_model, group_data_pred = group_test, cov_pars = cov_pars_pred, predict_cov_mat = TRUE)
     expect_lt(sum(abs(pred$mu-pred_no_offset$mu)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$cov)-as.vector(pred_no_offset$cov))),TOLERANCE_STRICT)
@@ -1451,7 +1452,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     for (maxit in c(-999, 5)) {
       params <- DEFAULT_OPTIM_PARAMS
       params$maxit <- maxit
-      gp_model <- fitGPModel(group_data = group, y = y, params = params)
+      # maxit = 5 gives a convergence warning
+      capture.output(gp_model <- fitGPModel(group_data = group, y = y, params = params), file='NUL')
       filename <- tempfile(fileext = ".json")
       saveGPModel(gp_model, filename = filename)
       gp_model_loaded <- loadGPModel(filename = filename)
