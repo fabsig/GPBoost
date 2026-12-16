@@ -1187,6 +1187,19 @@ namespace GPBoost {
 			return -w * dZeta - 0.5 * (w * information) * diag - (w * score) * inv_d_mll_d_mode;
 		}
 
+		/*!
+		* \brief Standard deviation sigma of the Gaussian variable that is censored, for the censored likelihoods with a constant sigma
+		* \param[out] sigma Standard deviation (only set if the return value is true)
+		* \return True for 'zero_censored_power_transformed_normal' and 'zoctn', false otherwise
+		*/
+		bool SigmaOfCensoredNormalLikelihood(double& sigma) const {
+			if (likelihood_type_ == "zero_censored_power_transformed_normal" || likelihood_type_ == "zoctn") {
+				sigma = aux_pars_[0];
+				return true;
+			}
+			return false;
+		}
+
 		void WarnIfTweediePowerAtBoundary() const {
 			if (!IsTweedieEstimatedPower() || tweedie_boundary_warning_issued_) return;
 			const double p = TransformTweediePowerFromQ(aux_pars_[TweediePowerIndex()], TWEEDIE_POWER_LOWER_, TWEEDIE_POWER_UPPER_).p;
@@ -8546,6 +8559,23 @@ namespace GPBoost {
 			return "Negative values found in W (the diagonal Hessian or Fisher information of the negative log-likelihood). The '" +
 				cg_preconditioner_type_ + "' preconditioner is based on W^(-1) and requires W to be positive. The other preconditioners "
 				"(e.g., 'vadu' and 'vifdu') allow negative values ";
+		}
+
+		/*!
+		* \brief True if W has values whose inverse is not finite, i.e., zeros or values below about 1e-308. W of a censored observation
+		*		underflows if the censoring point lies far in the tail of the distribution of the latent variable, e.g., for the
+		*		'zero_censored_power_transformed_normal' likelihood with a small sigma. The preconditioners that are based on W^(-1)
+		*		(see 'PreconditionerRequiresPositiveInformation()') cannot be used then
+		*/
+		bool InformationLogLikHasNonInvertibleValue() const {
+			return !(information_ll_.array().inverse().isFinite().all());
+		}
+
+		/*! \brief Error message for values of W whose inverse is not finite with a preconditioner that is based on W^(-1), see 'InformationLogLikHasNonInvertibleValue()' */
+		string_t MessageNonInvertibleInformationPreconditioner() const {
+			return "W (the diagonal Hessian or Fisher information of the negative log-likelihood) has values whose inverse is not finite, e.g., "
+				"for censored observations whose censoring point lies far in the tail of the latent distribution. The '" + cg_preconditioner_type_ +
+				"' preconditioner is based on W^(-1) and cannot be used then. Try the 'vadu' preconditioner or the Cholesky decomposition ";
 		}
 
 		/*!

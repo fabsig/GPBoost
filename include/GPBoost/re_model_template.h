@@ -2225,6 +2225,7 @@ namespace GPBoost {
 				if (estimate_aux_pars_) {
 					SetAuxPars(cov_aux_pars.data() + num_cov_par_);
 				}
+				CensoredLikelihoodSmallSigmaWarning(cov_aux_pars.segment(0, num_cov_par_), called_in_GPBoost_algorithm);
 				if (has_covariates_) {
 					if (scale_covariates_) {
 						// transform coefficients back to original scale
@@ -7153,6 +7154,18 @@ namespace GPBoost {
 		bool large_smoothness_info_given_ = false;
 		/*! \brief True if a warning about an estimated smoothness parameter at its upper bound has been given in 'CovarianceParameterRangeWarning()' */
 		bool smoothness_bound_warning_given_ = false;
+		/*! \brief True if the warning of 'CensoredLikelihoodSmallSigmaWarning()' has been given */
+		bool censored_likelihood_small_sigma_warning_given_ = false;
+		/*!
+		* \brief 'CensoredLikelihoodSmallSigmaWarning()' warns if sigma of a censored likelihood is smaller than this times the conditional
+		*		standard deviation of the latent variable. In simulations with Gaussian processes (Vecchia approximation, exponential and
+		*		Matern 2.5 covariances, n = 500 to 8000) and grouped random effects, with 70% or 90% zeros, more than 99% of the estimates
+		*		with a spurious optimum at sigma -> 0 were below this ratio, and less than 1% of the estimates below it had an RMSE of the
+		*		predictions less than 10% above that with the true parameters. Larger ratios gave many more warnings for estimates that
+		*		predicted well, in particular for grouped random effects. For a smooth latent process with 90% zeros, the predictions were
+		*		also worse for estimates above this ratio, which this warning does not cover
+		*/
+		const double CENSORED_LIKELIHOOD_SMALL_SIGMA_RATIO_ = 0.05;
 		/*! \brief 'SlowIterativeMethodsWarning()' warns if the runs of the conjugate gradient algorithm of one kind (one right-hand side or log-determinant) needed at least this many iterations on average */
 		const double SLOW_CG_MEAN_STEPS_ = 300.;
 		/*! \brief 'SlowIterativeMethodsWarning()' also warns if the conjugate gradient algorithm has done at least this many times the floating-point operations of Cholesky factorizations, see 'CGWorkRelativeToCholesky()'. In a calibration, iterative methods that were faster than Cholesky factorizations had ratios up to 7.7, ones that were 2.4 to 8.3 times slower ratios of 13 to 84 */
@@ -10335,6 +10348,57 @@ namespace GPBoost {
 				}
 			}
 		}//end CovarianceParameterRangeWarning
+
+		/*!
+		* \brief Warning if sigma of a censored likelihood (see 'Likelihood::SigmaOfCensoredNormalLikelihood()') is small compared to the
+		*		conditional standard deviation of the latent variable. The likelihood of a censored observation is then a sharp step
+		*		as a function of the latent variable, and the Laplace approximation can be inaccurate, see
+		*		'CENSORED_LIKELIHOOD_SMALL_SIGMA_RATIO_'. For the Vecchia approximation, the conditional standard deviation is the
+		*		median of the square roots of the conditional variances D given the neighbors, otherwise the square root of the sum
+		*		of the variances of the random effects, which is larger
+		* \param cov_pars Covariance parameters
+		* \param called_in_GPBoost_algorithm If true, the warning is given at most once for this model
+		*/
+		void CensoredLikelihoodSmallSigmaWarning(const vec_t& cov_pars,
+			bool called_in_GPBoost_algorithm) {
+			double sigma;
+			if (gauss_likelihood_ || !report_warnings_ || !likelihood_[unique_clusters_[0]]->SigmaOfCensoredNormalLikelihood(sigma)) {
+				return;
+			}
+			if (called_in_GPBoost_algorithm && censored_likelihood_small_sigma_warning_given_) {
+				return;
+			}
+			double latent_sd;
+			string_t latent_sd_description;
+			if (gp_approx_ == "vecchia" && !grouped_RE_and_vecchia_GP_ && num_sets_re_ == 1 && (int)D_inv_.size() == num_clusters_) {
+				std::vector<double> cond_var;
+				for (const auto& cluster_i : unique_clusters_) {
+					const vec_t D_inv_diag = D_inv_[cluster_i][0].diagonal();
+					for (int i = 0; i < (int)D_inv_diag.size(); ++i) {
+						cond_var.push_back(1. / D_inv_diag[i]);
+					}
+				}
+				std::nth_element(cond_var.begin(), cond_var.begin() + cond_var.size() / 2, cond_var.end());
+				latent_sd = std::sqrt(cond_var[cond_var.size() / 2]);
+				latent_sd_description = "the median conditional standard deviation of the latent Gaussian process given its Vecchia neighbors";
+			}
+			else {
+				double latent_var = 0.;
+				for (int j = 0; j < num_comps_total_; ++j) {
+					latent_var += cov_pars[ind_par_[j]];
+				}
+				latent_sd = std::sqrt(latent_var);
+				latent_sd_description = "the standard deviation of the random effects";
+			}
+			if (sigma < CENSORED_LIKELIHOOD_SMALL_SIGMA_RATIO_ * latent_sd) {
+				Log::REWarning("The parameter sigma = %g of the '%s' likelihood is small compared to %s (%g). The likelihood of a censored "
+					"observation is then a sharp step as a function of the latent variable, and the Laplace approximation can be inaccurate. If the "
+					"random effects act like independent noise (e.g., a covariance with a very short range), sigma and their variance are "
+					"only weakly identified, and the Laplace approximation can have a spurious optimum at a small sigma ",
+					sigma, likelihood_[unique_clusters_[0]]->GetLikelihood().c_str(), latent_sd_description.c_str(), latent_sd);
+				censored_likelihood_small_sigma_warning_given_ = true;
+			}
+		}//end CensoredLikelihoodSmallSigmaWarning
 
 		/*!
 		* \brief Cap the covariance parameters to the range that the components use when the parameters are set and an estimated

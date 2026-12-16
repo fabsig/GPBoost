@@ -1774,6 +1774,11 @@ namespace GPBoost {
 					SetNAOrInfFailedCholeskyModeFinding(__func__, "Sigma^(-1) + W is not positive definite (it has a non-positive "
 						"diagonal entry) ", approx_marginal_ll, has_NA_or_Inf);
 				}
+				// W at the mode is used with W^(-1) for the determinant, the gradient, and predictions
+				if (PreconditionerRequiresPositiveInformation() && InformationLogLikHasNonInvertibleValue()) {
+					SetNAOrInfFailedCholeskyModeFinding(__func__, MessageNonInvertibleInformationPreconditioner().c_str(),
+						approx_marginal_ll, has_NA_or_Inf);
+				}
 				// A positive diagonal does not imply that Sigma^-1 + W is positive definite. The stochastic Lanczos quadrature for the
 				//	marginal likelihood shows this, and otherwise (e.g., for predictions) it is checked with the conjugate gradient
 				//	algorithm, as the Cholesky factorization of the 'cholesky' method does
@@ -7953,7 +7958,12 @@ namespace GPBoost {
 				Log::REFatal("Inv_SigmaI_plus_ZtWZ_Vecchia_iterative: 0's found in the (diagonal) Hessian (or Fisher information) of the negative log-likelihood. "
 					"The '%s' preconditioner is based on W^(-1). Try another preconditioner (e.g. 'vadu') or the Cholesky decomposition ", cg_preconditioner_type_.c_str());
 			}
-			if ((information_ll_.array() > 1e10).any() && calculate_preconditioners) {
+			if (calculate_preconditioners && InformationLogLikHasNonInvertibleValue()) {
+				// the system (W^(-1) + Sigma) u' = Sigma rhs is solved here, which requires W^(-1) to be finite
+				has_NA_or_Inf = true;
+				failed_cholesky_mode_finding_message_ = MessageWithPotentialFisherLaplaceHint(__func__, MessageNonInvertibleInformationPreconditioner().c_str());
+			}
+			else if ((information_ll_.array() > 1e10).any() && calculate_preconditioners) {
 				has_NA_or_Inf = true;// the inversion of the preconditioner with the Woodbury identity can be numerically unstable when information_ll_ is very large
 			}
 			else {

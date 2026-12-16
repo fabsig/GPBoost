@@ -845,4 +845,64 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     expect_lt(abs(nll_space_time - nll_st("kmeans++")), TOLERANCE_STRICT)
   })
 
+  test_that("Vecchia-Laplace approximation with the 'fitc' preconditioner when W of censored observations underflows ", {
+    # With a small sigma of the 'zero_censored_power_transformed_normal' likelihood, W of the zeros whose latent mean is far
+    # below 0 underflows to 0, and the 'fitc' preconditioner, which is based on W^(-1), cannot be used. The conjugate gradient
+    # algorithm returned NaN, and the predictive variances were NaN or predictions failed with an unspecific error. Now the
+    # likelihood is NaN, so that an optimizer can shorten its step, and predictions fail with an error that names the cause
+    n_cens <- 200
+    coords_cens <- cbind(sim_rand_unif(n = n_cens, init_c = 0.4127), sim_rand_unif(n = n_cens, init_c = 0.8461))
+    b_cens <- 0.8 * sin(4 * coords_cens[, 1]) * cos(3 * coords_cens[, 2])
+    y_cens <- pmax(-0.5 + b_cens + 0.01 * qnorm(sim_rand_unif(n = n_cens, init_c = 0.3359)), 0)
+    X_cens <- matrix(1, nrow = n_cens, ncol = 1)
+    cov_pars_cens <- c(0.3, 0.2)
+    aux_pars_cens <- c(0.01, 1)
+    model_cens <- function(matrix_inversion_method, cg_preconditioner_type = NULL) {
+      capture.output( gp_model <- GPModel(gp_coords = coords_cens, cov_function = "exponential",
+                                          likelihood = "zero_censored_power_transformed_normal", gp_approx = "vecchia",
+                                          num_neighbors = 10, vecchia_ordering = "none",
+                                          matrix_inversion_method = matrix_inversion_method), file='NUL')
+      if (!is.null(cg_preconditioner_type)) {
+        gp_model$set_optim_params(params = list(cg_preconditioner_type = cg_preconditioner_type,
+                                                fitc_piv_chol_preconditioner_rank = 20))
+      }
+      gp_model
+    }
+    nll_cens <- function(gp_model) {
+      gp_model$neg_log_likelihood(cov_pars = cov_pars_cens, y = y_cens, fixed_effects = rep(-0.5, n_cens),
+                                  aux_pars = aux_pars_cens)
+    }
+    expect_true(is.nan(nll_cens(model_cens("iterative", "fitc"))))
+    expect_true(is.finite(nll_cens(model_cens("iterative", "vadu"))))
+    expect_true(is.finite(nll_cens(model_cens("cholesky"))))
+    gp_model <- model_cens("iterative", "fitc")
+    capture.output( fit(gp_model, y = y_cens, X = X_cens, params = list(maxit = 0, init_cov_pars = cov_pars_cens,
+                                                                         init_coef = -0.5, init_aux_pars = aux_pars_cens)),
+                    file='NUL')
+    expect_error(predict(gp_model, gp_coords_pred = coords_cens[1:5, , drop = FALSE], X_pred = X_cens[1:5, , drop = FALSE],
+                         predict_var = TRUE, predict_response = FALSE),
+                 "has values whose inverse is not finite")
+  })
+
+  test_that("Warning about a small sigma of a censored likelihood ", {
+    # A small sigma compared to the conditional standard deviation of the latent variable (Vecchia approximation) or to the
+    # standard deviation of the random effects (otherwise) makes the Laplace approximation inaccurate
+    n_cens <- 200
+    coords_cens <- cbind(sim_rand_unif(n = n_cens, init_c = 0.6043), sim_rand_unif(n = n_cens, init_c = 0.1187))
+    y_cens <- pmax(-0.3 + sin(4 * coords_cens[, 1]) * cos(3 * coords_cens[, 2]) +
+                     0.2 * qnorm(sim_rand_unif(n = n_cens, init_c = 0.9251)), 0)
+    # output of the estimation
+    fit_cens <- function(gp_approx, sigma) {
+      capture.output( gp_model <- GPModel(gp_coords = coords_cens, cov_function = "exponential",
+                                          likelihood = "zero_censored_power_transformed_normal", gp_approx = gp_approx,
+                                          num_neighbors = 10, vecchia_ordering = "none",
+                                          matrix_inversion_method = "cholesky"), file='NUL')
+      capture.output( fit(gp_model, y = y_cens, params = list(init_cov_pars = c(0.5, 0.2), init_aux_pars = c(sigma, 1),
+                                                              estimate_aux_pars = FALSE)) )
+    }
+    expect_true(any(grepl("is small compared to the median conditional standard deviation", fit_cens("vecchia", 0.01))))
+    expect_true(any(grepl("is small compared to the standard deviation of the random effects", fit_cens("none", 0.01))))
+    expect_false(any(grepl("is small compared to", fit_cens("vecchia", 0.3))))
+  })
+
 }
