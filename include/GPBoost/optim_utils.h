@@ -146,8 +146,8 @@ namespace GPBoost {
 				if ((*gradient).size() == 3 && (*gradient)[2] >= 1e30 && (*gradient)[2] <= 1.00000000002e30){//hack to indicate that convergece has been achieved and nearest neighbors in Vecchia approximation should potentially been redetermined
 					force_redermination = true;
 				}
-				if (re_model_templ_->ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination)) {
-					re_model_templ_->RedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination, force_redermination); // called only in certain iterations if gp_approx == "vecchia" and neighbors are selected based on correlations and not distances
+				// For the parameters of the given point, which is not necessarily the last point at which the likelihood has been evaluated
+				if (re_model_templ_->RedetermineNearestNeighborsVecchiaInducingPointsFITCForCovPars(cov_pars, force_redermination)) {
 					neg_log_likelihood = 1.00000000001e30;//hack to tell the optimizers that the neighbors have indeed been redetermined
 				}
 			} //end should_redetermine_neighbors_vecchia
@@ -495,11 +495,10 @@ namespace GPBoost {
 
 		/*!
 		* \brief Redetermine inducing points or/and correlation-based nearest neighbors for Vecchia approximation
-		* \param force_redermination If true, inducing points/neighbors are redetermined if applicaple irrespective of num_iter_.
-		*		The optimizer forces this only at its end, i.e., for the final parameters
+		* \param force_redermination If true, inducing points/neighbors are redetermined if applicaple irrespective of num_iter_
 		*/
 		void RedetermineNearestNeighborsVecchiaInducingPointsFITC(bool force_redermination) {
-			re_model_templ_->RedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination, force_redermination);
+			re_model_templ_->RedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination);
 		}
 
 		/*!

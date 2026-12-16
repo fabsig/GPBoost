@@ -1682,7 +1682,7 @@ namespace GPBoost {
 				// - Note: initial values of aux_pars (additional parameters of likelihood) are set in likelihoods.h
 				if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
 					SetCovParsComps(cov_aux_pars.segment(0, num_cov_par_));
-					RedetermineNearestNeighborsVecchiaInducingPointsFITC(true, false);//called if gp_approx_ == "vecchia" or  gp_approx_ == "full_scale_vecchia" and neighbors are selected based on correlations and not distances or gp_approx_ == "fitc" with ard kernel
+					RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);//called if gp_approx_ == "vecchia" or  gp_approx_ == "full_scale_vecchia" and neighbors are selected based on correlations and not distances or gp_approx_ == "fitc" with ard kernel
 				}
 				bool na_or_inf_occurred = false;
 				//true if the optimizer has terminated since its convergence criterion was satisfied and not since the maximal
@@ -2074,7 +2074,7 @@ namespace GPBoost {
 									terminate_optim = CheckOptimizerHasConverged(cov_aux_pars, cov_aux_pars_lag1, beta_lag1);
 								}
 								// The regression coefficients and the error variance of this iteration have been estimated for the previous
-								//	inducing points, which can differ materially from the final ones (e.g., a new draw of 'kmeans++')
+								//	inducing points
 								if (final_redetermination && ind_points_redetermined && (terminate_optim || num_iter_ == max_iter - 1) && gauss_likelihood_) {
 									ProfileOutCoefAndErrorVarianceForFinalIndPoints(cov_aux_pars, fixed_effects, fixed_effects_vec);
 								}
@@ -2144,6 +2144,27 @@ namespace GPBoost {
 						learn_covariance_parameters, "nelder_mead", profile_out_error_variance_, false,
 						neg_log_likelihood_, num_cov_par_, NumAuxPars(), GetAuxPars(), has_covariates_, lr_cov_init_, reuse_m_bfgs_from_previous_call,
 						m_lbfgs_, 0, convergence_criterion_satisfied);
+				}
+				// The neighbors / inducing points correspond to the returned parameters. An optimizer can return other parameters than
+				//	those of its last redetermination (e.g., the best vertex of 'nelder_mead' or the best restart of 'lbfgs'), and 'adam'
+				//	does not redetermine them
+				if (learn_covariance_parameters) {
+					SetCovParsComps(cov_aux_pars.segment(0, num_cov_par_));
+					if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true) &&
+						!NeighborsIndPointsDeterminedForCovPars(cov_aux_pars.segment(0, num_cov_par_))) {
+						RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);
+						if (has_covariates_) {
+							UpdateFixedEffects(beta_, fixed_effects, fixed_effects_vec);
+							fixed_effects_ptr = fixed_effects_vec.data();
+						}
+						if (estimate_aux_pars_) {
+							SetAuxPars(cov_aux_pars.data() + num_cov_par_);
+						}
+						CalcCovFactorOrModeAndNegLL(cov_aux_pars.segment(0, num_cov_par_), fixed_effects_ptr);
+						if (gauss_likelihood_) {
+							ProfileOutCoefAndErrorVarianceForFinalIndPoints(cov_aux_pars, fixed_effects, fixed_effects_vec);
+						}
+					}
 				}
 				if (!convergence_criterion_satisfied) {
 					convergence_status_ = 1;
@@ -2453,7 +2474,7 @@ namespace GPBoost {
 		* \brief Redetermine inducing points or/and correlation-based nearest neighbors in the internal optimizers and recalculate the
 		*		covariance factor (or mode) and the negative log-likelihood for them at the current parameters and, for the convergence
 		*		criterion 'relative_change_in_log_likelihood', at the parameters of the previous iteration
-		* \param final_pars See 'RedetermineNearestNeighborsVecchiaInducingPointsFITC()'
+		* \param force_redermination See 'RedetermineNearestNeighborsVecchiaInducingPointsFITC()'
 		* \param cov_aux_pars Covariance and auxiliary parameters
 		* \param cov_aux_pars_lag1 Covariance and auxiliary parameters of the previous iteration
 		* \param beta_lag1 Linear regression coefficients of the previous iteration
@@ -2461,14 +2482,14 @@ namespace GPBoost {
 		* \param[out] fixed_effects_vec Fixed effects including the linear regression term
 		* \param[out] fixed_effects_ptr Pointer to the fixed effects
 		*/
-		void RedetermineNeighborsIndPointsAndRecalcNegLL(bool final_pars,
+		void RedetermineNeighborsIndPointsAndRecalcNegLL(bool force_redermination,
 			const vec_t& cov_aux_pars,
 			const vec_t& cov_aux_pars_lag1,
 			const vec_t& beta_lag1,
 			const double* fixed_effects,
 			vec_t& fixed_effects_vec,
 			const double*& fixed_effects_ptr) {
-			RedetermineNearestNeighborsVecchiaInducingPointsFITC(final_pars, final_pars);
+			RedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination);
 			if (convergence_criterion_ == "relative_change_in_log_likelihood") {
 				if (has_covariates_) {
 					UpdateFixedEffects(beta_lag1, fixed_effects, fixed_effects_vec);
@@ -2493,8 +2514,8 @@ namespace GPBoost {
 
 		/*!
 		* \brief Profile out the linear regression coefficients (if 'optimizer_coef_' is 'wls') and the error variance (if no marginal
-		*		variance is kept constant) for the current factorization and update the negative log-likelihood. Used by the internal
-		*		optimizers for Gaussian likelihoods after the final redetermination of the inducing points
+		*		variance is kept constant) for the current factorization and update the negative log-likelihood. Used for Gaussian
+		*		likelihoods after the final redetermination of the inducing points
 		* \param[out] cov_aux_pars Covariance and auxiliary parameters, the error variance is updated
 		* \param fixed_effects Externally provided fixed effects component of location parameter
 		* \param[out] fixed_effects_vec Fixed effects including the linear regression term (not used for Gaussian likelihoods)
@@ -6334,38 +6355,59 @@ namespace GPBoost {
 		/*!
 		* \brief Redetermine inducing points or/and correlation-based nearest neighbors, if applicable, for a likelihood evaluation
 		*		or a prediction with given parameters. The result does not depend on previous calls: the random number generator is
-		*		seeded for this and its previous state is restored afterwards. The inducing points of the last estimation are kept
-		*		as the start of the 'kmeans++' algorithm in the next estimation
+		*		seeded for this and its previous state is restored afterwards
 		*/
 		void RedetermineNearestNeighborsVecchiaInducingPointsFITCForGivenPars() {
 			if (ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
 				RestoreRNG restore_rng{ rng_, rng_ };
 				rng_ = RNG_t(seed_rng_);
-				std::map<data_size_t, den_mat_t> gp_coords_ip_mat_estimation = gp_coords_ip_mat_;
-				RedetermineNearestNeighborsVecchiaInducingPointsFITC(true, true);
-				gp_coords_ip_mat_ = std::move(gp_coords_ip_mat_estimation);
+				RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);
 			}
 		}
 
 		/*!
-		* \brief Redetermine inducing points or/and correlation-based nearest neighbors for Vecchia approximation
+		* \brief Set the covariance parameters and redetermine inducing points or/and correlation-based nearest neighbors for them,
+		*		if applicable. Used by the optimizers of OptimLib, see 'EvalLLforOptimLib()'
+		* \param cov_pars Covariance parameters
 		* \param force_redermination If true, inducing points/neighbors are redetermined if applicaple irrespective of num_iter_
-		* \param final_pars If true, the parameters are the final ones of an estimation or given ones for a likelihood evaluation or
-		*		a prediction. The 'kmeans++' algorithm then starts from a new draw with the seed of the model, so that the inducing
-		*		points depend only on the parameters and agree for an estimation and later evaluations with the same parameters,
-		*		e.g., after saving and loading the model. Otherwise, it starts at the inducing points of the previous determination
+		* \return True if inducing points/nearest neighbors have been redetermined
 		*/
-		void RedetermineNearestNeighborsVecchiaInducingPointsFITC(bool force_redermination,
-			bool final_pars) {
+		bool RedetermineNearestNeighborsVecchiaInducingPointsFITCForCovPars(const vec_t& cov_pars,
+			bool force_redermination) {
+			SetCovParsComps(cov_pars);
+			if (!ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination)) {
+				return false;
+			}
+			RedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination);
+			return true;
+		}
+
+		/*!
+		* \brief True if the inducing points/nearest neighbors have last been determined for the covariance parameters 'cov_pars'.
+		*		The error variance of a Gaussian likelihood is not a parameter of the components and does not matter
+		*/
+		bool NeighborsIndPointsDeterminedForCovPars(const vec_t& cov_pars) const {
+			const int num_cov_par_comps = num_cov_par_ - ind_par_[0];
+			return cov_pars_neighbors_ind_points_.size() == cov_pars.size() &&
+				cov_pars.tail(num_cov_par_comps) == cov_pars_neighbors_ind_points_.tail(num_cov_par_comps);
+		}
+
+		/*!
+		* \brief Redetermine inducing points or/and correlation-based nearest neighbors for Vecchia approximation.
+		*		The 'kmeans++' algorithm starts at the initial inducing points of the model in the coordinates scaled by the parameters.
+		*		The inducing points thus depend only on the parameters, also continuously in most cases, and agree for an estimation and
+		*		later evaluations with the same parameters, e.g., after saving and loading the model
+		* \param force_redermination If true, inducing points/neighbors are redetermined if applicaple irrespective of num_iter_
+		*/
+		void RedetermineNearestNeighborsVecchiaInducingPointsFITC(bool force_redermination) {
 			GPB_PHASE_TIMER("redetermine_neighbors_ind_points");
 			CHECK(ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(force_redermination));
 			vecchia_gradient_calculated_with_factor_ = false;
 			// redetermine inducing points
 			if (redetermine_inducing_points_) {				
 				if (gp_approx_ == "full_scale_vecchia" || gp_approx_ == "fitc" || gp_approx_ == "full_scale_tapering") {
-					// The random number generator of the cover tree and of new 'kmeans++' draws is seeded for every redetermination, so
-					//	that their inducing points depend only on the parameters and agree for an estimation and a later evaluation with
-					//	the same parameters
+					// The random number generator of the cover tree is seeded for every redetermination, so that its inducing points
+					//	depend only on the parameters and agree for an estimation and a later evaluation with the same parameters
 					RNG_t rng_ind_points(seed_rng_);
 					for (const auto& cluster_i : unique_clusters_) {
 						int num_ind_points = GetNumIndPointsForCluster(cluster_i);
@@ -6402,17 +6444,11 @@ namespace GPBoost {
 							}
 							else if (ind_points_selection_ == "kmeans++") {
 								int max_it_kmeans = 1000;
-								if (final_pars) {
-									gp_coords_ip_mat.resize(num_ind_points, gp_coords_all_unique.cols());
-									kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_ind_points, gp_coords_ip_mat, max_it_kmeans, false);
-								}
-								else {
-									// Start with inducing points from last redetermination
-									re_comp->ScaleCoordinates(pars, gp_coords_ip_mat_[cluster_i], gp_coords_ip_mat);
-									CHECK((int)gp_coords_ip_mat.rows() == num_ind_points);
-									CHECK(gp_coords_ip_mat.cols() == gp_coords_all_unique.cols());
-									kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_ind_points, gp_coords_ip_mat, max_it_kmeans, true);
-								}
+								// Start at all initial inducing points, also if a previous redetermination has removed some (see 'ReplaceZeroVarianceIndPoints()')
+								re_comp->ScaleCoordinates(pars, gp_coords_ip_mat_[cluster_i], gp_coords_ip_mat);
+								CHECK(gp_coords_ip_mat.cols() == gp_coords_all_unique.cols());
+								num_ind_points = (int)gp_coords_ip_mat.rows();
+								kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_ind_points, gp_coords_ip_mat, max_it_kmeans, true);
 							}
 							else {
 								Log::REFatal("Method '%s' is not supported for redetrmine inducing points. Use '%s' when using an ARD covariance function ",
@@ -6422,7 +6458,6 @@ namespace GPBoost {
 							den_mat_t coords_ip_rescaled;
 							vec_t pars_inv = pars.cwiseInverse();
 							re_comp->ScaleCoordinates(pars_inv, gp_coords_ip_mat, coords_ip_rescaled);
-							gp_coords_ip_mat_[cluster_i] = coords_ip_rescaled;
 							gp_coords_all_unique.resize(0, 0);
 							std::shared_ptr<RECompGP<den_mat_t>> gp_ip(new RECompGP<den_mat_t>(
 								coords_ip_rescaled, re_comp->CovFunctionName(), re_comp->CovFunctionShape(), re_comp->CovFunctionOrder(), re_comp->CovFunctionTaperRange(), re_comp->CovFunctionTaperShape(), false, false, true, false, false, true));
@@ -6465,13 +6500,12 @@ namespace GPBoost {
 						}
 						else {
 							// Every cluster starts from the rank requested by the user, methods that determine the number of inducing points themselves
-							//	do so separately for every cluster. Except for final parameters, the 'kmeans++' algorithm starts at the inducing points
-							//	of the previous determination and keeps their number, which can be smaller than the requested rank (see
-							//	'RemoveZeroVarianceCandidatesIndPoints()' and 'ReplaceZeroVarianceIndPoints()') and can thus differ among the clusters
+							//	do so separately for every cluster. The 'kmeans++' algorithm starts at the initial inducing points and keeps their
+							//	number, which can be smaller than the requested rank (see 'RemoveZeroVarianceCandidatesIndPoints()') and can thus
+							//	differ among the clusters
 							const bool has_previous_ind_points = clusters_with_ind_points_for_preconditioner_.find(cluster_i) != clusters_with_ind_points_for_preconditioner_.end();
-							const bool start_at_previous_ind_points = has_previous_ind_points && !final_pars;
 							int num_ind_points = fitc_piv_chol_preconditioner_rank_;
-							if (ind_points_selection_ == "kmeans++" && start_at_previous_ind_points) {
+							if (ind_points_selection_ == "kmeans++" && has_previous_ind_points) {
 								num_ind_points = (int)gp_coords_ip_mat_preconditioner_[cluster_i].rows();
 							}
 							std::vector<std::shared_ptr<RECompGP<den_mat_t>>> re_comps_ip_cluster_i;
@@ -6510,34 +6544,29 @@ namespace GPBoost {
 								num_ind_points = (int)gp_coords_ip_mat.rows();
 							}
 							else if (ind_points_selection_ == "kmeans++") {
-								// Initialize
 								int max_it_kmeans = 1000;
-								den_mat_t gp_coords_ip_mat_scaled;
-								// Start with inducing points from last redetermination
-								if (start_at_previous_ind_points) {
-									if (re_comp->UseScaledCoordinates()) {
-										re_comp->ScaleCoordinates(pars, gp_coords_ip_mat_preconditioner_[cluster_i], gp_coords_ip_mat_scaled);
-									}
-									else {
-										gp_coords_ip_mat_scaled = gp_coords_ip_mat_preconditioner_[cluster_i];
-									}
-									CHECK((int)gp_coords_ip_mat_scaled.rows() == num_ind_points);
-									CHECK(gp_coords_ip_mat_scaled.cols() == gp_coords_all_unique.cols());
-									kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_, gp_coords_ip_mat_scaled, max_it_kmeans, true);
-									gp_coords_ip_mat = gp_coords_ip_mat_scaled;
-								}
-								else {
-									gp_coords_ip_mat.resize(num_ind_points, gp_coords_all_unique.cols());
+								if (!has_previous_ind_points) {
+									// The initial inducing points are determined in the unscaled coordinates, as those of the approximation, so that
+									//	the inducing points depend only on the parameters
+									den_mat_t coords_unique_unscaled = coords_all(uniques, Eigen::all);
+									int num_ind_points_unscaled = num_ind_points;
+									RemoveZeroVarianceCandidatesIndPoints(re_comp->CovFunctionName(), coords_unique_unscaled, num_ind_points_unscaled);
+									CHECK(num_ind_points_unscaled == num_ind_points);
+									gp_coords_ip_mat_preconditioner_[cluster_i].resize(num_ind_points, coords_unique_unscaled.cols());
 									Log::REDebug("Starting kmeans++ algorithm for determining inducing points ");
-									if (final_pars) {
-										kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_ind_points, gp_coords_ip_mat, max_it_kmeans, false);
-									}
-									else {
-										kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_, gp_coords_ip_mat, max_it_kmeans, false);
-									}
+									kmeans_plusplus(coords_unique_unscaled, num_ind_points, rng_ind_points, gp_coords_ip_mat_preconditioner_[cluster_i], max_it_kmeans, false);
 									Log::REDebug("Inducing points have been determined ");
 									clusters_with_ind_points_for_preconditioner_.insert(cluster_i);
 								}
+								if (re_comp->UseScaledCoordinates()) {
+									re_comp->ScaleCoordinates(pars, gp_coords_ip_mat_preconditioner_[cluster_i], gp_coords_ip_mat);
+								}
+								else {
+									gp_coords_ip_mat = gp_coords_ip_mat_preconditioner_[cluster_i];
+								}
+								CHECK((int)gp_coords_ip_mat.rows() == num_ind_points);
+								CHECK(gp_coords_ip_mat.cols() == gp_coords_all_unique.cols());
+								kmeans_plusplus(gp_coords_all_unique, num_ind_points, rng_ind_points, gp_coords_ip_mat, max_it_kmeans, true);
 							}
 							else {
 								Log::REFatal("Method '%s' is not supported for redetrmine inducing points. Use '%s' when using an ARD covariance function ",
@@ -6545,7 +6574,6 @@ namespace GPBoost {
 							}
 							ReplaceZeroVarianceIndPoints(re_comp->CovFunctionName(), gp_coords_all_unique, gp_coords_ip_mat, num_ind_points);
 							den_mat_t coords_ip_rescaled;
-							// Start with inducing points from last redetermination
 							if (re_comp->UseScaledCoordinates()) {
 								vec_t pars_inv = pars.cwiseInverse();
 								re_comp->ScaleCoordinates(pars_inv, gp_coords_ip_mat, coords_ip_rescaled);
@@ -6553,7 +6581,6 @@ namespace GPBoost {
 							else {
 								coords_ip_rescaled = gp_coords_ip_mat;
 							}
-							gp_coords_ip_mat_preconditioner_[cluster_i] = coords_ip_rescaled;
 							gp_coords_all_unique.resize(0, 0);
 							std::shared_ptr<RECompGP<den_mat_t>> gp_ip(new RECompGP<den_mat_t>(
 								coords_ip_rescaled, re_comp->CovFunctionName(), re_comp->CovFunctionShape(), re_comp->CovFunctionOrder(), re_comp->CovFunctionTaperRange(), re_comp->CovFunctionTaperShape(), false, false, true, false, false, true));
@@ -6618,6 +6645,7 @@ namespace GPBoost {
 			}//end redetermine_vecchia_neighbors_
 			redetermine_vecchia_neighbors_ = false;
 			redetermine_inducing_points_ = false;
+			cov_pars_neighbors_ind_points_ = cov_pars_comps_;
 		}//end RedetermineNearestNeighborsVecchiaInducingPointsFITC
 
 		/*!
@@ -7411,9 +7439,13 @@ namespace GPBoost {
 		int num_ind_points_requested_ = 0;
 		/*! \brief Keys: labels of independent realizations of REs/GPs, values: number of inducing points of the corresponding cluster. These can differ among clusters if the method for choosing the inducing points determines their number itself */
 		std::map<data_size_t, int> num_ind_points_per_cluster_;
-		/*! \brief Keys: labels of independent realizations of REs/GPs, values: coordinates of the inducing points of the corresponding cluster. Used for redetermine inducing points for kmeans++ algo*/
+		/*! \brief Keys: labels of independent realizations of REs/GPs, values: coordinates of the initial inducing points of the corresponding cluster. The 'kmeans++' algorithm starts there when the inducing points are redetermined */
 		std::map<data_size_t, den_mat_t> gp_coords_ip_mat_;
-		/*! \brief Keys: labels of independent realizations of REs/GPs, values: coordinates of the inducing points of the preconditioner of the corresponding cluster. Used for redetermine inducing points for kmeans++ algo*/
+		/*! \brief Covariance parameters that have last been set in 'SetCovParsComps()' */
+		vec_t cov_pars_comps_;
+		/*! \brief Covariance parameters for which the inducing points / nearest neighbors have last been redetermined */
+		vec_t cov_pars_neighbors_ind_points_;
+		/*! \brief Keys: labels of independent realizations of REs/GPs, values: coordinates of the initial inducing points of the preconditioner of the corresponding cluster. The 'kmeans++' algorithm starts there when the inducing points are redetermined */
 		std::map<data_size_t, den_mat_t> gp_coords_ip_mat_preconditioner_;
 		/*! \brief Radius (= "spatial resolution") for the cover tree algorithm */
 		double cover_tree_radius_ = 1.;
@@ -9865,6 +9897,7 @@ namespace GPBoost {
 		*/
 		void SetCovParsComps(const vec_t& cov_pars_in) {
 			CHECK(cov_pars_in.size() == num_cov_par_);
+			cov_pars_comps_ = cov_pars_in;
 			vec_t cov_pars;
 			MaybeKeepVarianceConstant(cov_pars_in, cov_pars);
 			if (optimization_running_currently_) {
@@ -11769,10 +11802,10 @@ namespace GPBoost {
 			GPB_PHASE_TIMER("cov_factor");
 			if (gp_approx_ == "vecchia" || gp_approx_ == "full_scale_vecchia") {
 				// The first determination of correlation-based neighbors if neither an estimation nor an evaluation with given
-				//	parameters has done this. The current parameters are treated as given ones
+				//	parameters has done this
 				if (!nearest_neighbors_determined_ &&
 					ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
-					RedetermineNearestNeighborsVecchiaInducingPointsFITC(true, true);
+					RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);
 				}
 				if (gp_approx_ == "full_scale_vecchia") {
 					CalcSigmaComps();
@@ -12065,7 +12098,7 @@ namespace GPBoost {
 			// See 'CalcCovFactor()'
 			if (!nearest_neighbors_determined_ &&
 				ShouldRedetermineNearestNeighborsVecchiaInducingPointsFITC(true)) {
-				RedetermineNearestNeighborsVecchiaInducingPointsFITC(true, true);
+				RedetermineNearestNeighborsVecchiaInducingPointsFITC(true);
 				CalcCovFactorVecchia(transf_scale, nugget_var);
 			}
 			CHECK(cov_factor_vecchia_calculated_on_transf_scale_ == transf_scale);

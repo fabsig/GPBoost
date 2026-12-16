@@ -1294,17 +1294,17 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                         num_neighbors = 10, num_ind_points = 20, vecchia_ordering = "none"), 
                     file='NUL')
     nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll,y=y)
-    expect_lt(abs(nll-249.827549478078),TOLERANCE_STRICT)
+    expect_lt(abs(nll-250.051325253846),TOLERANCE_STRICT)
     # Fit model
     capture.output( gp_model <- fitGPModel(gp_coords = coords_ARD, cov_function = "matern_ard", cov_fct_shape = 0.5,
                                            gp_approx = "full_scale_vecchia", 
                                            num_neighbors = 10, num_ind_points = 20,vecchia_ordering = "none",
                                            y = y, X = X, params = OPTIM_PARAMS_BFGS), 
                     file='NUL')
-    cov_pars_nn <- c(3.046761e-05, 1.263251710, 0.3766454794, 0.5747537499, 0.3259529974)
-    coef_nn <- c(2.277484580, 1.728994321)
-    nrounds_nn <- 29
-    nll_opt_nn <- 110.574808455152
+    cov_pars_nn <- c(6.270867e-06, 1.253043842, 0.3686186509, 0.5752361217, 0.3277186044)
+    coef_nn <- c(2.266093242, 1.726971658)
+    nrounds_nn <- 30
+    nll_opt_nn <- 110.386245406716
     expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = FALSE))-cov_pars_nn)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = FALSE))-coef_nn)),TOLERANCE_STRICT)
     expect_equal(gp_model$get_num_optim_iter(), nrounds_nn)
@@ -1313,8 +1313,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     gp_model$set_prediction_data(vecchia_pred_type = "order_obs_first_cond_all")
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, predict_cov_mat = TRUE, cov_pars = cov_pars_pred)
-    expected_mu_nn <- c(2.277485, 3.067060, 3.304069)
-    expected_cov_nn <- c(2.000000000, 0.000000000, 0.000000000, 0.000000000, 1.486514311, -0.000278269, 0.0000000, -0.000278269, 1.407996982)
+    expected_mu_nn <- c(2.266093, 3.064306, 3.303210)
+    expected_cov_nn <- c(2.000000000, 0.000000000, 0.000000000, 0.000000000, 1.486506948, -0.000489325, 0.0000000, -0.000489325, 1.408330770)
     expect_lt(sum(abs(pred$mu-expected_mu_nn)),TOLERANCE_LOOSE)
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov_nn)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov)),TOLERANCE_LOOSE)
@@ -1330,17 +1330,17 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                         num_neighbors = 10, num_ind_points = 20, vecchia_ordering = "none"), 
                     file='NUL')
     nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll,y=y)
-    expect_lt(abs(nll-248.967278391646),TOLERANCE_STRICT)
+    expect_lt(abs(nll-249.37405899436),TOLERANCE_STRICT)
     # Fit model
     capture.output( gp_model <- fitGPModel(gp_coords = coords_ARD, cov_function = "matern_ard", cov_fct_shape = 0.5,
                                            gp_approx = "full_scale_vecchia_correlation_based", 
                                            num_neighbors = 10, num_ind_points = 20,vecchia_ordering = "none",
                                            y = y, X = X, params = OPTIM_PARAMS_BFGS), 
                     file='NUL')
-    cov_pars_nn <- c(6.933441e-06, 1.226970434, 0.3674820407, 0.5565380536, 0.3139791787)
-    coef_nn <- c(2.275114107, 1.718294672)
-    nrounds_nn <- 38
-    nll_opt_nn <- 110.303651889263
+    cov_pars_nn <- c(1.165127e-05, 1.279506276, 0.3871871317, 0.5998485762, 0.3138467816)
+    coef_nn <- c(2.228498682, 1.714254895)
+    nrounds_nn <- 40
+    nll_opt_nn <- 110.788564833191
     expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = FALSE))-cov_pars_nn)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = FALSE))-coef_nn)),TOLERANCE_STRICT)
     expect_equal(gp_model$get_num_optim_iter(), nrounds_nn)
@@ -1349,8 +1349,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     gp_model$set_prediction_data(vecchia_pred_type = "order_obs_first_cond_all")
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, predict_cov_mat = TRUE, cov_pars = cov_pars_pred)
-    expected_mu_nn <- c(2.2751141, 3.0775978, 3.3287065)
-    expected_cov_nn <- c(2.000000000, 0.000000000, 0.000000000, 0.000000000, 1.4863443124, -0.0005391256, 0.0000000, -0.0005391256, 1.4066071116)
+    expected_mu_nn <- c(2.2284987, 3.0661742, 3.3331229)
+    expected_cov_nn <- c(2.000000000, 0.000000000, 0.000000000, 0.000000000, 1.4864791405, -0.0006361355, 0.0000000, -0.0006361355, 1.4068261394)
     expect_lt(sum(abs(pred$mu-expected_mu_nn)),TOLERANCE_LOOSE)
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov_nn)),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov)),TOLERANCE_LOOSE)
@@ -1395,15 +1395,15 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                         gp_approx = "fitc", num_ind_points = num_ind_points, ind_points_selection = "kmeans++"), 
                     file='NUL')
     nll <- gp_model$neg_log_likelihood(cov_pars=cov_pars_nll,y=y)
-    expect_lt(abs(nll-247.909146866064),TOLERANCE_MEDIUM)
+    expect_lt(abs(nll-250.029476196716),TOLERANCE_MEDIUM)
     # Fit model
     capture.output( gp_model <- fitGPModel(gp_coords = coords_ARD, cov_function = "matern_ard", cov_fct_shape = 0.5,
                                            gp_approx = "fitc", num_ind_points = num_ind_points, ind_points_selection = "kmeans++",
                                            y = y, X = X, params = params_ARD), 
                     file='NUL')
-    cov_pars_nn <- c(1.952124e-05, 9.522689e-02, 1.303289e+00, 4.699248e-01, 3.453293e-01, 1.777917e-01, 6.572336e-01, 3.700400e-01, 3.710933e-01, 1.946307e-01)
-    coef_nn <- c(2.278697563, 0.4846897859, 1.705390047, 0.08788261582)
-    nll_opt_nn <- 113.384641233917
+    cov_pars_nn <- c(2.044384e-05, 8.706960e-02, 1.288403e+00, 4.542544e-01, 3.265825e-01, 1.664264e-01, 6.691998e-01, 3.696560e-01, 3.642429e-01, 1.870015e-01)
+    coef_nn <- c(2.270336619, 0.4730248660, 1.716142977, 0.08839692176)
+    nll_opt_nn <- 113.253805733182
     expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7,9)]-cov_pars_nn[c(1,3,5,7,9)])),TOLERANCE_STRICT)
     expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7,9)+1]-cov_pars_nn[c(1,3,5,7,9)+1])),0.1)
     expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = TRUE))-coef_nn)),TOLERANCE_STRICT)
@@ -1415,8 +1415,8 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
     # Prediction
     pred <- predict(gp_model, gp_coords_pred = coord_test,
                     X_pred = X_test, predict_cov_mat = TRUE, cov_pars = cov_pars_pred)
-    expected_mu_nn <- c(2.278698, 2.625589, 3.333397)
-    expected_cov_nn <- c(2.000000000000, 0.000000000000, 0.000000000000, 0.000000000000, 1.824141542, -0.003529633, 0.0000000000, -0.003529633, 1.669953678)
+    expected_mu_nn <- c(2.270337, 2.571240, 3.405062)
+    expected_cov_nn <- c(2.000000000000, 0.000000000000, 0.000000000000, 0.000000000000, 1.875006971, -0.002825047, 0.0000000000, -0.002825047, 1.576942462)
     expect_lt(sum(abs(pred$mu-expected_mu_nn)),TOLERANCE_LOOSE)
     expect_lt(sum(abs(as.vector(pred$cov)-expected_cov_nn)),TOLERANCE_STRICT)
     expect_lt(sum(abs(pred$mu-expected_mu)),1)
@@ -1431,13 +1431,13 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
                                            ind_points_selection = "kmeans++",#"random" crashes for some reason
                                            y = y, X = X, params = params_ARD_est_shape),
                     file='NUL')
-    cov_pars_nn <- c(7.080520e-04, 1.210866e-01, 1.597943e+00, 3.586740e-01, 1.401358e-01, 3.383866e-02, 2.533027e-01, 7.065259e-02, 3.728168e-01, 1.063635e-01, 2.608351e+01, 3.617605e+02)
-    coef_nn <- c(2.2803594, 0.2857322, 1.8147827, 0.1150098)
-    nll_opt_nn <- 138.2068
+    cov_pars_nn <- c(2.043803e-08, 2.183405e-04, 1.141593e+00, 2.275094e-01, 1.193283e-01, 3.033388e-02, 3.069351e-01, 9.431067e-02, 2.562614e-01, 7.221058e-02, 1.000000e+02, 7.039614e+03)
+    coef_nn <- c(2.2513259, 0.2269583, 1.7455604, 0.0975786)
+    nll_opt_nn <- 124.9236
     expect_lt(sum(abs(as.vector(gp_model$get_cov_pars(std_err = TRUE))[c(1,3,5,7,9)]-cov_pars_nn[c(1,3,5,7,9)])),TOLERANCE_MEDIUM)
     expect_lt(sum(abs(as.vector(gp_model$get_coef(std_err = TRUE))-coef_nn)),TOLERANCE_MEDIUM)
     expect_lt(abs(gp_model$get_current_neg_log_likelihood()-nll_opt_nn), TOLERANCE_MEDIUM)
-    expect_equal(gp_model$get_num_optim_iter(), 26)
+    expect_equal(gp_model$get_num_optim_iter(), 41)
     
     ##############
     ## Multiple observations at the same location

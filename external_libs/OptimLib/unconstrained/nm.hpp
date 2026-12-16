@@ -326,15 +326,17 @@ internal::nm_impl(
         }
         double neighbors_have_been_redetermined = opt_objfn(simplex_points.row(index_min(simplex_fn_vals)), &gradient_dummy, opt_data);
         if (neighbors_have_been_redetermined >= 1e30 && neighbors_have_been_redetermined <= 1.00000000002e30) {//hack that indicates that the neighbors have indeed been redetermined
-            //recalculated objective values if neighbors have been redetermined and check convergence again
+            // ChangedForGPBoost: the objective values of all points of the simplex are recalculated for the new neighbors / inducing
+            //	points. The convergence criterion refers to the change in this iteration, before the redetermination, and the next
+            //	iteration compares to the recalculated values
 #ifdef OPTIM_USE_OMP
 #pragma omp parallel for
 #endif
-            for (size_t i = 1; i < n_vals + 1; i++) {
+            for (size_t i = 0; i < n_vals + 1; i++) {
                 simplex_fn_vals(i) = box_objfn(OPTIM_MATOPS_TRANSPOSE(simplex_points.row(i)), nullptr, opt_data);
             }
-            rel_objfn_change = (OPTIM_MATOPS_ABS_MAX_VAL(simplex_fn_vals - simplex_fn_vals_old)) / (1.0e-08 + OPTIM_MATOPS_ABS_MAX_VAL(simplex_fn_vals_old));
-            has_converged = !(rel_objfn_change > rel_objfn_change_tol && rel_sol_change > rel_sol_change_tol && iter < iter_max);
+            simplex_fn_vals_old = simplex_fn_vals;
+            min_val = OPTIM_MATOPS_MIN_VAL(simplex_fn_vals);
         }
 
         //print trace information

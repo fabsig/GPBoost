@@ -279,7 +279,7 @@ if(Sys.getenv("GPBOOST_ALL_TESTS") == "GPBOOST_ALL_TESTS"){
       list(coords = coords_2d, coords_pred = matrix(sim_rand_unif(n = 1000, init_c = 0.11), ncol = 2), cov_function = "matern",
            ind_points_selection = "kmeans++", cov_pars = c(0.1, 1, 0.05), nll = 10454.8759004772),
       list(coords = coords_3d, coords_pred = matrix(sim_rand_unif(n = 1500, init_c = 0.19), ncol = 3), cov_function = "matern_ard",
-           ind_points_selection = "kmeans++", cov_pars = c(0.1, 1, 0.05, 0.1, 0.15), nll = 6966.7933602313)
+           ind_points_selection = "kmeans++", cov_pars = c(0.1, 1, 0.05, 0.1, 0.15), nll = 6962.9807281984)
     )
     for (setting in settings) {
       y <- qnorm(sim_rand_unif(n = nrow(setting$coords), init_c = 0.27))
