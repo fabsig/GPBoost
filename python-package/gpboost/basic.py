@@ -8,6 +8,7 @@ Licensed under the Apache License Version 2.0 See LICENSE file in the project ro
 """
 import ctypes
 import gc
+import glob
 import json
 import os
 import platform
@@ -967,6 +968,11 @@ def _load_blas(lib):
     """
     library_paths = [blas_library["filepath"] for blas_library in threadpool_info()
                      if blas_library["internal_api"] in ("openblas", "mkl")]
+    if sys.platform == "win32":
+        # threadpoolctl does not list the OpenBLAS of the scipy wheels for Windows on ARM64, whose
+        # file name has no prefix 'lib' (scipy_openblas-<hash>.dll)
+        scipy_libs = os.path.join(os.path.dirname(os.path.dirname(scipy.__file__)), "scipy.libs")
+        library_paths += glob.glob(os.path.join(scipy_libs, "scipy_openblas*.dll"))
     if sys.platform == "darwin":
         accelerate = "/System/Library/Frameworks/Accelerate.framework/Accelerate"
         if platform.machine() == "arm64":
