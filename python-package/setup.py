@@ -2,6 +2,7 @@ import logging
 import struct
 import subprocess
 import sys
+import sysconfig
 from os import chdir, cpu_count, environ
 from pathlib import Path
 from platform import system
@@ -238,7 +239,14 @@ def compile_cpp(
             #     if status != 0 or not lib_path.is_file():
             #         logger.warning("Compilation with MSBuild from existing solution file failed.")
             if status != 0 or not lib_path.is_file():
-                arch = "Win32" if bit32 else "x64"
+                # the architecture of the Python interpreter, which can differ from the one of the machine
+                # (e.g., x64 Python on ARM64 Windows)
+                if bit32:
+                    arch = "Win32"
+                elif sysconfig.get_platform() == "win-arm64":
+                    arch = "ARM64"
+                else:
+                    arch = "x64"
                 vs_versions = (
                     "Visual Studio 18 2026",
                     "Visual Studio 17 2022",

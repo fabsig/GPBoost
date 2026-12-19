@@ -45,6 +45,8 @@ jobs:
             macos-target: "10.13"
           - name: Windows x86_64
             os: windows-latest
+          - name: Windows ARM64
+            os: windows-11-arm
 
     steps:
       - name: Check out repository
